@@ -7,8 +7,10 @@ import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Typography from "@mui/material/Typography";
 import { useState, type MouseEvent } from "react";
+import { useServices } from "@/app/use-services";
 import { MOBILE_BOTTOM_BAR_HEIGHT } from "@/features/layout/mobile-chrome";
 import { useStore } from "@/shared/hooks/useStore";
+import { TOKENS } from "@/shared/theme/tokens";
 import type { BarReplayController, BarReplaySpeed } from "./bar-replay-controller";
 
 interface BarReplayToolbarProps {
@@ -33,30 +35,40 @@ const CANDLE_SPEED_OPTIONS: readonly { value: BarReplaySpeed; label: string }[] 
   { value: 5, label: "5x" },
 ];
 
-const MENU_PAPER = {
-  bgcolor: "#1e222d",
-  border: "1px solid #2a2e39",
-  color: "#d1d4dc",
-  mt: 0.5,
-} as const;
-
-const iconBtn = {
-  width: 28,
-  height: 28,
-  minWidth: 28,
-  borderRadius: "4px",
-  color: "#b2b5be",
-  transition: "background .12s ease, color .12s ease",
-  "&:hover": { bgcolor: "rgba(255,255,255,0.06)", color: "#f0f3fa" },
-  "&.Mui-disabled": { opacity: 0.28 },
-  "&:focus-visible": { outline: "2px solid rgba(41,98,255,0.5)", outlineOffset: 1 },
-} as const;
+function replayChrome(mode: "dark" | "light") {
+  const tokens = TOKENS[mode];
+  const hover = mode === "dark" ? "rgba(255,255,255,0.06)" : "rgba(19,23,34,0.06)";
+  return {
+    tokens,
+    menuPaper: {
+      bgcolor: tokens.surface,
+      border: `1px solid ${tokens.border}`,
+      color: tokens.text,
+      mt: 0.5,
+    },
+    iconBtn: {
+      width: 28,
+      height: 28,
+      minWidth: 28,
+      borderRadius: "4px",
+      color: tokens.textMuted,
+      transition: "background .12s ease, color .12s ease",
+      "&:hover": { bgcolor: hover, color: tokens.text },
+      "&.Mui-disabled": { opacity: 0.28 },
+      "&:focus-visible": { outline: `2px solid ${tokens.accent}`, outlineOffset: 1 },
+    },
+    hover,
+  };
+}
 
 /**
  * TradingView Bar Replay navbar — full-width bottom strip, controls right-aligned:
  * [Select bar ▾] | ▶  ▶|  ☑ 5x  5m | ▶||  ✕
  */
 export function BarReplayToolbar({ controller, forceVisible = false }: BarReplayToolbarProps) {
+  const { settings } = useServices();
+  const mode = useStore(settings.settings, (s) => s.theme);
+  const chrome = replayChrome(mode);
   const snap = useStore(controller.state);
   const [speedAnchor, setSpeedAnchor] = useState<null | HTMLElement>(null);
   const [selectAnchor, setSelectAnchor] = useState<null | HTMLElement>(null);
@@ -94,8 +106,9 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
         justifyContent: "flex-end",
         height: 36,
         px: 1.25,
-        bgcolor: "#131722",
-        borderTop: "1px solid #2a2e39",
+        bgcolor: chrome.tokens.background,
+        color: chrome.tokens.text,
+        borderTop: `1px solid ${chrome.tokens.border}`,
         pointerEvents: "auto",
         userSelect: "none",
         whiteSpace: "nowrap",
@@ -117,7 +130,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
             height: 28,
             borderRadius: "6px",
             overflow: "hidden",
-            bgcolor: snap.selecting ? "rgba(41,98,255,0.16)" : "#2a2e39",
+            bgcolor: snap.selecting ? "rgba(41,98,255,0.16)" : chrome.tokens.surfaceRaised,
           }}
         >
           <ButtonBase
@@ -128,11 +141,11 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
               height: 28,
               px: 1,
               gap: 0.65,
-              color: snap.selecting ? "#5b8cff" : "#d1d4dc",
+              color: snap.selecting ? chrome.tokens.accent : chrome.tokens.text,
               fontSize: 13,
               fontWeight: 500,
               letterSpacing: 0.1,
-              "&:hover": { bgcolor: "rgba(255,255,255,0.04)", color: "#f0f3fa" },
+              "&:hover": { bgcolor: chrome.hover, color: chrome.tokens.text },
             }}
           >
             <SelectBarIcon />
@@ -148,9 +161,9 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
             sx={{
               width: 22,
               height: 28,
-              color: snap.selecting ? "#5b8cff" : "#b2b5be",
-              borderLeft: "1px solid rgba(255,255,255,0.06)",
-              "&:hover": { bgcolor: "rgba(255,255,255,0.04)", color: "#f0f3fa" },
+              color: snap.selecting ? chrome.tokens.accent : chrome.tokens.textMuted,
+              borderLeft: `1px solid ${chrome.tokens.border}`,
+              "&:hover": { bgcolor: chrome.hover, color: chrome.tokens.text },
             }}
           >
             <ChevronIcon />
@@ -162,7 +175,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
           onClose={() => setSelectAnchor(null)}
           anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
           transformOrigin={{ vertical: "top", horizontal: "left" }}
-          slotProps={{ paper: { sx: { ...MENU_PAPER, minWidth: 220 } } }}
+          slotProps={{ paper: { sx: { ...chrome.menuPaper, minWidth: 220 } } }}
         >
           <MenuItem
             onClick={() => {
@@ -204,8 +217,8 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
                 size="small"
                 sx={{
                   p: 0,
-                  color: "#787b86",
-                  "&.Mui-checked": { color: "#2962ff" },
+                  color: chrome.tokens.textMuted,
+                  "&.Mui-checked": { color: chrome.tokens.accent },
                 }}
               />
             </ListItemIcon>
@@ -218,19 +231,19 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
               }
               slotProps={{
                 primary: { sx: { fontSize: 13, fontWeight: 500 } },
-                secondary: { sx: { fontSize: 11, color: "#787b86" } },
+                secondary: { sx: { fontSize: 11, color: chrome.tokens.textMuted } },
               }}
             />
           </MenuItem>
         </Menu>
 
-        <Rule />
+        <Rule color={chrome.tokens.border} />
 
         {/* Play / Pause */}
         <ButtonBase
           sx={{
-            ...iconBtn,
-            color: playing ? "#2962ff" : "#b2b5be",
+            ...chrome.iconBtn,
+            color: playing ? chrome.tokens.accent : chrome.tokens.textMuted,
           }}
           title={playing ? "Pause" : "Play"}
           aria-label={playing ? "Pause" : "Play"}
@@ -242,7 +255,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
 
         {/* Step forward */}
         <ButtonBase
-          sx={iconBtn}
+          sx={chrome.iconBtn}
           title="Forward one bar"
           aria-label="Forward one bar"
           disabled={!canStep && snap.formProgress <= 0}
@@ -254,12 +267,12 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
         {/* Candle-by-candle toggle (tick box on the strip) */}
         <ButtonBase
           sx={{
-            ...iconBtn,
+            ...chrome.iconBtn,
             width: "auto",
             minWidth: 28,
             px: 0.5,
             gap: 0.25,
-            color: candleByCandle ? "#5b8cff" : "#b2b5be",
+            color: candleByCandle ? chrome.tokens.accent : chrome.tokens.textMuted,
             bgcolor: candleByCandle ? "rgba(41,98,255,0.14)" : "transparent",
           }}
           title={
@@ -279,7 +292,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
             sx={{
               p: 0,
               color: "inherit",
-              "&.Mui-checked": { color: "#5b8cff" },
+              "&.Mui-checked": { color: chrome.tokens.accent },
               "& .MuiSvgIcon-root": { fontSize: 16 },
             }}
           />
@@ -300,13 +313,13 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
         {/* Speed */}
         <ButtonBase
           sx={{
-            ...iconBtn,
+            ...chrome.iconBtn,
             width: "auto",
             minWidth: 28,
             px: 0.65,
             fontSize: 13,
             fontWeight: 500,
-            color: "#d1d4dc",
+            color: chrome.tokens.text,
           }}
           title={
             candleByCandle
@@ -325,7 +338,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
           onClose={() => setSpeedAnchor(null)}
           anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
           transformOrigin={{ vertical: "top", horizontal: "center" }}
-          slotProps={{ paper: { sx: { ...MENU_PAPER, minWidth: 96 } } }}
+          slotProps={{ paper: { sx: { ...chrome.menuPaper, minWidth: 96 } } }}
         >
           {speedOptions.map((s) => (
             <MenuItem
@@ -352,7 +365,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
             px: 0.65,
             fontSize: 13,
             fontWeight: 500,
-            color: "#d1d4dc",
+            color: chrome.tokens.text,
             lineHeight: "28px",
             minWidth: 28,
             textAlign: "center",
@@ -361,11 +374,11 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
           {resolutionLabel}
         </Box>
 
-        <Rule />
+        <Rule color={chrome.tokens.border} />
 
         {/* Jump to realtime */}
         <ButtonBase
-          sx={iconBtn}
+          sx={chrome.iconBtn}
           title="Jump to realtime"
           aria-label="Jump to realtime"
           onClick={() => void controller.jumpToRealtime()}
@@ -375,7 +388,7 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
 
         {/* Close */}
         <ButtonBase
-          sx={iconBtn}
+          sx={chrome.iconBtn}
           title="Exit Bar Replay"
           aria-label="Exit Bar Replay"
           onClick={() => void controller.exit()}
@@ -387,13 +400,13 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
   );
 }
 
-function Rule() {
+function Rule({ color }: { readonly color: string }) {
   return (
     <Box
       sx={{
         width: "1px",
         height: 18,
-        bgcolor: "#2a2e39",
+        bgcolor: color,
         mx: 0.55,
         flexShrink: 0,
       }}

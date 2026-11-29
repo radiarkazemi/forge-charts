@@ -2,148 +2,153 @@ import SvgIcon from "@mui/material/SvgIcon";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 
 /**
- * TradingView dark-theme right-bar glyphs.
- * Stroke icons use currentColor (#D1D4DC) on #131722 — thin white outlines.
+ * Right-rail glyphs from the Forge toolbar set (34×34, currentColor).
+ * https://forge-toolbar-icons.radiar.chatgpt.site
  */
 
 const stroke = {
   fill: "none" as const,
   stroke: "currentColor",
-  strokeWidth: 1.5,
+  strokeWidth: 1,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
 };
 
+function RailIcon({ children, ...props }: SvgIconProps) {
+  return (
+    <SvgIcon {...props} viewBox="0 0 34 34" inheritViewBox>
+      {children}
+    </SvgIcon>
+  );
+}
+
 export function WatchlistRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path {...stroke} d="M9 5h10a1.5 1.5 0 0 1 1.5 1.5V22l-6.5-3.25L7.5 22V6.5A1.5 1.5 0 0 1 9 5z" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path {...stroke} d="M7.5 6.5h19v22L17 24.4l-9.5 4.1zM11.5 11.5h11m-11 6h11" />
+    </RailIcon>
   );
 }
 
 export function AlertsRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <circle {...stroke} cx="14" cy="14" r="8" />
-      <path {...stroke} d="M14 9.25v5.25l3.5 2" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <circle {...stroke} cx="17" cy="18" r="10.75" />
+      <path {...stroke} d="m4.5 11 5-5m15 0 5 5M17.5 12.5v7h-5" />
+    </RailIcon>
   );
 }
 
 export function ObjectTreeRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path {...stroke} d="M14 4.75 21 11l-7 6.25L7 11l7-6.25z" />
-      <path {...stroke} d="M14 11.25 21 17.5l-7 6.25L7 17.5l7-6.25z" opacity={0.9} />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path {...stroke} d="m5.75 14.5 11.25-6.5 11.25 6.5L17 21zm0 6L17 27l11.25-6.5" />
+    </RailIcon>
   );
 }
 
-export function ChatsRailIcon(props: SvgIconProps) {
-  return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path
-        {...stroke}
-        d="M7.5 8.25h10.25A2.25 2.25 0 0 1 20 10.5v5.25a2.25 2.25 0 0 1-2.25 2.25H13.5L10 21v-3H7.5A2.25 2.25 0 0 1 5.25 15.75V10.5A2.25 2.25 0 0 1 7.5 8.25z"
-      />
-      <path {...stroke} d="M11.5 6.75h9A2 2 0 0 1 22.5 8.75v5" opacity={0.75} />
-    </SvgIcon>
-  );
-}
-
-/** Four-pointed sparkle — TradingView Hotlists. */
+/** Four-point sparkle — Hotlists. */
 export function HotlistsRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
+    <RailIcon {...props}>
       <path
         {...stroke}
-        d="M14 5.5 15.6 12.4 22.5 14 15.6 15.6 14 22.5 12.4 15.6 5.5 14 12.4 12.4z"
+        d="M17 5.5c1.4 7.1 4.4 10.1 11.5 11.5-7.1 1.4-10.1 4.4-11.5 11.5C15.6 21.4 12.6 18.4 5.5 17 12.6 15.6 15.6 12.6 17 5.5z"
       />
-    </SvgIcon>
+    </RailIcon>
   );
 }
 
-/** Crosshair / radar — TradingView Screener / Economic calendar target. */
+/** Radar — Screener. */
 export function ScreenerRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <circle {...stroke} cx="14" cy="14" r="7.25" />
-      <circle cx="14" cy="14" r="1.5" fill="currentColor" />
-      <path {...stroke} d="M14 6.25v2M14 19.75v2M6.25 14h2M19.75 14h2" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <circle {...stroke} cx="17" cy="17" r="13.5" />
+      <circle {...stroke} cx="17" cy="17" r="7.75" />
+      <path {...stroke} d="m17 17 9.4-9.6" />
+      <circle cx="17" cy="17" r="1.75" fill="currentColor" stroke="none" />
+    </RailIcon>
   );
 }
 
-/** Mountain peaks — TradingView Ideas. */
+/** Mountain peaks — Ideas. */
 export function IdeasRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path {...stroke} d="M4.5 20.5 11 11l3.5 4.5L18 9.5l5.5 11" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path {...stroke} d="m7.25 18.15 9.75-11.85 9.5 11.15-5.95 4-6.2-5.45zm1.6 3.95-4.35 6.1h25l-4.4-6.1" />
+    </RailIcon>
   );
 }
 
-/** Outline pine-tree — TradingView "Pine" on the right bar. */
+/** Mountain with a radar — Pine. */
 export function PineRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path
-        {...stroke}
-        d="M14 4 21.5 13.5h-3.25L21 18.75h-3.5L20 23.5H8L9.5 18.75H6L8.75 13.5H5.5L14 4z"
-      />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <g transform="translate(0 3.65)">
+        <path {...stroke} d="M19.8 15.6 14.6 11l-7 3L17 2.7l9.8 11.2m-17.9 3.5-4.4 6.1h11.9" />
+        <circle {...stroke} cx="23.4" cy="20.8" r="6.2" />
+        <circle {...stroke} cx="23.4" cy="20.8" r="3.25" />
+        <path {...stroke} d="m23.4 20.8 4.3-4.5" />
+        <circle cx="23.4" cy="20.8" r=".85" fill="currentColor" stroke="none" />
+      </g>
+    </RailIcon>
   );
 }
 
 export function CalendarRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <rect {...stroke} x="6.25" y="7.25" width="15.5" height="14.5" rx="1.5" />
-      <path {...stroke} d="M6.25 11.5h15.5M10 5.5v3.5M18 5.5v3.5" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path {...stroke} d="M9.5 8H8a2.5 2.5 0 0 0-2.5 2.5v16A2.5 2.5 0 0 0 8 29h18a2.5 2.5 0 0 0 2.5-2.5v-16A2.5 2.5 0 0 0 26 8h-1.5m-12 0h9m-16 7h23" />
+      <rect {...stroke} x="9.5" y="6" width="3" height="5" rx=".6" />
+      <rect {...stroke} x="21.5" y="6" width="3" height="5" rx=".6" />
+    </RailIcon>
   );
 }
 
 export function NewsRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <circle cx="9" cy="18.5" r="1.5" fill="currentColor" />
-      <path {...stroke} d="M12 16a5.25 5.25 0 0 1 7.25 0M14.5 13a8.5 8.5 0 0 1 10.5 0" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <circle {...stroke} cx="8" cy="25.5" r="1.5" />
+      <path {...stroke} d="M6.5 18a9.5 9.5 0 0 1 9.5 9.5M6.5 12a15.5 15.5 0 0 1 15.5 15.5M6.5 6a21.5 21.5 0 0 1 21.5 21.5" />
+    </RailIcon>
   );
 }
 
 export function NotificationsRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <path
-        {...stroke}
-        d="M9.25 12a4.75 4.75 0 0 1 9.5 0c0 4.5 1.75 5.75 1.75 5.75H7.5S9.25 16.5 9.25 12z"
-      />
-      <path {...stroke} d="M12.25 20.75a1.75 1.75 0 0 0 3.5 0" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path {...stroke} d="M17 5.25a8.5 8.5 0 0 1 8.5 8.5v4.1c0 2.2 3 3 3 5.25a2.35 2.35 0 0 1-2.35 2.35H7.85A2.35 2.35 0 0 1 5.5 23.1c0-2.25 3-3.05 3-5.25v-4.1A8.5 8.5 0 0 1 17 5.25zm-3.75 20.2a3.75 3.75 0 0 0 7.5 0" />
+    </RailIcon>
   );
 }
 
-/** TV Products: solid white disc with dark 3×3 dots. */
+export function ChatsRailIcon(props: SvgIconProps) {
+  return (
+    <RailIcon {...props}>
+      <path {...stroke} d="M9 7h12.5a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H10.4l-3.9 3.55V9.5A2.5 2.5 0 0 1 9 7zm15 6h1.5a2 2 0 0 1 2 2v12.5L23.65 24H14a2 2 0 0 1-2-2v-2" />
+    </RailIcon>
+  );
+}
+
+/** Products: disc with a 3×3 grid cut out so the rail color shows through. */
 export function AppsRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <circle cx="14" cy="14" r="9" fill="currentColor" />
-      {[9, 14, 19].flatMap((y) =>
-        [9, 14, 19].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.2" fill="#131722" />),
-      )}
-    </SvgIcon>
+    <RailIcon {...props}>
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M17 .25a16.75 16.75 0 1 1 0 33.5 16.75 16.75 0 1 1 0-33.5z M8.75 8h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M15.75 8h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M22.75 8h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M8.75 15h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M15.75 15h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M22.75 15h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M8.75 22h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M15.75 22h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z M22.75 22h2.5q.75 0 .75 .75v2.5q0 .75-.75 .75h-2.5q-.75 0-.75-.75v-2.5q0-.75 .75-.75z"
+      />
+    </RailIcon>
   );
 }
 
 export function HelpRailIcon(props: SvgIconProps) {
   return (
-    <SvgIcon {...props} viewBox="0 0 28 28" inheritViewBox>
-      <circle {...stroke} cx="14" cy="14" r="8" />
-      <path {...stroke} d="M11.5 11.25a2.5 2.5 0 1 1 3.6 2.25c-.75.4-1.15.95-1.15 1.85" />
-      <circle cx="14" cy="18.5" r="1.05" fill="currentColor" />
-    </SvgIcon>
+    <RailIcon {...props}>
+      <circle {...stroke} cx="17" cy="17" r="13.5" />
+      <path {...stroke} d="M12.4 13a4.6 4.6 0 1 1 7.3 3.75c-1.65 1.16-2.7 2.08-2.7 3.75" />
+      <circle cx="17" cy="23.8" r="1.35" fill="currentColor" stroke="none" />
+    </RailIcon>
   );
 }
