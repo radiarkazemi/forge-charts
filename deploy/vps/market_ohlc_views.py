@@ -65,6 +65,29 @@ def fx_session_open(ts: int) -> bool:
     return True
 
 
+def bar_time(bar: dict) -> int:
+    return int(bar.get("time") or bar.get("open_time") or 0)
+
+
+def has_intraday_hole(bars: list[dict], bucket: int) -> bool:
+    """True when a traded stretch is missing, ignoring the weekend close."""
+    times = sorted(t for t in (bar_time(b) for b in bars) if t)
+    for left, right in zip(times, times[1:]):
+        gap = right - left
+        if bucket < gap <= 20 * 3600:
+            return True
+    return False
+
+
+def merge_missing(primary: list[dict], secondary: list[dict]) -> list[dict]:
+    """Keep every primary candle. Fill only timestamps the primary feed skipped."""
+    have = {bar_time(b) for b in primary}
+    extra = [b for b in secondary if bar_time(b) and bar_time(b) not in have]
+    if not extra:
+        return primary
+    return sorted(primary + extra, key=bar_time)
+
+
 def keep_session_bars(bars: list[dict]) -> list[dict]:
     kept = []
     for bar in bars:
@@ -233,7 +256,7 @@ def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None
         "15m": 60 * 86400,
         "30m": 60 * 86400,
         "1h": 730 * 86400,
-        "4h": 730 * 86400,
+        "4h": 180 * 86400,
         "1d": 10 * 365 * 86400,
     }.get(interval, 60 * 86400)
     period2 = int(end) if end and int(end) > 0 else int(time.time())
@@ -330,15 +353,18 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                # Iran often only has a few days of 1m. Older candles come from
-                # the PAXG book, then any print outside the metal session is dropped.
-                if len(bars) < limit:
+                # Iran FOREXCOM is the spot print, but it drops whole afternoons.
+                # PAXG fills those missing timestamps and any older history.
+                # A later session filter still removes the 17:00–18:00 break and weekends.
+                bucket = INTERVAL_SECONDS.get(interval, 900)
+                if len(bars) < limit or has_intraday_hole(bars, bucket):
                     try:
-                        older = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", interval, limit, end)]
-                        earliest = min((int(b["time"]) for b in bars), default=2**62)
-                        older = [b for b in older if int(b["time"]) < earliest]
-                        if older:
-                            bars = older + bars
+                        extra = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", interval, limit, end)]
+                        if end:
+                            extra = [b for b in extra if int(b["time"]) < end]
+                        merged = merge_missing(bars, extra)
+                        if len(merged) > len(bars):
+                            bars = merged
                             source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
                     except Exception:
                         pass
