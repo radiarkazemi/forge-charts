@@ -22,6 +22,26 @@ const gold: SymbolInfo = {
   timezone: "America/New_York",
 };
 
+const iranGold: SymbolInfo = {
+  ticker: "G18",
+  name: "گرم طلا ۱۸",
+  exchange: "IRAN",
+  type: "commodity",
+  pricePrecision: 0,
+  session: "0900-2200:1234567",
+  timezone: "Asia/Tehran",
+};
+
+const tse: SymbolInfo = {
+  ticker: "فولاد",
+  name: "فولاد",
+  exchange: "TSE",
+  type: "stock",
+  pricePrecision: 0,
+  session: "0900-1230:71234",
+  timezone: "Asia/Tehran",
+};
+
 const crypto: SymbolInfo = {
   ticker: "BTCUSDT",
   name: "Bitcoin",
@@ -92,6 +112,28 @@ describe("closed market does not grow candles", () => {
     expect(series.at(-1)?.time).toBe(fridayOpen);
     expect(series.every((row) => row.time <= fridayOpen)).toBe(true);
     assertOrderedOhlc(series);
+  });
+
+  it("leaves Iran gold, Tehran stocks, and bitcoin on their own sessions", () => {
+    const sundayNoonTehran = at("2026-11-29T08:30:00Z");
+    const sundayNightTehran = at("2026-11-29T19:30:00Z");
+    const saturdayMorningTehran = at("2026-11-28T06:30:00Z");
+    const fridayTehran = at("2026-11-27T07:00:00Z");
+    expect(isMarketSessionOpen(iranGold, sundayNoonTehran * 1000)).toBe(true);
+    expect(isMarketSessionOpen(iranGold, sundayNightTehran * 1000)).toBe(false);
+    expect(dropClosedSessionBars(iranGold, [bar(sundayNoonTehran, 100, 101, 99, 100), bar(sundayNightTehran, 100, 100, 100, 100)]).map((row) => row.time)).toEqual([
+      sundayNoonTehran,
+    ]);
+    expect(isMarketSessionOpen(tse, saturdayMorningTehran * 1000)).toBe(true);
+    expect(isMarketSessionOpen(tse, fridayTehran * 1000)).toBe(false);
+    const tseShown = presentCandleSeries(
+      tse,
+      "60",
+      [bar(saturdayMorningTehran, 10, 11, 9, 10), bar(fridayTehran, 10, 10, 10, 10)],
+      3600,
+    );
+    expect(tseShown.map((row) => row.time)).toEqual([saturdayMorningTehran, fridayTehran]);
+    expect(isMarketSessionOpen(crypto, sundayNoonTehran * 1000)).toBe(true);
   });
 
   it("keeps the FX session on a saved layout", () => {

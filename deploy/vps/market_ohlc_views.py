@@ -43,12 +43,14 @@ FX_YAHOO = {
     "GBPJPY": "GBPJPY=X",
     # Spot XAGUSD=X is not on Yahoo. SI=F is the silver future that does return candles.
     "XAGUSD": "SI=F",
+    # Oil is a CFD on the same Sunday–Friday book. CL=F is the candle source.
+    "USOIL": "CL=F",
 }
 NY = ZoneInfo("America/New_York")
 
 
 def fx_session_open(ts: int) -> bool:
-    """FX and spot metals: Sunday 18:00 New York through Friday 17:00. No 17:00–18:00 break."""
+    """FX, metals, and oil: Sunday 18:00 New York through Friday 17:00. No 17:00–18:00 break."""
     local = datetime.fromtimestamp(int(ts), tz=NY)
     weekday = local.weekday()  # Monday 0 … Sunday 6
     hhmm = local.hour * 100 + local.minute

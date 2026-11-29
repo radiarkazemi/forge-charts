@@ -600,12 +600,16 @@ describe("live market candles", () => {
     }
   }
 
-  it("serves gold, euro and bitcoin candles that stay inside the session", async () => {
+  it("serves gold, FX, silver, oil, and bitcoin candles that stay inside the session", async () => {
     const issues: string[] = [];
     const now = Math.floor(Date.now() / 1000);
     const books: Array<{ symbol: string; session: SymbolInfo["session"] }> = [
       { symbol: "XAUUSD", session: "1800-1700" },
       { symbol: "EURUSD", session: "1800-1700" },
+      { symbol: "GBPUSD", session: "1800-1700" },
+      { symbol: "USDJPY", session: "1800-1700" },
+      { symbol: "XAGUSD", session: "1800-1700" },
+      { symbol: "USOIL", session: "1800-1700" },
       { symbol: "BTCUSDT", session: "24x7" },
     ];
     for (const book of books) {
