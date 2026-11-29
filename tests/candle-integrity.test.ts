@@ -161,5 +161,16 @@ describe("closed market does not grow candles", () => {
   it("keeps the FX session on a saved layout", () => {
     const saved = JSON.stringify({ session: "1800-1700:123456", cash: "0900-1230" });
     expect(packLibrarySessionJson(saved)).toBe(saved);
+    const layout = {
+      charts: [
+        { panes: [{ sources: [{ state: { symbol: "FOREXCOM:XAUUSD", session: "24x7" } }] }] },
+        { panes: [{ sources: [{ state: { symbol: "BINANCE:BTCUSDT", session: "24x7" } }] }] },
+      ],
+    };
+    const packed = JSON.parse(packLibrarySessionJson(JSON.stringify(layout))) as {
+      charts: Array<{ panes: Array<{ sources: Array<{ state: { session: string } }> }> }>;
+    };
+    expect(packed.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
+    expect(packed.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("24x7");
   });
 });

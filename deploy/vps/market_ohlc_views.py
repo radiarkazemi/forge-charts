@@ -88,6 +88,41 @@ def merge_missing(primary: list[dict], secondary: list[dict]) -> list[dict]:
     return sorted(primary + extra, key=bar_time)
 
 
+def _shift_bar(bar: dict, delta: float) -> None:
+    for key in ("open", "high", "low", "close"):
+        bar[key] = float(bar[key]) + delta
+    o, h, l, c = (float(bar[key]) for key in ("open", "high", "low", "close"))
+    bar["high"] = max(o, h, l, c)
+    bar["low"] = min(o, h, l, c)
+
+
+def join_hole_fills(primary: list[dict], merged: list[dict]) -> list[dict]:
+    """Keep the spot prices. Slide a fill so it meets the candles on both sides."""
+    have = {bar_time(b) for b in primary}
+    out: list[dict] = []
+    i = 0
+    while i < len(merged):
+        if bar_time(merged[i]) in have:
+            out.append(merged[i])
+            i += 1
+            continue
+        j = i
+        while j < len(merged) and bar_time(merged[j]) not in have:
+            j += 1
+        segment = merged[i:j]
+        prev = out[-1] if out else None
+        nxt = merged[j] if j < len(merged) else None
+        if prev and segment:
+            start = float(prev["close"]) - float(segment[0]["open"])
+            end = float(nxt["open"]) - float(segment[-1]["close"]) if nxt else start
+            last = max(1, len(segment) - 1)
+            for k, bar in enumerate(segment):
+                _shift_bar(bar, start + (end - start) * (k / last))
+        out.extend(segment)
+        i = j
+    return out
+
+
 def keep_session_bars(bars: list[dict]) -> list[dict]:
     kept = []
     for bar in bars:
@@ -260,38 +295,47 @@ def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None
         "1d": 10 * 365 * 86400,
     }.get(interval, 60 * 86400)
     period2 = int(end) if end and int(end) > 0 else int(time.time())
-    period1 = max(0, period2 - span)
-    try:
-        data = http_get_json(
-            f"{settings.YAHOO_BASE_URL}/v8/finance/chart/{y_symbol}",
-            params={"interval": y_interval, "period1": period1, "period2": period2},
-            headers={"User-Agent": "Mozilla/5.0 MarketPriceAPI/1.0"},
-            timeout=15,
-            provider="yahoo-ohlc",
-        )
-    except Exception:
+
+    def pull(window: int) -> list[dict]:
+        try:
+            data = http_get_json(
+                f"{settings.YAHOO_BASE_URL}/v8/finance/chart/{y_symbol}",
+                params={"interval": y_interval, "period1": max(0, period2 - window), "period2": period2},
+                headers={"User-Agent": "Mozilla/5.0 MarketPriceAPI/1.0"},
+                timeout=12,
+                provider="yahoo-ohlc",
+            )
+        except Exception:
+            return []
+        result = ((data or {}).get("chart") or {}).get("result") or []
+        if not result:
+            return []
+        result = result[0]
+        ts = result.get("timestamp") or []
+        q = (result.get("indicators") or {}).get("quote", [{}])[0]
+        found = []
+        for i, t in enumerate(ts):
+            o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+            if None in (o, h, l, c):
+                continue
+            found.append(
+                {
+                    "time": int(t),
+                    "open": float(o),
+                    "high": float(h),
+                    "low": float(l),
+                    "close": float(c),
+                    "volume": float((q.get("volume") or [0])[i] or 0),
+                }
+            )
+        return found
+
+    bars = pull(span)
+    # A 60-day 15-minute download often times out and used to return no candles.
+    if len(bars) < 8 and span > 5 * 86400:
+        bars = pull(5 * 86400)
+    if not bars:
         return []
-    result = ((data or {}).get("chart") or {}).get("result") or []
-    if not result:
-        return []
-    result = result[0]
-    ts = result.get("timestamp") or []
-    q = (result.get("indicators") or {}).get("quote", [{}])[0]
-    bars = []
-    for i, t in enumerate(ts):
-        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
-        if None in (o, h, l, c):
-            continue
-        bars.append(
-            {
-                "time": int(t),
-                "open": float(o),
-                "high": float(h),
-                "low": float(l),
-                "close": float(c),
-                "volume": float((q.get("volume") or [0])[i] or 0),
-            }
-        )
     bucket = INTERVAL_SECONDS.get(interval, 0)
     yahoo_step = {"1m": 60, "5m": 300, "15m": 900, "30m": 900, "1h": 3600, "4h": 3600, "1d": 86400}.get(interval, bucket)
     if bucket > yahoo_step > 0:
@@ -342,6 +386,7 @@ class OhlcView(APIView):
         sym_key = sym_u.upper()
         source = "offline"
         bars: list[dict] = []
+        spot_times: set[int] = set()
         session_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS or sym_key in FX_YAHOO
         try:
             if sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS:
@@ -359,6 +404,7 @@ class OhlcView(APIView):
                 bucket = INTERVAL_SECONDS.get(interval, 900)
                 if len(bars) < limit or has_intraday_hole(bars, bucket):
                     try:
+                        spot_times = {bar_time(b) for b in bars}
                         extra = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", interval, limit, end)]
                         if end:
                             extra = [b for b in extra if int(b["time"]) < end]
@@ -385,6 +431,9 @@ class OhlcView(APIView):
             bars = [b for b in bars if int(b["time"]) < end]
         if session_book:
             bars = keep_session_bars(bars)
+            if spot_times:
+                spot = [b for b in bars if bar_time(b) in spot_times]
+                bars = join_hole_fills(spot, bars)
             if len(bars) > limit:
                 bars = bars[-limit:]
         live = bool(bars) and source != "offline"
