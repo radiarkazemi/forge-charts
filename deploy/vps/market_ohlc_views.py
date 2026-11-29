@@ -75,12 +75,64 @@ def bar_time(bar: dict) -> int:
 
 def has_intraday_hole(bars: list[dict], bucket: int) -> bool:
     """True when a traded stretch is missing, ignoring the weekend close."""
+    return bool(traded_holes(bars, bucket))
+
+
+def traded_holes(bars: list[dict], bucket: int) -> list[tuple[int, int]]:
+    """Gaps the session should have printed. The 17:00 New York pause stays empty."""
     times = sorted(t for t in (bar_time(b) for b in bars) if t)
+    holes: list[tuple[int, int]] = []
     for left, right in zip(times, times[1:]):
         gap = right - left
-        if bucket < gap <= 20 * 3600:
-            return True
-    return False
+        if gap <= bucket or gap > 20 * 3600:
+            continue
+        if gap <= 90 * 60:
+            mid = datetime.fromtimestamp(left + gap // 2, tz=NY)
+            hhmm = mid.hour * 100 + mid.minute
+            if 1700 <= hhmm < 1800:
+                continue
+        holes.append((left, right))
+    return holes
+
+
+def fetch_paxg_minutes(start: int, end: int) -> list[dict]:
+    """One-minute PAXG inside (start, end). The latest page is too short to reach an older hole."""
+    found: dict[int, dict] = {}
+    cursor = int(end)
+    for _ in range(8):
+        chunk = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", "1m", 1000, cursor)]
+        if not chunk:
+            break
+        oldest = min(bar_time(b) for b in chunk)
+        for bar in chunk:
+            stamp = bar_time(bar)
+            if start < stamp < end:
+                found[stamp] = bar
+        if oldest <= start or len(chunk) < 900:
+            break
+        cursor = oldest
+    return [found[stamp] for stamp in sorted(found)]
+
+
+def fill_gold_holes(bars: list[dict], bucket: int) -> tuple[list[dict], bool]:
+    """Put the missing session minutes back. A hole was being drawn as a flat line."""
+    holes = traded_holes(bars, bucket)
+    if not holes or bucket <= 0:
+        return bars, False
+    start = min(left for left, _right in holes)
+    end = max(right for _left, right in holes)
+    minutes = fetch_paxg_minutes(start, end)
+    if not minutes:
+        return bars, False
+    extra = resample_bars(minutes, bucket) if bucket > 60 else minutes
+    # Only the missing window. Do not paste a whole extra day onto the series.
+    hole_fill = []
+    for bar in extra:
+        stamp = bar_time(bar)
+        if any(left < stamp < right for left, right in holes):
+            hole_fill.append(bar)
+    merged = merge_missing(bars, hole_fill)
+    return merged, len(merged) > len(bars)
 
 
 def merge_missing(primary: list[dict], secondary: list[dict]) -> list[dict]:
@@ -432,17 +484,14 @@ class OhlcView(APIView):
                 # the Iran daily series, so it is not replaced.
                 bucket = INTERVAL_SECONDS.get(interval, 900)
                 intraday = interval not in ("1d", "1w", "1M")
-                if intraday and (len(bars) < limit or has_intraday_hole(bars, 3600 if gold_roll else bucket)):
+                # 4h is rolled from the hourly series after the holes in that series are filled.
+                fill_bucket = 3600 if gold_roll else bucket
+                if intraday and bars and fill_bucket:
                     try:
                         spot_times = {bar_time(b) for b in bars}
-                        fill_interval = "1h" if gold_roll else interval
-                        fill_limit = min(1000, max(limit * 4, limit)) if gold_roll else limit
-                        extra = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", fill_interval, fill_limit, end)]
-                        if end:
-                            extra = [b for b in extra if int(b["time"]) < end]
-                        merged = merge_missing(bars, extra)
-                        if len(merged) > len(bars):
-                            bars = merged
+                        filled, added = fill_gold_holes(bars, fill_bucket)
+                        if added:
+                            bars = filled
                             source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
                     except Exception:
                         pass

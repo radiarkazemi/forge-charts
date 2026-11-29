@@ -868,7 +868,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
       // Mongo only on the paint path (~0.5s). Waiting on `/ohlc/` (1–3s, often 499)
       // made every TF switch slower than before. In-session holes are filled
       // locally in presentCandleSeries.
-      if (mongoHistoryPlan(interval)) {
+      // Gold history on Mongo still has the afternoon hole. That hole was drawn
+      // as a flat line. The price API fills it from the minute series.
+      if (mongoHistoryPlan(interval) && route.kind !== "metal") {
         try {
           bars = await fetchCpChartHistory(route.apiSymbol, interval, range, {
             fxSession: route.kind === "forex" || route.kind === "metal",

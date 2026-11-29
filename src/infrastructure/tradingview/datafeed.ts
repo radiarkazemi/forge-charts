@@ -620,13 +620,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           volume: Math.max(forming.volume, bar.volume),
         };
       }
-      // The library rejects a bar that skips ahead. 30s history often ended on
-      // the previous bucket, so the live candle never appeared. Walk the gap
-      // one step at a time, then paint the open candle.
-      if (chartTime > 0 && forming.time > chartTime + step) {
+      // Seconds history can end one bucket early, and the library drops a bar
+      // that skips ahead. Minute charts must not be filled: copying the close
+      // across a missing afternoon is the flat line on 30m.
+      if (step < 60 && chartTime > 0 && forming.time > chartTime + step) {
         let cursor = chartTime + step;
         let guard = 0;
-        while (cursor < forming.time && guard < 240) {
+        while (cursor < forming.time && guard < 3) {
           pushBar({
             time: cursor,
             open: price,

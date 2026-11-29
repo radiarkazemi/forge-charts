@@ -15,7 +15,8 @@ export function liveCarryBars(
   if (stepSec < 1 || !Number.isFinite(toBucket) || toBucket <= fromBar.time) return [];
   const px = fromBar.close;
   const out: Bar[] = [];
-  const maxSteps = Math.min(2_000, Math.max(8, Math.floor((36 * 3_600) / stepSec) + 2));
+  // One skipped print can keep the previous close. A longer run is the flat line.
+  const maxSteps = 1;
   let cursor = fromBar.time + stepSec;
   let steps = 0;
   while (cursor < toBucket && steps < maxSteps) {
