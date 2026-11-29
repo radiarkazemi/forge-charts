@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
+import { fillInsideHoles } from "@/infrastructure/market-data/germany-market-provider";
 import { dropClosedSessionBars, liveCarryBars } from "@/infrastructure/market-data/session-fill";
 import { packLibrarySessionJson } from "@/infrastructure/tradingview/pack-session";
 
@@ -134,6 +135,27 @@ describe("closed market does not grow candles", () => {
     );
     expect(tseShown.map((row) => row.time)).toEqual([saturdayMorningTehran, fridayTehran]);
     expect(isMarketSessionOpen(crypto, sundayNoonTehran * 1000)).toBe(true);
+  });
+
+  it("does not draw the last gold price across a missing afternoon", () => {
+    const before = at("2026-11-26T19:25:00Z");
+    const after = at("2026-11-26T23:00:00Z");
+    const shown = presentCandleSeries(
+      gold,
+      "5",
+      [bar(before, 3565, 3566.89, 3565.75, 3566.51), bar(after, 3566.51, 3566.88, 3563.05, 3566.02)],
+      300,
+    );
+    expect(shown.map((row) => row.time)).toEqual([before, after]);
+    const real = bar(before + 300, 3559.71, 3562, 3558, 3561.71);
+    const merged = fillInsideHoles(
+      [bar(before, 3565, 3566.89, 3565.75, 3566.51), bar(after, 3566.51, 3566.88, 3563.05, 3566.02)],
+      [real],
+      300,
+    );
+    expect(merged.map((row) => row.time)).toEqual([before, real.time, after]);
+    expect(merged[1]?.close).toBe(3561.71);
+    expect(merged[0]?.close).toBe(3566.51);
   });
 
   it("keeps the FX session on a saved layout", () => {

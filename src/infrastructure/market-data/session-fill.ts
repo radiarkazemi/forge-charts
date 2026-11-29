@@ -86,14 +86,19 @@ export function densifySessionBars(symbol: SymbolInfo, bars: readonly Bar[], ste
       continue;
     }
     if (prev) {
-      let cursor = prev.time + stepSec;
-      const stop = Math.min(bar.time, lastAllowed + stepSec);
-      while (cursor < stop && cursor <= lastAllowed) {
-        if (isMarketSessionOpen(symbol, cursor * 1000)) {
-          const px = prev.close;
-          out.push({ time: cursor, open: px, high: px, low: px, close: px, volume: 0 });
+      const missing = Math.floor((bar.time - prev.time) / stepSec) - 1;
+      // One or two skipped prints can keep the previous close. A longer hole
+      // must stay empty: painting that close across it is the flat line on the chart.
+      if (missing > 0 && missing <= 2) {
+        let cursor = prev.time + stepSec;
+        const stop = Math.min(bar.time, lastAllowed + stepSec);
+        while (cursor < stop && cursor <= lastAllowed) {
+          if (isMarketSessionOpen(symbol, cursor * 1000)) {
+            const px = prev.close;
+            out.push({ time: cursor, open: px, high: px, low: px, close: px, volume: 0 });
+          }
+          cursor += stepSec;
         }
-        cursor += stepSec;
       }
     }
     if (bar.time <= lastAllowed) out.push(bar);

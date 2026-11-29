@@ -6,9 +6,9 @@ import { densifySessionBars, dropClosedSessionBars } from "./session-fill";
 /**
  * Prepare candles for the chart.
  *
- * Aligns stamps, then fills any in-session hole the feed skipped (Mongo
- * writer drop, Iran API 499). The New York 17:00–18:00 break and the
- * weekend stay empty — those are real closes.
+ * Aligns stamps. A one-bar skip can keep the previous close. A longer hole
+ * stays empty here; the price feed inserts the real candles. The New York
+ * 17:00–18:00 break and the weekend stay empty.
  */
 export function presentCandleSeries(
   symbol: SymbolInfo,

@@ -870,6 +870,17 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const nowSec = Math.floor(Date.now() / 1000);
         const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
         bars = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
+      } else if (
+        (route.kind === "metal" || route.kind === "forex") &&
+        hasMidSessionHoles(bars, step)
+      ) {
+        // Mongo often returns a full page that still skips an afternoon.
+        // The chart then paints the last close across that hole. /ohlc/ has
+        // the missing prints; keep every Mongo candle and insert only the gaps.
+        const nowSec = Math.floor(Date.now() / 1000);
+        const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+        const fill = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
+        if (fill.length) bars = fillInsideHoles(bars, fill, step);
       }
     }
 
