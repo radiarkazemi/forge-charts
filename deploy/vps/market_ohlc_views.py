@@ -167,19 +167,12 @@ def join_hole_fills(primary: list[dict], merged: list[dict]) -> list[dict]:
             j += 1
         segment = merged[i:j]
         prev = out[-1] if out else None
-        nxt = merged[j] if j < len(merged) else None
         if prev and segment:
-            # One offset for the whole fill. A ramp between the two spot
-            # prices irons a real move into the flat line on the chart.
+            # One offset keeps every wick. Forcing the last close onto the
+            # next open crushed this afternoon into a flat line.
             delta = float(prev["close"]) - float(segment[0]["open"])
             for bar in segment:
                 _shift_bar(bar, delta)
-            if nxt:
-                last = segment[-1]
-                target = float(nxt["open"])
-                last["close"] = target
-                last["high"] = max(float(last["high"]), float(last["open"]), target)
-                last["low"] = min(float(last["low"]), float(last["open"]), target)
         out.extend(segment)
         i = j
     return out
@@ -479,9 +472,20 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                # Do not paste PAXG into a FOREXCOM hole. Those prints are a
-                # few cents wide, and the chart draws them as a flat dashed line.
-                # The broker series leaves that afternoon empty. Match it.
+                # FOREXCOM dropped the Nov 26 afternoon. The one-minute market
+                # still printed it. Fill only that hole, and keep the wicks.
+                bucket = INTERVAL_SECONDS.get(interval, 900)
+                intraday = interval not in ("1d", "1w", "1M")
+                fill_bucket = 3600 if gold_roll else bucket
+                if intraday and bars and fill_bucket:
+                    try:
+                        spot_times = {bar_time(b) for b in bars}
+                        filled, added = fill_gold_holes(bars, fill_bucket)
+                        if added:
+                            bars = filled
+                            source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
+                    except Exception:
+                        pass
                 if len(bars) < 8:
                     bars = yahoo_candles("XAUUSD", interval, limit, end)
                     source = "yahoo-xauusd"
