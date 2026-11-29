@@ -8,6 +8,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Typography from "@mui/material/Typography";
 import { useState, type MouseEvent } from "react";
 import { useServices } from "@/app/use-services";
+import { chartSurface } from "@/features/chart/chart-surface";
 import { MOBILE_BOTTOM_BAR_HEIGHT } from "@/features/layout/mobile-chrome";
 import { useStore } from "@/shared/hooks/useStore";
 import { TOKENS } from "@/shared/theme/tokens";
@@ -67,7 +68,9 @@ function replayChrome(mode: "dark" | "light") {
  */
 export function BarReplayToolbar({ controller, forceVisible = false }: BarReplayToolbarProps) {
   const { settings } = useServices();
-  const mode = useStore(settings.settings, (s) => s.theme);
+  const appMode = useStore(settings.settings, (s) => s.theme);
+  const paneMode = useStore(chartSurface, (s) => s.mode);
+  const mode = paneMode ?? appMode;
   const chrome = replayChrome(mode);
   const snap = useStore(controller.state);
   const [speedAnchor, setSpeedAnchor] = useState<null | HTMLElement>(null);

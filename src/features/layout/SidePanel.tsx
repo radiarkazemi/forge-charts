@@ -1,6 +1,7 @@
 import Paper from "@mui/material/Paper";
 import type { SidePanelId } from "@/application";
 import { useServices } from "@/app/use-services";
+import { chartSurface } from "@/features/chart/chart-surface";
 import { AlertsPanel } from "@/features/alerts/AlertsPanel";
 import { DataWindowPanel } from "@/features/data-window/DataWindowPanel";
 import { PineEditorPanel } from "@/features/pine/PineEditorPanel";
@@ -33,8 +34,9 @@ export function SidePanel({
   overlayRight = RAIL_WIDTH_COMPACT,
 }: SidePanelProps) {
   const { settings } = useServices();
-  const mode = useStore(settings.settings, (s) => s.theme);
-  const tokens = TOKENS[mode];
+  const appMode = useStore(settings.settings, (s) => s.theme);
+  const paneMode = useStore(chartSurface, (s) => s.mode);
+  const tokens = TOKENS[paneMode ?? appMode];
   const pine = panel === "pine";
   return (
     <Paper

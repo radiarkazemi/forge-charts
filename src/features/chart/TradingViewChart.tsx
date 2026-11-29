@@ -29,6 +29,7 @@ import { SessionsDashboard } from "@/features/sessions/SessionsDashboard";
 import { FractalTimeDashboard } from "@/features/fractal-time/FractalTimeDashboard";
 import { WatermarkOverlay } from "@/features/watermark/WatermarkOverlay";
 import { useWatermarkStudy } from "./useWatermarkStudy";
+import { publishChartSurface, readChartSurface } from "./chart-surface";
 import { useTradingViewWidget } from "./useTradingViewWidget";
 import { LocalSaveLoadAdapter } from "@/infrastructure/tradingview";
 interface TradingViewChartProps {
@@ -150,6 +151,16 @@ export function TradingViewChart({
     sync();
     return controller.onSelectedLineToolChanged(sync);
   }, [controller, isPrimary, paneIndex, ready]);
+
+  // The saved layout can paint a white pane while the app theme is still dark.
+  // The right rail and the replay bar follow the pane that is on screen.
+  useEffect(() => {
+    if (!ready || !isPrimary) return;
+    const tick = () => publishChartSurface(readChartSurface(containerRef.current));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [ready, isPrimary]);
 
   // After a pane is ready, seed drawings from the primary onto new panes.
   useEffect(() => {

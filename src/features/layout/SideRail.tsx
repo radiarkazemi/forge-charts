@@ -6,6 +6,7 @@ import Tooltip from "@mui/material/Tooltip";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 import type { SidePanelId } from "@/application";
 import { useServices } from "@/app/use-services";
+import { chartSurface } from "@/features/chart/chart-surface";
 import { useStore } from "@/shared/hooks/useStore";
 import { TOKENS } from "@/shared/theme/tokens";
 import {
@@ -75,7 +76,9 @@ const ITEMS: readonly RailItem[] = [
 /** Right icon rail. Colors follow the chart theme (same pane background). */
 export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compact = false }: SideRailProps) {
   const { settings } = useServices();
-  const mode = useStore(settings.settings, (s) => s.theme);
+  const appMode = useStore(settings.settings, (s) => s.theme);
+  const paneMode = useStore(chartSurface, (s) => s.mode);
+  const mode = paneMode ?? appMode;
   const tokens = TOKENS[mode];
   const idle = tokens.text;
   const activeColor = tokens.accent;
