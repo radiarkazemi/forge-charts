@@ -479,22 +479,9 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                # Iran FOREXCOM is the spot print, but it drops whole afternoons.
-                # PAXG fills those missing timestamps. Daily history is already
-                # the Iran daily series, so it is not replaced.
-                bucket = INTERVAL_SECONDS.get(interval, 900)
-                intraday = interval not in ("1d", "1w", "1M")
-                # 4h is rolled from the hourly series after the holes in that series are filled.
-                fill_bucket = 3600 if gold_roll else bucket
-                if intraday and bars and fill_bucket:
-                    try:
-                        spot_times = {bar_time(b) for b in bars}
-                        filled, added = fill_gold_holes(bars, fill_bucket)
-                        if added:
-                            bars = filled
-                            source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
-                    except Exception:
-                        pass
+                # Do not paste PAXG into a FOREXCOM hole. Those prints are a
+                # few cents wide, and the chart draws them as a flat dashed line.
+                # The broker series leaves that afternoon empty. Match it.
                 if len(bars) < 8:
                     bars = yahoo_candles("XAUUSD", interval, limit, end)
                     source = "yahoo-xauusd"

@@ -29,6 +29,42 @@ function solidMode(view: Window, node: Element | null): ThemeMode | null {
   return null;
 }
 
+/**
+ * The saved layout paints the pane white while the widget chrome stays dark.
+ * CSS on the wrapper is that dark chrome. The pixels on the candle canvas
+ * are the background the user actually sees.
+ */
+function sampleCanvas(doc: Document): ThemeMode | null {
+  const canvases = [...doc.querySelectorAll("canvas")].filter(
+    (node): node is HTMLCanvasElement => node instanceof HTMLCanvasElement && node.width > 40 && node.height > 40,
+  );
+  const canvas = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  if (!canvas) return null;
+  const copy = doc.createElement("canvas");
+  copy.width = 8;
+  copy.height = 8;
+  const ctx = copy.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  const sx = Math.floor(canvas.width * 0.2);
+  const sy = Math.floor(canvas.height * 0.08);
+  try {
+    ctx.drawImage(canvas, sx, sy, 32, 32, 0, 0, 8, 8);
+  } catch {
+    return null;
+  }
+  const pixels = ctx.getImageData(0, 0, 8, 8).data;
+  let light = 0;
+  let dark = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3]! < 200) continue;
+    const lum = luminance(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!);
+    if (lum > 180) light += 1;
+    else if (lum < 90) dark += 1;
+  }
+  if (light === 0 && dark === 0) return null;
+  return light >= dark ? "light" : "dark";
+}
+
 /** Read the pane background inside the chart iframe. */
 export function readChartSurface(host: ParentNode | null): ThemeMode | null {
   const iframe = host?.querySelector("iframe");
@@ -36,6 +72,8 @@ export function readChartSurface(host: ParentNode | null): ThemeMode | null {
   const doc = iframe.contentDocument;
   const view = doc?.defaultView;
   if (!doc || !view) return null;
+  const fromCanvas = sampleCanvas(doc);
+  if (fromCanvas) return fromCanvas;
   const x = Math.floor(iframe.clientWidth * 0.35);
   const y = Math.floor(iframe.clientHeight * 0.55);
   const hit = x > 0 && y > 0 ? doc.elementFromPoint(x, y) : null;

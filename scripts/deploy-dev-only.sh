@@ -18,8 +18,8 @@ if [[ -n "${SSHPASS:-}" ]]; then
 fi
 
 cd "$ROOT"
-if [[ ! -f dist/assets/forge-main-v43.js ]]; then
-  echo "dist/assets/forge-main-v43.js missing — run npx vite build first" >&2
+if [[ ! -f dist/assets/forge-main-v44.js ]]; then
+  echo "dist/assets/forge-main-v44.js missing — run npx vite build first" >&2
   exit 1
 fi
 
