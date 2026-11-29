@@ -27,6 +27,10 @@ INTERVAL_ALIAS = {
     "1D": "1d",
     "D": "1d",
     "1d": "1d",
+    "1W": "1w",
+    "W": "1w",
+    "1w": "1w",
+    "1M": "1M",
 }
 
 GOLD_SYMBOLS = {"XAUUSD", "XAU", "GOLD", "PAXGUSDT", "GC=F"}
@@ -113,11 +117,17 @@ def join_hole_fills(primary: list[dict], merged: list[dict]) -> list[dict]:
         prev = out[-1] if out else None
         nxt = merged[j] if j < len(merged) else None
         if prev and segment:
-            start = float(prev["close"]) - float(segment[0]["open"])
-            end = float(nxt["open"]) - float(segment[-1]["close"]) if nxt else start
-            last = max(1, len(segment) - 1)
-            for k, bar in enumerate(segment):
-                _shift_bar(bar, start + (end - start) * (k / last))
+            # One offset for the whole fill. A ramp between the two spot
+            # prices irons a real move into the flat line on the chart.
+            delta = float(prev["close"]) - float(segment[0]["open"])
+            for bar in segment:
+                _shift_bar(bar, delta)
+            if nxt:
+                last = segment[-1]
+                target = float(nxt["open"])
+                last["close"] = target
+                last["high"] = max(float(last["high"]), float(last["open"]), target)
+                last["low"] = min(float(last["low"]), float(last["open"]), target)
         out.extend(segment)
         i = j
     return out
@@ -235,8 +245,14 @@ def resample_bars(bars: list[dict], bucket_sec: int) -> list[dict]:
 _IRAN_DOWN_UNTIL = 0.0
 
 
-def fetch_iran_forexcom_xau_history(interval: str, limit: int) -> list[dict]:
-    """FOREXCOM XAUUSD candles from Iran VPS chart service (~spot, not GC=F futures)."""
+def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = None) -> list[dict]:
+    """FOREXCOM XAUUSD from the Iran candle store.
+
+    One-minute history is only a few days deep. Hourly history goes back
+    months and daily history goes back years, so 1h, 4h, daily, and higher
+    are read from those series. Building a daily candle out of a short
+    one-minute page keeps only a slice of that day's range.
+    """
     global _IRAN_DOWN_UNTIL
     # Product history is often unreachable. Skip it for two minutes after a miss
     # so a timeframe switch is not stuck behind a 20s timeout.
@@ -245,21 +261,19 @@ def fetch_iran_forexcom_xau_history(interval: str, limit: int) -> list[dict]:
     base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
     if not base:
         return []
-    bucket = INTERVAL_SECONDS.get(interval, 900)
-    # Iran endpoint currently returns 1m bars; request enough to resample.
-    need_1m = min(5000, max(limit * max(1, bucket // 60), limit + 5))
+    need = min(8000 if parent == "1m" else 3000, max(10, limit))
+    older = f"&before={int(before)}" if before else ""
     urls = [
-        f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe=1m&limit={need_1m}&group=1",
-        f"{base}/crypto-chart/history?symbol=xauusd&timeframe=1m&limit={need_1m}&group=1",
+        f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
+        f"{base}/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
     ]
     last_err: Exception | None = None
     for url in urls:
         try:
-            raw = http_get_json(url, timeout=3, provider="iran-xau-ohlc")
+            raw = http_get_json(url, timeout=8, provider="iran-xau-ohlc")
             bars = _parse_compact_bars(raw)
             if len(bars) < 3:
                 continue
-            bars = resample_bars(bars, bucket)
             if len(bars) > limit:
                 bars = bars[-limit:]
             if bars:
@@ -269,6 +283,7 @@ def fetch_iran_forexcom_xau_history(interval: str, limit: int) -> list[dict]:
             continue
     _IRAN_DOWN_UNTIL = time.time() + 120
     return []
+
 
 
 def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None) -> list[dict]:
@@ -387,25 +402,42 @@ class OhlcView(APIView):
         source = "offline"
         bars: list[dict] = []
         spot_times: set[int] = set()
+        gold_roll = 0
         session_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS or sym_key in FX_YAHOO
         try:
             if sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS:
                 # Prefer Iran FOREXCOM spot (~real XAU). Yahoo GC=F futures print ~$40–60 higher.
+                # Daily and higher stay on the Iran daily series. 4h is the Iran
+                # hourly series, with only the missing hours taken from PAXG.
                 try:
-                    bars = fetch_iran_forexcom_xau_history(interval, limit)
-                    source = "iran-forexcom"
+                    if interval in ("1d", "1w", "1M"):
+                        group = {"1d": 1, "1w": 7, "1M": 30}[interval]
+                        bars = fetch_iran_chart("1d", group, max(limit, 300), end)
+                        source = "iran-forexcom"
+                    elif interval in ("1h", "4h"):
+                        bars = fetch_iran_chart("1h", 1, min(3000, max(limit * (4 if interval == "4h" else 1), 400)), end)
+                        source = "iran-forexcom"
+                        if interval == "4h":
+                            gold_roll = 4 * 3600
+                    else:
+                        group = {"1m": 1, "5m": 5, "15m": 15, "30m": 30}.get(interval, 1)
+                        bars = fetch_iran_chart("1m", group, max(limit, 200), end)
+                        source = "iran-forexcom"
                 except Exception:
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
                 # Iran FOREXCOM is the spot print, but it drops whole afternoons.
-                # PAXG fills those missing timestamps and any older history.
-                # A later session filter still removes the 17:00–18:00 break and weekends.
+                # PAXG fills those missing timestamps. Daily history is already
+                # the Iran daily series, so it is not replaced.
                 bucket = INTERVAL_SECONDS.get(interval, 900)
-                if len(bars) < limit or has_intraday_hole(bars, bucket):
+                intraday = interval not in ("1d", "1w", "1M")
+                if intraday and (len(bars) < limit or has_intraday_hole(bars, 3600 if gold_roll else bucket)):
                     try:
                         spot_times = {bar_time(b) for b in bars}
-                        extra = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", interval, limit, end)]
+                        fill_interval = "1h" if gold_roll else interval
+                        fill_limit = min(1000, max(limit * 4, limit)) if gold_roll else limit
+                        extra = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", fill_interval, fill_limit, end)]
                         if end:
                             extra = [b for b in extra if int(b["time"]) < end]
                         merged = merge_missing(bars, extra)
@@ -429,11 +461,13 @@ class OhlcView(APIView):
         bars = [normalize_bar(b) for b in bars]
         if end:
             bars = [b for b in bars if int(b["time"]) < end]
-        if session_book:
+        if session_book and interval not in ("1d", "1w", "1M"):
             bars = keep_session_bars(bars)
             if spot_times:
                 spot = [b for b in bars if bar_time(b) in spot_times]
                 bars = join_hole_fills(spot, bars)
+            if gold_roll:
+                bars = resample_bars(bars, gold_roll)
             if len(bars) > limit:
                 bars = bars[-limit:]
         live = bool(bars) and source != "offline"

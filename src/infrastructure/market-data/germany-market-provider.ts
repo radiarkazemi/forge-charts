@@ -67,6 +67,7 @@ function ohlcPlan(interval: Interval): { request: string; aggregateStep: number 
     if (count === 1) return { request: "1", aggregateStep: 0 };
     if (count === 5) return { request: "5", aggregateStep: 0 };
     if (count === 15) return { request: "15", aggregateStep: 0 };
+    if (count === 30) return { request: "30", aggregateStep: 0 };
     if (count === 60) return { request: "60", aggregateStep: 0 };
     if (count === 240) return { request: "240", aggregateStep: 0 };
     if (count < 5) return { request: "1", aggregateStep: seconds };

@@ -44,26 +44,9 @@ export function liveCarryBars(
  */
 export function densifySessionBars(symbol: SymbolInfo, bars: readonly Bar[], stepSec: number): Bar[] {
   if (bars.length < 2 || stepSec < 1) return [...bars];
-  // Daily+: only fill weekday session days (never invent Saturday/Sunday).
-  if (stepSec >= 86_400) {
-    const ordered = [...bars].sort((a, b) => a.time - b.time);
-    const out: Bar[] = [];
-    for (const bar of ordered) {
-      const prev = out[out.length - 1];
-      if (prev) {
-        let cursor = prev.time + stepSec;
-        while (cursor < bar.time) {
-          if (isMarketSessionOpen(symbol, cursor * 1000)) {
-            const px = prev.close;
-            out.push({ time: cursor, open: px, high: px, low: px, close: px, volume: 0 });
-          }
-          cursor += stepSec;
-        }
-      }
-      out.push(bar);
-    }
-    return out;
-  }
+  // Daily and higher keep the candles the feed sent. Copying the previous
+  // close onto a missing day is the flat candle on the daily chart.
+  if (stepSec >= 86_400) return [...bars].sort((a, b) => a.time - b.time);
   const ordered = [...bars].sort((a, b) => a.time - b.time);
   const out: Bar[] = [];
   const nowSec = Math.floor(Date.now() / 1000);
