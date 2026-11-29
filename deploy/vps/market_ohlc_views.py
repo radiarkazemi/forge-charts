@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.crypto.providers import fetch_binance_klines, normalize_symbol
+from apps.core.http import http_get_json
+from django.conf import settings
+
+INTERVAL_ALIAS = {
+    "1": "1m",
+    "1m": "1m",
+    "5": "5m",
+    "5m": "5m",
+    "15": "15m",
+    "15m": "15m",
+    "30": "30m",
+    "30m": "30m",
+    "60": "1h",
+    "1h": "1h",
+    "240": "4h",
+    "4h": "4h",
+    "1D": "1d",
+    "D": "1d",
+    "1d": "1d",
+}
+
+GOLD_SYMBOLS = {"XAUUSD", "XAU", "GOLD", "PAXGUSDT", "GC=F"}
+FX_YAHOO = {
+    "EURUSD": "EURUSD=X",
+    "GBPUSD": "GBPUSD=X",
+    "USDJPY": "JPY=X",
+    "USDCHF": "CHF=X",
+    "AUDUSD": "AUDUSD=X",
+    "NZDUSD": "NZDUSD=X",
+    "USDCAD": "CAD=X",
+    "EURGBP": "EURGBP=X",
+    "EURJPY": "EURJPY=X",
+    "GBPJPY": "GBPJPY=X",
+    # Spot XAGUSD=X is not on Yahoo. SI=F is the silver future that does return candles.
+    "XAGUSD": "SI=F",
+}
+NY = ZoneInfo("America/New_York")
+
+
+def fx_session_open(ts: int) -> bool:
+    """FX and spot metals: Sunday 18:00 New York through Friday 17:00. No 17:00–18:00 break."""
+    local = datetime.fromtimestamp(int(ts), tz=NY)
+    weekday = local.weekday()  # Monday 0 … Sunday 6
+    hhmm = local.hour * 100 + local.minute
+    if weekday == 5:
+        return False
+    if weekday == 4 and hhmm >= 1700:
+        return False
+    if weekday == 6 and hhmm < 1800:
+        return False
+    if 1700 <= hhmm < 1800:
+        return False
+    return True
+
+
+def keep_session_bars(bars: list[dict]) -> list[dict]:
+    kept = []
+    for bar in bars:
+        stamp = int(bar.get("time") or bar.get("open_time") or 0)
+        if stamp and fx_session_open(stamp):
+            kept.append(bar)
+    return kept
+
+INTERVAL_SECONDS = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+}
+
+
+def normalize_bar(bar: dict) -> dict:
+    """Ensure Forge/Danora-friendly keys: time (+ open_time alias)."""
+    t = bar.get("time", bar.get("open_time"))
+    o = float(bar["open"])
+    h = float(bar["high"])
+    l = float(bar["low"])
+    c = float(bar["close"])
+    # Yahoo sometimes prints the close a fraction outside the wick.
+    h = max(o, h, l, c)
+    l = min(o, h, l, c)
+    return {
+        "time": int(t),
+        "open_time": int(t),
+        "open": o,
+        "high": h,
+        "low": l,
+        "close": c,
+        "volume": float(bar.get("volume") or 0),
+    }
+
+
+def _parse_compact_bars(raw) -> list[dict]:
+    """Accept Iran chart history shapes: {bars:[[t,o,h,l,c,v],...]} or list."""
+    rows = raw
+    if isinstance(raw, dict):
+        rows = raw.get("bars") or raw.get("results") or raw.get("data") or []
+    out: list[dict] = []
+    for row in rows or []:
+        try:
+            if isinstance(row, (list, tuple)) and len(row) >= 5:
+                t, o, h, l, c = row[0], row[1], row[2], row[3], row[4]
+                v = row[5] if len(row) > 5 else 0
+            elif isinstance(row, dict):
+                t = row.get("time") or row.get("open_time") or row.get("t")
+                o = row.get("open") or row.get("o")
+                h = row.get("high") or row.get("h")
+                l = row.get("low") or row.get("l")
+                c = row.get("close") or row.get("c")
+                v = row.get("volume") or row.get("v") or 0
+            else:
+                continue
+            t = int(t)
+            if t > 10_000_000_000:  # ms → sec
+                t //= 1000
+            o, h, l, c = float(o), float(h), float(l), float(c)
+            # Some prints put the close a fraction past the wick. Clamp so the
+            # bar stays a valid candle instead of dropping the whole day.
+            h = max(o, h, l, c)
+            l = min(o, h, l, c)
+            if min(o, h, l, c) <= 0:
+                continue
+            out.append(
+                {
+                    "time": t,
+                    "open": o,
+                    "high": h,
+                    "low": l,
+                    "close": c,
+                    "volume": float(v or 0),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+    out.sort(key=lambda b: b["time"])
+    return out
+
+
+def resample_bars(bars: list[dict], bucket_sec: int) -> list[dict]:
+    if not bars or bucket_sec <= 60:
+        return bars
+    buckets: dict[int, list[dict]] = {}
+    for bar in bars:
+        key = (int(bar["time"]) // bucket_sec) * bucket_sec
+        buckets.setdefault(key, []).append(bar)
+    out: list[dict] = []
+    for key in sorted(buckets):
+        chunk = buckets[key]
+        out.append(
+            {
+                "time": key,
+                "open": chunk[0]["open"],
+                "high": max(b["high"] for b in chunk),
+                "low": min(b["low"] for b in chunk),
+                "close": chunk[-1]["close"],
+                "volume": sum(b.get("volume") or 0 for b in chunk),
+            }
+        )
+    return out
+
+
+_IRAN_DOWN_UNTIL = 0.0
+
+
+def fetch_iran_forexcom_xau_history(interval: str, limit: int) -> list[dict]:
+    """FOREXCOM XAUUSD candles from Iran VPS chart service (~spot, not GC=F futures)."""
+    global _IRAN_DOWN_UNTIL
+    # Product history is often unreachable. Skip it for two minutes after a miss
+    # so a timeframe switch is not stuck behind a 20s timeout.
+    if time.time() < _IRAN_DOWN_UNTIL:
+        return []
+    base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
+    if not base:
+        return []
+    bucket = INTERVAL_SECONDS.get(interval, 900)
+    # Iran endpoint currently returns 1m bars; request enough to resample.
+    need_1m = min(5000, max(limit * max(1, bucket // 60), limit + 5))
+    urls = [
+        f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe=1m&limit={need_1m}&group=1",
+        f"{base}/crypto-chart/history?symbol=xauusd&timeframe=1m&limit={need_1m}&group=1",
+    ]
+    last_err: Exception | None = None
+    for url in urls:
+        try:
+            raw = http_get_json(url, timeout=3, provider="iran-xau-ohlc")
+            bars = _parse_compact_bars(raw)
+            if len(bars) < 3:
+                continue
+            bars = resample_bars(bars, bucket)
+            if len(bars) > limit:
+                bars = bars[-limit:]
+            if bars:
+                return bars
+        except Exception as exc:  # try next mirror
+            last_err = exc
+            continue
+    _IRAN_DOWN_UNTIL = time.time() + 120
+    return []
+
+
+def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None) -> list[dict]:
+    # Prefer spot-ish FX symbol over COMEX futures when used as last resort.
+    y_symbol = FX_YAHOO.get(symbol.upper()) or ("XAUUSD=X" if symbol.upper() in GOLD_SYMBOLS else symbol)
+    if symbol.upper() == "GC=F":
+        y_symbol = "GC=F"
+    y_interval = {
+        "1m": "1m",
+        "5m": "5m",
+        "15m": "15m",
+        "30m": "15m",
+        "1h": "60m",
+        "4h": "60m",
+        "1d": "1d",
+    }.get(interval, "15m")
+    span = {
+        "1m": 7 * 86400,
+        "5m": 60 * 86400,
+        "15m": 60 * 86400,
+        "30m": 60 * 86400,
+        "1h": 730 * 86400,
+        "4h": 730 * 86400,
+        "1d": 10 * 365 * 86400,
+    }.get(interval, 60 * 86400)
+    period2 = int(end) if end and int(end) > 0 else int(time.time())
+    period1 = max(0, period2 - span)
+    try:
+        data = http_get_json(
+            f"{settings.YAHOO_BASE_URL}/v8/finance/chart/{y_symbol}",
+            params={"interval": y_interval, "period1": period1, "period2": period2},
+            headers={"User-Agent": "Mozilla/5.0 MarketPriceAPI/1.0"},
+            timeout=15,
+            provider="yahoo-ohlc",
+        )
+    except Exception:
+        return []
+    result = ((data or {}).get("chart") or {}).get("result") or []
+    if not result:
+        return []
+    result = result[0]
+    ts = result.get("timestamp") or []
+    q = (result.get("indicators") or {}).get("quote", [{}])[0]
+    bars = []
+    for i, t in enumerate(ts):
+        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if None in (o, h, l, c):
+            continue
+        bars.append(
+            {
+                "time": int(t),
+                "open": float(o),
+                "high": float(h),
+                "low": float(l),
+                "close": float(c),
+                "volume": float((q.get("volume") or [0])[i] or 0),
+            }
+        )
+    bucket = INTERVAL_SECONDS.get(interval, 0)
+    yahoo_step = {"1m": 60, "5m": 300, "15m": 900, "30m": 900, "1h": 3600, "4h": 3600, "1d": 86400}.get(interval, bucket)
+    if bucket > yahoo_step > 0:
+        bars = resample_bars(bars, bucket)
+    if len(bars) > limit:
+        bars = bars[-limit:]
+    return bars
+
+
+class OhlcView(APIView):
+    """Forge-compatible OHLC endpoint.
+
+    Query:
+      symbol=BTCUSDT|XAUUSD
+      interval=1|5|15|60|1D
+      limit=300
+      compat=forge|default
+
+    Note: do NOT use ?format= — that query key is reserved by DRF content negotiation.
+    """
+
+    def get(self, request):
+        symbol = (request.query_params.get("symbol") or "").strip()
+        if not symbol:
+            return Response({"detail": "symbol required", "bars": []}, status=400)
+        interval = INTERVAL_ALIAS.get(request.query_params.get("interval") or "15", "15m")
+        try:
+            limit = min(2000, max(10, int(request.query_params.get("limit") or 300)))
+        except ValueError:
+            return Response({"detail": "limit must be int"}, status=400)
+        end = None
+        end_raw = request.query_params.get("end") or request.query_params.get("to")
+        if end_raw:
+            try:
+                end = int(float(end_raw))
+                if end > 10_000_000_000:
+                    end //= 1000
+            except ValueError:
+                end = None
+        fmt = (
+            request.query_params.get("compat")
+            or request.query_params.get("layout")
+            or request.query_params.get("as")
+            or "default"
+        ).lower()
+
+        sym_u = normalize_symbol(symbol)
+        sym_key = sym_u.upper()
+        source = "offline"
+        bars: list[dict] = []
+        session_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS or sym_key in FX_YAHOO
+        try:
+            if sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS:
+                # Prefer Iran FOREXCOM spot (~real XAU). Yahoo GC=F futures print ~$40–60 higher.
+                try:
+                    bars = fetch_iran_forexcom_xau_history(interval, limit)
+                    source = "iran-forexcom"
+                except Exception:
+                    bars = []
+                if end:
+                    bars = [b for b in bars if int(b.get("time") or 0) < end]
+                # Iran often only has a few days of 1m. Older candles come from
+                # the PAXG book, then any print outside the metal session is dropped.
+                if len(bars) < limit:
+                    try:
+                        older = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", interval, limit, end)]
+                        earliest = min((int(b["time"]) for b in bars), default=2**62)
+                        older = [b for b in older if int(b["time"]) < earliest]
+                        if older:
+                            bars = older + bars
+                            source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
+                    except Exception:
+                        pass
+                if len(bars) < 8:
+                    bars = yahoo_candles("XAUUSD", interval, limit, end)
+                    source = "yahoo-xauusd"
+            elif sym_key in FX_YAHOO:
+                bars = yahoo_candles(sym_key, interval, limit, end)
+                source = "yahoo-fx"
+            else:
+                bars = fetch_binance_klines(sym_u, interval, limit, end)
+                source = "binance"
+        except Exception as exc:
+            return Response({"detail": str(exc), "bars": [], "source": "offline"}, status=502)
+
+        bars = [normalize_bar(b) for b in bars]
+        if end:
+            bars = [b for b in bars if int(b["time"]) < end]
+        if session_book:
+            bars = keep_session_bars(bars)
+            if len(bars) > limit:
+                bars = bars[-limit:]
+        live = bool(bars) and source != "offline"
+        payload = {
+            "symbol": sym_u,
+            "interval": interval,
+            "source": source,
+            "live": live,
+            "count": len(bars),
+            "bars": bars,
+            "candles": bars,
+        }
+        if fmt == "forge":
+            payload["bars"] = [
+                [b["time"], b["open"], b["high"], b["low"], b["close"], b.get("volume", 0)]
+                for b in bars
+            ]
+        return Response(payload)

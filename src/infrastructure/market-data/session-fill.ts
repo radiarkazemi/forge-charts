@@ -101,6 +101,18 @@ export function densifySessionBars(symbol: SymbolInfo, bars: readonly Bar[], ste
   return out;
 }
 
+/**
+ * A candle may exist only while that book is trading.
+ * Crypto (24x7) keeps every print. FX, metals, and cash sessions drop
+ * Saturday, the Friday close, Sunday before 18:00 New York, and the
+ * 17:00–18:00 break so a closed market cannot grow a new candle.
+ */
+export function dropClosedSessionBars(symbol: SymbolInfo, bars: readonly Bar[]): Bar[] {
+  const session = (symbol.session || "").trim().toLowerCase();
+  if (!session || session === "24x7") return [...bars];
+  return bars.filter((bar) => isMarketSessionOpen(symbol, bar.time * 1000));
+}
+
 /** Union of two series: extra timestamps from `fill` land in `primary` holes. */
 export function unionFillBars(primary: readonly Bar[], fill: readonly Bar[], stepSec: number): Bar[] {
   if (!fill.length) return [...primary];

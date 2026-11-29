@@ -787,13 +787,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           ? { listed_exchange: "TSETMC" }
           : { listed_exchange: symbol.exchange }),
       type: symbol.type,
-      // Cash/FX sessions make the library reserve empty wall-clock slots
-      // (weekend, NY 17:00–18:00). 24x7 packs bars next to each other like TV.
-      // The real session stays on the legend; densify still skips those closes.
-      session: tse || symbol.session.startsWith("1800-1700") ? "24x7" : symbol.session,
-      ...(tse || symbol.session.startsWith("1800-1700")
-        ? { session_display: symbol.session }
-        : {}),
+      // The real session. 24x7 made the library open a new candle on
+      // Saturday and Sunday while the metal and FX books were closed.
+      session: symbol.session,
       timezone: symbol.timezone as Timezone,
       exchange: symbol.exchange,
       format: "price",
@@ -816,8 +812,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       supported_resolutions: SUPPORTED_RESOLUTIONS,
       volume_precision: symbol.type === "crypto" ? 3 : 0,
       visible_plots_set: "ohlcv",
-      // Keep streaming whenever we can serve historical intraday/seconds (5S
-      // synth from 1m). `endofday` made CL skip history loads on weekends.
+      // Keep streaming whenever we can serve historical intraday/seconds.
+      // `endofday` made the library skip history loads on weekends, which
+      // emptied every timeframe while the book was closed. The real session
+      // string is what stops a new candle from opening.
       data_status:
         this.replayActive || sessionOpen || hasSeconds || hasIntraday ? "streaming" : "endofday",
     };

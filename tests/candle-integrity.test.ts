@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
+import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
+import { dropClosedSessionBars, liveCarryBars } from "@/infrastructure/market-data/session-fill";
+import { packLibrarySessionJson } from "@/infrastructure/tradingview/pack-session";
+
+function bar(time: number, open: number, high: number, low: number, close: number, volume = 1): Bar {
+  return { time, open, high, low, close, volume };
+}
+
+function at(iso: string): number {
+  return Math.floor(Date.parse(iso) / 1000);
+}
+
+const gold: SymbolInfo = {
+  ticker: "XAUUSD",
+  name: "Gold",
+  exchange: "FOREXCOM",
+  type: "forex",
+  pricePrecision: 2,
+  session: "1800-1700",
+  timezone: "America/New_York",
+};
+
+const crypto: SymbolInfo = {
+  ticker: "BTCUSDT",
+  name: "Bitcoin",
+  exchange: "BINANCE",
+  type: "crypto",
+  pricePrecision: 2,
+  session: "24x7",
+  timezone: "Etc/UTC",
+};
+
+function assertOrderedOhlc(rows: readonly Bar[]): void {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    expect(row.high).toBeGreaterThanOrEqual(row.low);
+    expect(row.high).toBeGreaterThanOrEqual(Math.max(row.open, row.close));
+    expect(row.low).toBeLessThanOrEqual(Math.min(row.open, row.close));
+    expect(Number.isFinite(row.time)).toBe(true);
+    if (i > 0) expect(row.time).toBeGreaterThan(rows[i - 1]!.time);
+  }
+}
+
+describe("closed market does not grow candles", () => {
+  const fridayOpen = at("2026-11-27T21:00:00Z"); // 16:00 New York
+  const fridayClose = at("2026-11-27T22:00:00Z"); // 17:00 New York
+  const saturday = at("2026-11-28T16:00:00Z");
+  const sundayMorning = at("2026-11-29T08:50:00Z");
+  const sundayOpen = at("2026-11-29T23:30:00Z"); // 18:30 New York
+
+  it("knows the metal session across the weekend", () => {
+    expect(isMarketSessionOpen(gold, fridayOpen * 1000)).toBe(true);
+    expect(isMarketSessionOpen(gold, fridayClose * 1000)).toBe(false);
+    expect(isMarketSessionOpen(gold, saturday * 1000)).toBe(false);
+    expect(isMarketSessionOpen(gold, sundayMorning * 1000)).toBe(false);
+    expect(isMarketSessionOpen(gold, sundayOpen * 1000)).toBe(true);
+    expect(isMarketSessionOpen(crypto, sundayMorning * 1000)).toBe(true);
+  });
+
+  it("does not carry a gold candle into Saturday or Sunday", () => {
+    const carried = liveCarryBars(gold, bar(fridayOpen, 4100, 4110, 4090, 4105), sundayMorning, 3600);
+    expect(carried.every((row) => row.time < fridayClose)).toBe(true);
+    expect(carried.some((row) => row.time >= saturday)).toBe(false);
+    assertOrderedOhlc(carried);
+  });
+
+  it("drops a Sunday daily and a Saturday hour from gold, and keeps crypto", () => {
+    const rows = [
+      bar(fridayOpen, 4100, 4120, 4090, 4110),
+      bar(saturday, 4110, 4110, 4110, 4110),
+      bar(sundayMorning, 4112, 4115, 4111, 4114),
+    ];
+    const shown = presentCandleSeries(gold, "60", rows, 3600);
+    expect(shown.map((row) => row.time)).toEqual([fridayOpen]);
+    expect(dropClosedSessionBars(crypto, rows)).toHaveLength(3);
+    assertOrderedOhlc(shown);
+  });
+
+  it("keeps every in-session gold print and refuses a future Sunday bar", () => {
+    const series = presentCandleSeries(
+      gold,
+      "60",
+      [
+        bar(fridayOpen - 3600, 4090, 4100, 4080, 4095),
+        bar(fridayOpen, 4095, 4110, 4092, 4108),
+        bar(sundayMorning, 4108, 4108, 4108, 4108),
+      ],
+      3600,
+    );
+    expect(series.at(-1)?.time).toBe(fridayOpen);
+    expect(series.every((row) => row.time <= fridayOpen)).toBe(true);
+    assertOrderedOhlc(series);
+  });
+
+  it("keeps the FX session on a saved layout", () => {
+    const saved = JSON.stringify({ session: "1800-1700:123456", cash: "0900-1230" });
+    expect(packLibrarySessionJson(saved)).toBe(saved);
+  });
+});

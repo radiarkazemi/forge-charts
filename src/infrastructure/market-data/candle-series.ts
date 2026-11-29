@@ -1,7 +1,7 @@
 import { isFxDailyBreak, type Bar, type Interval, type SymbolInfo } from "@/domain";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
-import { densifySessionBars } from "./session-fill";
+import { densifySessionBars, dropClosedSessionBars } from "./session-fill";
 
 /**
  * Prepare candles for the chart.
@@ -22,6 +22,7 @@ export function presentCandleSeries(
   if (stepSec <= 0 || stepSec >= 86_400) return aligned;
   const filled = densifySessionBars(symbol, aligned, stepSec);
   const session = (symbol.session || "").toLowerCase();
-  if (!session.startsWith("1800-1700") && !session.startsWith("1700-1700")) return filled;
-  return filled.filter((bar) => !isFxDailyBreak(bar.time));
+  const traded = dropClosedSessionBars(symbol, filled);
+  if (!session.startsWith("1800-1700") && !session.startsWith("1700-1700")) return traded;
+  return traded.filter((bar) => !isFxDailyBreak(bar.time));
 }

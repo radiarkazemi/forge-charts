@@ -784,6 +784,7 @@ async function fetchOhlc(
   interval: string,
   limit: number,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  endSec?: number,
 ): Promise<Bar[]> {
   const json = await fetchJson<OhlcResponse>(
     buildUrl(`${BASE}/ohlc/`, {
@@ -792,6 +793,7 @@ async function fetchOhlc(
       limit: Math.min(MAX_BARS, Math.max(1, limit)),
       compat: "forge",
       exchange,
+      ...(endSec && endSec > 0 ? { end: endSec } : {}),
     }),
     { timeoutMs },
   );
@@ -862,8 +864,12 @@ export class GermanyMarketProvider implements MarketDataProvider {
           bars = [];
         }
       }
-      if (!bars.length && route.kind !== "forex") {
-        bars = await this.fetchOhlcBars(route, interval, germanyLimit, 800).catch(() => [] as Bar[]);
+      // Mongo on the product host is often down. Every book, including FX,
+      // then reads /ohlc/ so a timeframe switch still has candles.
+      if (!bars.length) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+        bars = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
       }
     }
 
@@ -995,7 +1001,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // forming candle to "now" left 5m/15m holes until the next refresh.
     if (typeof window !== "undefined") {
       const rollLive = () => {
-        if (!current) return;
+        if (!current || !isMarketSessionOpen(symbol)) return;
         const wall = wallBucketAt(Math.floor(Date.now() / 1000));
         if (current.time + step <= wall) carryTo(wall, false);
       };
@@ -1489,11 +1495,12 @@ export class GermanyMarketProvider implements MarketDataProvider {
     interval: Interval,
     limit: number,
     timeoutMs = REQUEST_TIMEOUT_MS,
+    endSec?: number,
   ): Promise<Bar[]> {
     const plan = ohlcPlan(interval);
     const requestLimit =
       plan.aggregateStep > 0 ? Math.min(MAX_BARS, Math.max(limit * 12, limit + 30)) : Math.min(MAX_BARS, limit);
-    const raw = await fetchOhlc(route.apiSymbol, route.exchange, plan.request, requestLimit, timeoutMs);
+    const raw = await fetchOhlc(route.apiSymbol, route.exchange, plan.request, requestLimit, timeoutMs, endSec);
     if (plan.aggregateStep > 0) return aggregateBars(raw, plan.aggregateStep);
     // Even for "native" Germany intervals, when the request TF differs from what we store
     // deeply in Mongo we already preferred Mongo. Here just return Germany's bars.

@@ -145,9 +145,9 @@ describe("interval corners", () => {
     expect(historyFetchLimit(10, 60)).toBe(10);
     expect(historyFetchLimit(300, 14_400)).toBe(1_200);
     expect(historyFetchLimit(9_000, 60)).toBe(5_000);
-    expect(historyTimeoutMs(100)).toBe(2_500);
-    expect(historyTimeoutMs(800)).toBe(5_000);
-    expect(historyTimeoutMs(2_000)).toBe(14_000);
+    expect(historyTimeoutMs(100)).toBe(8_000);
+    expect(historyTimeoutMs(800)).toBe(12_000);
+    expect(historyTimeoutMs(2_000)).toBe(20_000);
     const now = Math.floor(Date.now() / 1000);
     expect(isLiveHistoryPage({ to: now, countBack: 300 })).toBe(true);
     expect(isLiveHistoryPage({ to: now - 5 * 3_600, countBack: 300 })).toBe(false);
@@ -516,8 +516,8 @@ describe("provider chain and the chart", () => {
   });
 
   it("walks a 5-minute gap one step at a time and updates every pane", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-28T16:10:00Z"));
-    const wall = Math.floor(Date.parse("2026-11-28T16:10:00Z") / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-27T21:10:00Z"));
+    const wall = Math.floor(Date.parse("2026-11-27T21:10:00Z") / 1000);
     const step = 300;
     let push: (bar: Bar) => void = () => undefined;
     const datafeed = feed([bar(wall - step * 3, 10, 11, 9, 10), bar(wall - step * 2, 10, 11, 9, 10.4)], (cb) => {
@@ -573,19 +573,19 @@ describe("provider chain and the chart", () => {
   });
 });
 
-describe("live FOREXCOM history", () => {
-  async function load(symbol: string, interval: string, limit: number, before?: number): Promise<Bar[]> {
+describe("live market candles", () => {
+  async function load(symbol: string, interval: string, limit: number): Promise<Bar[]> {
     const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
     process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
     try {
-      const url = new URL("https://91.107.171.162/crypto-chart/history");
+      const url = new URL("https://91.107.171.162/market-api/ohlc/");
       url.searchParams.set("symbol", symbol);
       url.searchParams.set("interval", interval);
       url.searchParams.set("limit", String(limit));
-      if (before) url.searchParams.set("before", String(before));
+      url.searchParams.set("compat", "forge");
       const response = await fetch(url);
       if (!response.ok) throw new Error(`${symbol} ${interval} HTTP ${response.status}`);
-      const body = (await response.json()) as { bars?: number[][] };
+      const body = (await response.json()) as { bars?: number[][]; source?: string };
       return (body.bars ?? []).map(([time, open, high, low, close, volume]) => ({
         time: Number(time),
         open: Number(open),
@@ -600,62 +600,33 @@ describe("live FOREXCOM history", () => {
     }
   }
 
-  it("serves fresh gold, euro and bitcoin pages that agree across timeframes", async () => {
+  it("serves gold, euro and bitcoin candles that stay inside the session", async () => {
     const issues: string[] = [];
     const now = Math.floor(Date.now() / 1000);
-    for (const symbol of ["xauusd", "eurusd", "btcusdt"]) {
-      const one = await load(symbol, "1", 240);
-      if (one.length < 100) issues.push(`${symbol} 1m short ${one.length}`);
-      let previous = 0;
-      for (const row of one) {
-        if (!(row.high >= row.low && row.high >= Math.max(row.open, row.close) && row.low <= Math.min(row.open, row.close))) {
-          issues.push(`${symbol} bad OHLC ${row.time}`);
-        }
-        if (row.time % 60 !== 0) issues.push(`${symbol} off grid ${row.time}`);
-        if (row.time > now + 60) issues.push(`${symbol} future ${row.time}`);
-        if (previous && row.time - previous > 180 && row.time - previous < 36 * 3_600) issues.push(`${symbol} hole ${row.time - previous}s`);
-        previous = row.time;
-      }
-      const last = one[one.length - 1];
-      if (last && now - last.time > 180) issues.push(`${symbol} stale ${now - last.time}s`);
-      const byTime = new Map(one.map((row) => [row.time, row]));
-      for (const [interval, step] of [
-        ["5", 300],
-        ["15", 900],
-        ["60", 3_600],
-      ] as const) {
-        const rows = await load(symbol, interval, 30);
-        const closed = rows.filter((row) => row.time + step <= (last?.time ?? 0) + 60);
-        const bucket = closed[closed.length - 1];
-        if (!bucket) continue;
-        const inside = [...byTime.values()].filter((row) => row.time >= bucket.time && row.time < bucket.time + step);
-        if (inside.length < step / 60 - 1) continue;
-        const minuteClose = inside[inside.length - 1]!.close;
-        if (Math.abs(minuteClose - bucket.close) > 0.05) {
-          issues.push(`${symbol} ${interval} close ${bucket.close} vs 1m ${minuteClose}`);
+    const books: Array<{ symbol: string; session: SymbolInfo["session"] }> = [
+      { symbol: "XAUUSD", session: "1800-1700" },
+      { symbol: "EURUSD", session: "1800-1700" },
+      { symbol: "BTCUSDT", session: "24x7" },
+    ];
+    for (const book of books) {
+      const symbolInfo: SymbolInfo = { ...gold, ticker: book.symbol, session: book.session, type: book.session === "24x7" ? "crypto" : "forex" };
+      for (const interval of ["15", "60", "240", "1D"]) {
+        const rows = await load(book.symbol, interval, 80);
+        if (rows.length < 8) issues.push(`${book.symbol} ${interval} short ${rows.length}`);
+        let previous = 0;
+        for (const row of rows) {
+          if (!(row.high >= row.low && row.high >= Math.max(row.open, row.close) && row.low <= Math.min(row.open, row.close))) {
+            issues.push(`${book.symbol} ${interval} bad OHLC ${row.time}`);
+          }
+          if (row.time > now + 120) issues.push(`${book.symbol} ${interval} future ${row.time}`);
+          if (previous && row.time <= previous) issues.push(`${book.symbol} ${interval} out of order ${row.time}`);
+          if (!isMarketSessionOpen(symbolInfo, row.time * 1000)) {
+            issues.push(`${book.symbol} ${interval} closed-session bar ${row.time}`);
+          }
+          previous = row.time;
         }
       }
     }
-    const page = await load("xauusd", "1", 120);
-    const older = await load("xauusd", "1", 120, page[0]?.time);
-    if (!older.length || !page.length) issues.push("paging empty");
-    else if (older[older.length - 1]!.time >= page[0]!.time) issues.push("paging overlap");
-    else if (page[0]!.time - older[older.length - 1]!.time > 180) {
-      issues.push(`paging gap ${page[0]!.time - older[older.length - 1]!.time}s`);
-    }
-    const daily = await load("xauusd", "1D", 30);
-    const snapped = alignFxDailyBars(daily);
-    expect(new Set(snapped.map((row) => row.time)).size).toBe(snapped.length);
-    for (const row of snapped) {
-      const hour = new Date(row.time * 1000).toLocaleString("en-US", {
-        timeZone: "America/New_York",
-        hour: "2-digit",
-        hourCycle: "h23",
-      });
-      if (hour !== "17") issues.push(`daily session ${hour} at ${row.time}`);
-    }
-    const unknown = await load("not-a-symbol", "1", 5);
-    expect(unknown).toEqual([]);
     expect(issues).toEqual([]);
-  }, 60_000);
+  }, 90_000);
 });

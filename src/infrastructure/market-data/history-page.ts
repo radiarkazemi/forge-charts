@@ -30,9 +30,11 @@ export function historyFetchLimit(countBack: number | undefined, stepSec = 60): 
 }
 
 export function historyTimeoutMs(limit: number): number {
-  if (limit <= 300) return 2_500;
-  if (limit <= 1_000) return 5_000;
-  return 14_000;
+  // The product history route is down, so the first paint waits on `/ohlc/`.
+  // A 2.5s cutoff returned an empty chart before Yahoo or Binance answered.
+  if (limit <= 300) return 8_000;
+  if (limit <= 1_000) return 12_000;
+  return 20_000;
 }
 
 /** Latest visible page (TF switch / first paint) — do not run hole-repair fetches. */
