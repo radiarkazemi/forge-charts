@@ -137,7 +137,7 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
               : undefined,
           }}
         >
-          <Icon sx={{ fontSize: compact ? 20 : 22, color: "inherit" }} />
+          <Icon sx={{ fontSize: compact ? 26 : 32, color: "inherit" }} />
         </IconButton>
       </Tooltip>
     );
@@ -149,6 +149,7 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
       aria-label="Side panels"
       sx={{
         width: railWidth(compact),
+        height: "100%",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",

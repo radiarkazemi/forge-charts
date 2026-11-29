@@ -349,6 +349,18 @@ function isFillableHole(prevSec: number, nextSec: number, stepSec: number): bool
  * Mid-session holes in Mongo (live writer outages) look like empty space on the chart.
  * The broker series stays continuous through those minutes.
  */
+/** Copied-close candles: several bars in a row with no range. Those draw as a dash. */
+function seriesIsFlat(bars: readonly Bar[]): boolean {
+  let run = 0;
+  for (const bar of bars) {
+    const scale = Math.max(Math.abs(bar.close), 1);
+    const thin = bar.high - bar.low < Math.max(0.05, scale * 0.00008);
+    run = thin ? run + 1 : 0;
+    if (run >= 4) return true;
+  }
+  return false;
+}
+
 function hasMidSessionHoles(bars: readonly Bar[], stepSec: number): boolean {
   if (bars.length < 2 || stepSec <= 0 || stepSec >= 86_400) return false;
   for (let i = 1; i < bars.length; i += 1) {
@@ -867,21 +879,19 @@ export class GermanyMarketProvider implements MarketDataProvider {
       }
       // Mongo on the product host is often down. Every book, including FX,
       // then reads /ohlc/ so a timeframe switch still has candles.
-      if (!bars.length) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
-        bars = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
-      } else if (
+      const nowSec = Math.floor(Date.now() / 1000);
+      const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+      const needsRepair =
         (route.kind === "metal" || route.kind === "forex") &&
-        hasMidSessionHoles(bars, step)
-      ) {
-        // Mongo often returns a full page that still skips an afternoon.
-        // The chart then paints the last close across that hole. /ohlc/ has
-        // the missing prints; keep every Mongo candle and insert only the gaps.
-        const nowSec = Math.floor(Date.now() / 1000);
-        const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+        unit === "minutes" &&
+        (bars.length === 0 || hasMidSessionHoles(bars, step) || seriesIsFlat(bars));
+      if (needsRepair) {
+        // Mongo keeps a full page of copied closes. The chart draws that as a
+        // dashed line. The price API has the real candles, so use that page.
         const fill = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
-        if (fill.length) bars = fillInsideHoles(bars, fill, step);
+        if (fill.length) bars = fill;
+      } else if (!bars.length) {
+        bars = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
       }
     }
 
