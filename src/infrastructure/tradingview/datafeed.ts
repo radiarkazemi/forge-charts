@@ -337,6 +337,27 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     return bars;
   }
 
+  /** `countBack` bars before `beforeSec` (newest when omitted) for a study; never touches replay state. */
+  async fetchStudyHistory(
+    ticker: string,
+    resolution: string,
+    countBack: number,
+    beforeSec?: number,
+  ): Promise<readonly Bar[]> {
+    const exchange = parseExchangePrefix(ticker);
+    const symbol =
+      this.symbols.findByTicker(ticker, exchange) ??
+      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
+      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
+    if (!symbol) return [];
+    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
+      from: 0,
+      to: beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60,
+      countBack,
+    });
+    return bars;
+  }
+
   onReady(callback: OnReadyCallback): void {
     const present = [...new Set(this.symbols.all().map((s) => s.exchange))];
     const priority = EXCHANGE_PRIORITY as readonly string[];
