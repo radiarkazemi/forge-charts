@@ -1,0 +1,311 @@
+{
+  "question": "Session-free signals, at least three per active day, minimum 2R and no profit cap, 70 percent wins, same rules on gold, silver, Dow, and Nasdaq 100.",
+  "eligible_for_70pct_at_2R": false,
+  "answer": "No rule in the search reached a 70% win rate at a 2R minimum with at least three signals per active day, on gold and on silver, Dow, and Nasdaq. The win rate at 2R sits near 29%, the same neighborhood as a no-edge baseline. Three or more signals a day is easy. The hour of the day was not filtered.",
+  "why": "With the stop at 1R and the target at 2R, a driftless path reaches the target first about one time in three. Spread and counting a same-minute stop-and-target as a stop pull that toward 29%. Filters (trend, sweep versus breakout, pivot, pullback, close location) did not move it to 70% without giving up the sample.",
+  "win_definition": "A win pays at least +2R. The fixed model rests a limit at 2R. The unlimited model has no limit: once +2R prints it locks that gain and trails one ATR. A time-stop below +2R is not a win.",
+  "selection": "Eligible only if every tested symbol has train n>=200, train win rate>=70%, train expectancy>0, validation n>=80, validation win rate>=70%, validation expectancy>0, and at least 3 raw signals per active day. Active day = UTC date with at least 200 one-minute prints. 2026 is not an input to the choice.",
+  "feeds": {
+    "gold_spot": "Dukascopy Bank BID 1-minute candles. Stops and targets resolve on the 1-minute path.",
+    "futures_5m": "Yahoo Finance futures, 5-minute bars, about 60 days, including the electronic session. Gold is GC=F, silver SI=F, Dow YM=F, Nasdaq-100 NQ=F. The path inside a 5-minute bar is not visible, so a bar that trades both the stop and the target counts as a stop.",
+    "futures_60m": "Yahoo Finance futures, 60-minute bars, about two years, including the electronic session. Gold is GC=F, silver SI=F, Dow YM=F, Nasdaq-100 NQ=F. A 60-minute bar that trades both the stop and the target counts as a stop."
+  },
+  "spreads": {
+    "XAUUSD": 0.3,
+    "XAGUSD": 0.03,
+    "DJI": "3.0 points on Dukascopy CFD, 2.0 on Yahoo YM futures",
+    "NAS100": "2.0 points on Dukascopy CFD, 1.5 on Yahoo NQ futures"
+  },
+  "dukascopy_note": "Full 1-minute Dukascopy history was used for XAUUSD (1,900,800 minutes, 2023-01-01 through 2026-11-30). Dukascopy returned 503s while silver, USA30, and USATECH were downloading, so those three markets were tested on Yahoo futures instead: 5-minute bars for about 60 days and 60-minute bars for about two years.",
+  "gold_one_position_best_frequent": {
+    "key": "break|tf5|L48|h1|cp0.0|hold480|close",
+    "signals_per_day": 4.892,
+    "share_of_active_days_with_3_signals": 0.574,
+    "active_days": 1320,
+    "trades": 3928,
+    "splits": {
+      "train": {
+        "n": 1737,
+        "wins": 474,
+        "win_rate": 0.2729,
+        "avg_r": -0.1622,
+        "total_r": -281.8,
+        "pf": 0.771,
+        "timeouts": 26,
+        "wilson95": [
+          0.2525,
+          0.2943
+        ]
+      },
+      "val": {
+        "n": 967,
+        "wins": 324,
+        "win_rate": 0.3351,
+        "avg_r": 0.0115,
+        "total_r": 11.1,
+        "pf": 1.017,
+        "timeouts": 5,
+        "wilson95": [
+          0.306,
+          0.3654
+        ]
+      },
+      "test": {
+        "n": 1224,
+        "wins": 359,
+        "win_rate": 0.2933,
+        "avg_r": -0.1147,
+        "total_r": -140.37,
+        "pf": 0.836,
+        "timeouts": 6,
+        "wilson95": [
+          0.2685,
+          0.3194
+        ]
+      },
+      "all": {
+        "n": 3928,
+        "wins": 1157,
+        "win_rate": 0.2946,
+        "avg_r": -0.1047,
+        "total_r": -411.07,
+        "pf": 0.849,
+        "timeouts": 37,
+        "wilson95": [
+          0.2805,
+          0.309
+        ]
+      }
+    },
+    "hour_utc_signal_counts": [
+      260,
+      325,
+      291,
+      222,
+      174,
+      307,
+      340,
+      318,
+      362,
+      263,
+      234,
+      258,
+      336,
+      455,
+      507,
+      419,
+      316,
+      222,
+      221,
+      203,
+      185,
+      34,
+      60,
+      145
+    ],
+    "unlimited_all": {
+      "n": 3928,
+      "wins": 1157,
+      "win_rate": 0.2946,
+      "avg_r": -0.1047,
+      "total_r": -411.25,
+      "pf": 0.849,
+      "timeouts": 37,
+      "wilson95": [
+        0.2805,
+        0.309
+      ]
+    }
+  },
+  "payoff_independent_signals": [
+    {
+      "market": "Gold spot, Dukascopy 1-minute, 2023-01-01 to 2026-11-30",
+      "rule": "reject|tf5|L12|any|cp0.0|hold480|close",
+      "signals": 19485,
+      "at_0.5R": 0.5647,
+      "at_0.75R": 0.4866,
+      "at_1R": 0.428,
+      "at_2R": 0.2852,
+      "at_3R": 0.2083,
+      "avg_r_at_2R": -0.1338,
+      "wilson95_at_2R": [
+        0.2789,
+        0.2916
+      ]
+    },
+    {
+      "market": "Gold spot baseline (every 15th 5-minute bar)",
+      "rule": "baseline|tf5|L1|any|cp0.0|hold480|close",
+      "signals": 9807,
+      "at_0.5R": 0.5797,
+      "at_0.75R": 0.4985,
+      "at_1R": 0.432,
+      "at_2R": 0.2852,
+      "at_3R": 0.2088,
+      "avg_r_at_2R": -0.1302,
+      "wilson95_at_2R": [
+        0.2764,
+        0.2942
+      ]
+    },
+    {
+      "market": "Gold spot, best frequent breakout",
+      "rule": "break|tf5|L48|h1|cp0.0|hold480|close",
+      "signals": 6457,
+      "at_0.5R": 0.5701,
+      "at_0.75R": 0.494,
+      "at_1R": 0.4315,
+      "at_2R": 0.2905,
+      "at_3R": 0.2126,
+      "avg_r_at_2R": -0.1182,
+      "wilson95_at_2R": [
+        0.2796,
+        0.3017
+      ]
+    },
+    {
+      "market": "Gold futures GC, Yahoo 5-minute, ~60 days",
+      "rule": "reject|tf5|L12|any|cp0.0|hold480|close",
+      "signals": 1674,
+      "at_0.5R": 0.5215,
+      "at_0.75R": 0.4654,
+      "at_1R": 0.4247,
+      "at_2R": 0.2969,
+      "at_3R": 0.221,
+      "avg_r_at_2R": -0.1058,
+      "wilson95_at_2R": [
+        0.2755,
+        0.3192
+      ]
+    },
+    {
+      "market": "Silver futures SI, Yahoo 5-minute, ~60 days",
+      "rule": "reject|tf5|L12|any|cp0.0|hold480|close",
+      "signals": 461,
+      "at_0.5R": 0.5054,
+      "at_0.75R": 0.4534,
+      "at_1R": 0.4078,
+      "at_2R": 0.256,
+      "at_3R": 0.1649,
+      "avg_r_at_2R": -0.2138,
+      "wilson95_at_2R": [
+        0.2183,
+        0.2977
+      ]
+    },
+    {
+      "market": "Dow futures YM, Yahoo 5-minute, ~60 days",
+      "rule": "reject|tf5|L12|any|cp0.0|hold480|close",
+      "signals": 1564,
+      "at_0.5R": 0.509,
+      "at_0.75R": 0.4552,
+      "at_1R": 0.4207,
+      "at_2R": 0.2903,
+      "at_3R": 0.2199,
+      "avg_r_at_2R": -0.1211,
+      "wilson95_at_2R": [
+        0.2683,
+        0.3133
+      ]
+    },
+    {
+      "market": "Nasdaq-100 futures NQ, Yahoo 5-minute, ~60 days",
+      "rule": "reject|tf5|L12|any|cp0.0|hold480|close",
+      "signals": 1816,
+      "at_0.5R": 0.5358,
+      "at_0.75R": 0.4846,
+      "at_1R": 0.44,
+      "at_2R": 0.3067,
+      "at_3R": 0.2324,
+      "avg_r_at_2R": -0.0761,
+      "wilson95_at_2R": [
+        0.2859,
+        0.3283
+      ]
+    },
+    {
+      "market": "Gold futures GC, Yahoo 60-minute, ~2 years",
+      "rule": "reject|tf60|L12|any|cp0.0|hold1440|close",
+      "signals": 1464,
+      "at_0.5R": 0.5123,
+      "at_0.75R": 0.4617,
+      "at_1R": 0.4051,
+      "at_2R": 0.2855,
+      "at_3R": 0.1947,
+      "avg_r_at_2R": -0.0839,
+      "wilson95_at_2R": [
+        0.263,
+        0.3092
+      ]
+    },
+    {
+      "market": "Silver futures SI, Yahoo 60-minute, ~2 years",
+      "rule": "reject|tf60|L12|any|cp0.0|hold1440|close",
+      "signals": 1140,
+      "at_0.5R": 0.4991,
+      "at_0.75R": 0.4316,
+      "at_1R": 0.3781,
+      "at_2R": 0.2456,
+      "at_3R": 0.1737,
+      "avg_r_at_2R": -0.2044,
+      "wilson95_at_2R": [
+        0.2215,
+        0.2714
+      ]
+    },
+    {
+      "market": "Dow futures YM, Yahoo 60-minute, ~2 years",
+      "rule": "reject|tf60|L12|any|cp0.0|hold1440|close",
+      "signals": 1451,
+      "at_0.5R": 0.5162,
+      "at_0.75R": 0.4645,
+      "at_1R": 0.4183,
+      "at_2R": 0.2991,
+      "at_3R": 0.215,
+      "avg_r_at_2R": -0.0672,
+      "wilson95_at_2R": [
+        0.2761,
+        0.3232
+      ]
+    },
+    {
+      "market": "Nasdaq-100 futures NQ, Yahoo 60-minute, ~2 years",
+      "rule": "reject|tf60|L12|any|cp0.0|hold1440|close",
+      "signals": 1557,
+      "at_0.5R": 0.5074,
+      "at_0.75R": 0.4477,
+      "at_1R": 0.395,
+      "at_2R": 0.2807,
+      "at_3R": 0.2132,
+      "avg_r_at_2R": -0.1181,
+      "wilson95_at_2R": [
+        0.2589,
+        0.3035
+      ]
+    }
+  ],
+  "search": {
+    "configs_on_gold": 433,
+    "families": [
+      "reject",
+      "break",
+      "pivot",
+      "pullback",
+      "baseline"
+    ],
+    "timeframes_min": [
+      5,
+      15
+    ],
+    "holds_min": [
+      180,
+      480
+    ],
+    "trends": [
+      "any",
+      "m5",
+      "h1"
+    ],
+    "eligible": false
+  }
+}

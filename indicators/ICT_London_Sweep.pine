@@ -1,6 +1,11 @@
 // This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // ICT London Sweep — adjusted XAUUSD model.
 //
+// This is the earlier session-limited test (0.8R, Wednesday and Thursday).
+// The session-free 2R test for gold, silver, Dow, and Nasdaq is
+// indicators/Forge_Sweep_2R.pine and scripts/backtest-multi-symbol-sweep.py.
+// That test does not reach a 70% win rate at 2R.
+//
 // Playbook: https://xauusd-ict-sweep-playbook.radiar.chatgpt.site
 // The page's Pine script only draws session time. This strategy is the trade.
 //
