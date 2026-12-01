@@ -12,6 +12,7 @@ HTTP on FORGE_ACCESS_PORT (default 8020), behind nginx:
   GET    /v1/me               Bearer <token>                      -> {username, displayName, role}
   POST   /v1/logout           Bearer <token>
   GET    /v1/admins           owner                               -> {admins: [...]}
+  GET    /v1/users            owner                               -> {users: [...]}  accounts + sign-in requests
   POST   /v1/admins           owner {username, displayName?}      -> {username, invite?}
   DELETE /v1/admins?username= owner
   POST   /v1/signout-all      owner                               -> {signedOut}
@@ -30,6 +31,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -135,6 +137,13 @@ def init_db() -> None:
                 created_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS access_requests (
+                username TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL DEFAULT '',
+                first_seen INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 1
+            );
             CREATE TABLE IF NOT EXISTS profiles (
                 account_key TEXT PRIMARY KEY,
                 username TEXT NOT NULL,
@@ -151,6 +160,29 @@ def init_db() -> None:
                 (username, display, pw_hash, "owner" if username == OWNER_USERNAME else "user", now_ms()),
             )
         conn.execute("UPDATE accounts SET role='owner' WHERE username=?", (OWNER_USERNAME,))
+
+
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._%+\-@]{2,63}$")
+# Anyone can type a name at the dev sign-in, so the list stays bounded.
+MAX_REQUESTS = 500
+
+
+def note_request(conn: sqlite3.Connection, username: str, display: str = "") -> None:
+    """Remember who tried to sign in without access, so the owner can grant them."""
+    if not USERNAME_RE.match(username):
+        return
+    stamp = now_ms()
+    conn.execute(
+        "INSERT INTO access_requests (username, display_name, first_seen, last_seen) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(username) DO UPDATE SET last_seen=excluded.last_seen, attempts=attempts+1,"
+        " display_name=CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE display_name END",
+        (username, display[:48], stamp, stamp),
+    )
+    conn.execute(
+        "DELETE FROM access_requests WHERE username NOT IN"
+        " (SELECT username FROM access_requests ORDER BY last_seen DESC LIMIT ?)",
+        (MAX_REQUESTS,),
+    )
 
 
 def too_many_fails(key: str) -> bool:
@@ -255,6 +287,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, public(row)) if row else self.send(401, {"error": "signed_out"})
             if path == "/v1/admins":
                 return self.list_admins(conn)
+            if path == "/v1/users":
+                return self.list_users(conn)
             if path == "/v1/profile":
                 return self.get_profile(conn, query)
         self.send(404, {"error": "not_found"})
@@ -309,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                 note_fail(user_key)
                 return self.send(401, {"error": "invalid"})
             if not is_admin(row["role"]):
+                note_request(conn, username, row["display_name"])
                 return self.send(403, {"error": "not_admin"})
             if int(row["password_hash"].split("$")[1]) < NEW_HASH_ITERATIONS:
                 conn.execute(
@@ -332,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             # Unknown names and plain users read the same as a wrong password.
             note_fail(ip_key)
+            note_request(conn, username, str(body.get("displayName") or "").strip())
             return self.send(403, {"error": "not_admin"})
         row = conn.execute("SELECT * FROM accounts WHERE username = ?", (username,)).fetchone()
         token = new_session(conn, username)
@@ -365,13 +401,61 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
+    def list_users(self, conn: sqlite3.Connection) -> None:
+        if not self.owner(conn):
+            return self.send(403, {"error": "owner_only"})
+        live: dict[str, int] = {}
+        signed_in: dict[str, int] = {}
+        for name, count, newest in conn.execute(
+            "SELECT username, COUNT(*), MAX(created_at) FROM sessions WHERE expires_at > ? GROUP BY username", (now_ms(),)
+        ).fetchall():
+            live[name] = count
+            signed_in[name] = newest
+        users = []
+        for r in conn.execute("SELECT * FROM accounts").fetchall():
+            pending = bool(r["invite_hash"]) and not r["password_hash"]
+            status = r["role"] if r["role"] in ("owner", "admin") else "user"
+            users.append(
+                {
+                    **public(r),
+                    "status": "invite" if status == "admin" and pending else status,
+                    "grantedAt": r["granted_at"],
+                    "seenAt": signed_in.get(r["username"]),
+                    "attempts": 0,
+                    "sessions": live.get(r["username"], 0),
+                }
+            )
+        known = {u["username"] for u in users}
+        for r in conn.execute("SELECT * FROM access_requests ORDER BY last_seen DESC").fetchall():
+            if r["username"] in known:
+                for u in users:
+                    if u["username"] == r["username"]:
+                        u["seenAt"] = max(u["seenAt"] or 0, r["last_seen"])
+                        u["attempts"] = r["attempts"]
+                continue
+            users.append(
+                {
+                    "username": r["username"],
+                    "displayName": r["display_name"],
+                    "role": "user",
+                    "status": "requested",
+                    "grantedAt": None,
+                    "seenAt": r["last_seen"],
+                    "attempts": r["attempts"],
+                    "sessions": 0,
+                }
+            )
+        order = {"owner": 0, "admin": 1, "invite": 2, "requested": 3, "user": 4}
+        users.sort(key=lambda u: (order.get(u["status"], 9), -(u["seenAt"] or 0)))
+        self.send(200, {"users": users})
+
     def grant(self, conn: sqlite3.Connection) -> None:
         me = self.owner(conn)
         if not me:
             return self.send(403, {"error": "owner_only"})
         body = self.body() or {}
         username = normalize(body.get("username") or "")
-        if not username or ("@" not in username and username != "forge-dev"):
+        if not USERNAME_RE.match(username):
             return self.send(400, {"error": "bad_username"})
         display = str(body.get("displayName") or "").strip()[:48] or username.split("@")[0]
         row = conn.execute("SELECT * FROM accounts WHERE username = ?", (username,)).fetchone()
@@ -394,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                 " VALUES (?, ?, 'admin', ?, ?, ?, ?)",
                 (username, display, invite_hash, me["username"], now_ms(), now_ms()),
             )
+        conn.execute("DELETE FROM access_requests WHERE username = ?", (username,))
         self.send(200, {"username": username, "invite": invite})
 
     def revoke(self, conn: sqlite3.Connection, query: dict[str, str]) -> None:

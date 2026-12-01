@@ -362,55 +362,100 @@ async function pageRows(key) {
   ]), 'Latency is measured in this browser, not inside the market service.'];
 }
 
+const userStatus = {
+  owner: ['Owner', 'ok'],
+  admin: ['Admin', 'ok'],
+  invite: ['Invite pending', 'warn'],
+  requested: ['Asked for access', 'warn'],
+  user: ['User', ''],
+};
+
+function grantNote(granted) {
+  return granted.invite
+    ? `Granted ${esc(granted.username)}. Invite code: <strong>${esc(granted.invite)}</strong>. It is shown only now. They enter it at their first sign-in on /dev/ or /team/.`
+    : `Granted ${esc(granted.username)}. They sign in with the password they already have here.`;
+}
+
+// Everyone the access service knows: dev accounts, plus anyone who tried to sign in on /dev/ or /team/.
+async function appendUserDirectory(rerender) {
+  let users = [];
+  try {
+    users = (await access('GET', '/users')).users || [];
+  } catch (error) {
+    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">Could not load users (${esc(error.message)}).</p></section>`);
+    return;
+  }
+  const rowHtml = row => {
+    const [label, tone] = userStatus[row.status] || [row.status, ''];
+    const action = row.status === 'owner' ? ''
+      : row.status === 'admin' || row.status === 'invite'
+        ? `<button data-revoke="${esc(row.username)}">Remove admin</button>`
+        : `<button data-grant="${esc(row.username)}">Grant admin</button>`;
+    return `<tr><td>${esc(row.displayName || row.username.split('@')[0])}</td><td>${esc(row.username)}</td>
+      <td><span class="status ${tone}">${esc(label)}</span></td>
+      <td>${row.seenAt ? esc(tehran(row.seenAt / 1000)) : '—'}</td><td>${esc(row.attempts || '—')}</td><td>${esc(row.sessions)}</td><td>${action}</td></tr>`;
+  };
+  const counts = Object.fromEntries(Object.keys(userStatus).map(key => [key, users.filter(u => u.status === key).length]));
+  main.insertAdjacentHTML('beforeend', `<section class="panel" id="user-directory"><div class="panel-head"><h2>All users (${users.length})</h2>
+    <div class="table-controls"><input type="search" id="user-search" placeholder="Search users" aria-label="Search users">
+    <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join('')}</select></div></div>
+    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Status</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
+    <p class="section-note" id="directory-result">People who sign up on forgechart.ir/chart/ appear here after they try to sign in on /dev/ or /team/. Their accounts live only in their own browser, so that sign-in is how this list learns about them.</p></section>`);
+  const body = document.querySelector('#user-rows');
+  const search = document.querySelector('#user-search');
+  const filter = document.querySelector('#user-filter');
+  const result = document.querySelector('#directory-result');
+  const update = () => {
+    const query = search.value.trim().toLowerCase();
+    const shown = users.filter(u => (!filter.value || u.status === filter.value)
+      && `${u.username} ${u.displayName}`.toLowerCase().includes(query));
+    body.innerHTML = shown.map(rowHtml).join('') || '<tr><td colspan="7">No matching users</td></tr>';
+  };
+  search.addEventListener('input', update);
+  filter.addEventListener('change', update);
+  update();
+  body.addEventListener('click', async event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    try {
+      if (button.dataset.grant) {
+        const granted = await access('POST', '/admins', { username: button.dataset.grant });
+        await rerender();
+        document.querySelector('#directory-result').innerHTML = grantNote(granted);
+      } else if (button.dataset.revoke) {
+        if (!confirm(`Remove development access for ${button.dataset.revoke}?`)) return;
+        await access('DELETE', `/admins?username=${encodeURIComponent(button.dataset.revoke)}`);
+        await rerender();
+      }
+    } catch (error) {
+      result.textContent = `Could not change access: ${error.message}`;
+    }
+  });
+}
+
 async function showAccess() {
   const owner = me.role === 'owner';
   main.innerHTML = heading(routes.users, owner
-    ? 'Only accounts listed here can open /dev/ and /team/. Everyone else uses forgechart.ir/chart/.'
+    ? 'Only owners and admins can open /dev/ and /team/. Everyone else uses forgechart.ir/chart/.'
     : 'Only the owner changes who can open /dev/ and /team/.');
   if (!owner) {
     main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">You are signed in as ${esc(me.username)} (admin).</p></section>`);
     return;
   }
-  let admins = [];
-  try {
-    admins = (await access('GET', '/admins')).admins || [];
-  } catch (error) {
-    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">Could not load the admin list (${esc(error.message)}).</p></section>`);
-    return;
-  }
-  const rows = admins.map(row => `<tr><td>${esc(row.displayName || row.username)}</td><td>${esc(row.username)}</td><td>${esc(row.role === 'owner' ? 'Owner' : 'Admin')}</td>
-    <td>${row.grantedAt ? esc(tehran(row.grantedAt / 1000)) : '—'}</td><td>${esc(row.sessions)}</td>
-    <td><span class="status ${row.invitePending ? 'warn' : 'ok'}">${row.invitePending ? 'Invite pending' : 'Active'}</span></td>
-    <td>${row.role === 'owner' ? '' : `<button data-revoke="${esc(row.username)}">Remove</button>`}</td></tr>`).join('');
-  main.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-head"><h2>Grant admin</h2></div>
-    <form id="grant" class="table-controls"><input type="email" id="grant-email" required placeholder="name@example.com" aria-label="Email to grant">
-    <button type="submit">Grant admin</button></form><p class="section-note" id="grant-result"></p></section>
-    <section class="panel"><div class="panel-head"><h2>Admins</h2><button id="signout-all">Sign out everyone</button></div>
-    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Role</th><th>Granted (Tehran)</th><th>Signed-in devices</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="section-note">A new admin signs in once with the invite code shown when you grant them. Removing an admin signs them out everywhere.</p></section>`);
+  main.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-head"><h2>Grant admin by account</h2><button id="signout-all">Sign out everyone</button></div>
+    <form id="grant" class="table-controls"><input type="text" id="grant-email" required placeholder="name@example.com" aria-label="Account to grant" autocomplete="off">
+    <button type="submit">Grant admin</button></form><p class="section-note" id="grant-result">For someone not in the list below. A new admin signs in once with the invite code shown here. Removing an admin signs them out everywhere.</p></section>`);
   const result = document.querySelector('#grant-result');
   document.querySelector('#grant').addEventListener('submit', async event => {
     event.preventDefault();
-    const email = document.querySelector('#grant-email').value.trim();
     try {
-      const granted = await access('POST', '/admins', { username: email });
+      const granted = await access('POST', '/admins', { username: document.querySelector('#grant-email').value.trim() });
       await showAccess();
-      document.querySelector('#grant-result').innerHTML = granted.invite
-        ? `Granted ${esc(granted.username)}. Invite code: <strong>${esc(granted.invite)}</strong>. It is shown only now. They enter it at their first sign-in on /dev/ or /team/.`
-        : `Granted ${esc(granted.username)}. They sign in with the password they already have here.`;
+      document.querySelector('#grant-result').innerHTML = grantNote(granted);
     } catch (error) {
       result.textContent = `Could not grant: ${error.message}`;
     }
   });
-  main.querySelectorAll('[data-revoke]').forEach(button => button.addEventListener('click', async () => {
-    if (!confirm(`Remove development access for ${button.dataset.revoke}?`)) return;
-    try {
-      await access('DELETE', `/admins?username=${encodeURIComponent(button.dataset.revoke)}`);
-      await showAccess();
-    } catch (error) {
-      result.textContent = `Could not remove: ${error.message}`;
-    }
-  }));
   document.querySelector('#signout-all').addEventListener('click', async () => {
     if (!confirm('Sign out every device on /dev/ and /team/, except this one?')) return;
     try {
@@ -421,6 +466,7 @@ async function showAccess() {
       result.textContent = `Could not sign everyone out: ${error.message}`;
     }
   });
+  await appendUserDirectory(showAccess);
 }
 
 async function render() {
@@ -433,7 +479,10 @@ async function render() {
   setMenu(false);
   main.innerHTML = heading(routes[key], 'Loading live data…');
   if (key === 'overview' || key === 'markets' || key === 'system') await loadCore();
-  if (key === 'overview') showOverview(await loadSeries());
+  if (key === 'overview') {
+    showOverview(await loadSeries());
+    if (me.role === 'owner') await appendUserDirectory(render);
+  }
   else if (key === 'users') await showAccess();
   else {
     const [description, headers, rows, note] = await pageRows(key);
