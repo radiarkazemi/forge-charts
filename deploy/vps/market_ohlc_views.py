@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import os
+import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -96,68 +99,126 @@ def traded_holes(bars: list[dict], bucket: int) -> list[tuple[int, int]]:
     return holes
 
 
-def fetch_paxg_minutes(start: int, end: int) -> list[dict]:
-    """One-minute PAXG inside (start, end). The latest page is too short to reach an older hole."""
-    found: dict[int, dict] = {}
-    cursor = int(end)
-    for _ in range(8):
-        chunk = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", "1m", 1000, cursor)]
+KLINE_FOR_BUCKET = {60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h"}
+# A page may fetch at most this many PAXG pages from Binance. Settled candles
+# are archived, so a range costs Binance calls only the first time.
+_PAXG_PAGES_PER_REQUEST = 4
+_PAXG_TRIED: dict[tuple[str, int], float] = {}
+
+
+def gold_closed_day(ts: int) -> bool:
+    """25 December and 1 January print nothing until the 18:00 New York open."""
+    local = datetime.fromtimestamp(int(ts), tz=NY)
+    return (local.month, local.day) in ((12, 25), (1, 1)) and local.hour < 18
+
+
+def traded_slot(ts: int, bucket: int) -> bool:
+    """The slot prints if any minute inside it is in session."""
+    step = 60 if bucket <= 3600 else 3600
+    return any(fx_session_open(t) and not gold_closed_day(t) for t in range(int(ts), int(ts) + bucket, step))
+
+
+def traded_holes(bars: list[dict], bucket: int) -> list[tuple[int, int]]:
+    """Traded slots with no candle, as (left, right) around each run."""
+    times = sorted(t for t in (bar_time(b) for b in bars) if t)
+    holes: list[tuple[int, int]] = []
+    for left, right in zip(times, times[1:]):
+        if right - left <= bucket:
+            continue
+        run: list[int] = []
+        for slot in range(left + bucket, right, bucket):
+            if traded_slot(slot, bucket):
+                run.append(slot)
+            elif run:
+                holes.append((run[0] - bucket, run[-1] + bucket))
+                run = []
+        if run:
+            holes.append((run[0] - bucket, run[-1] + bucket))
+    return holes
+
+
+def paxg_series(bucket: int, start: int, end: int) -> dict[int, dict]:
+    """PAXG candles at this interval with start <= t < end, keyed by time."""
+    iv = KLINE_FOR_BUCKET.get(bucket)
+    if not iv or end <= start:
+        return {}
+    series = f"paxg:{iv}"
+    have = {bar_time(b): b for b in archive_get(series, start, end)}
+    now = time.time()
+    first_slot = start + (-start) % bucket
+    # Closed candles never change, so an archived one is never fetched again.
+    wanted = [t for t in range(first_slot, end, bucket) if t + bucket <= now and t not in have]
+    if not wanted:
+        return have
+    oldest_needed = min(wanted)
+    tried = (iv, oldest_needed)
+    if now - _PAXG_TRIED.get(tried, 0.0) < 60:
+        return have
+    if len(_PAXG_TRIED) > 4096:
+        _PAXG_TRIED.clear()
+    _PAXG_TRIED[tried] = now
+    cursor = min(end, int(now) + bucket)
+    for _ in range(_PAXG_PAGES_PER_REQUEST):
+        try:
+            chunk = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", iv, 1000, cursor)]
+        except Exception:
+            break
         if not chunk:
             break
+        settled = [b for b in chunk if bar_time(b) + bucket <= time.time()]
+        archive_put(series, settled)
+        for bar in settled:
+            if start <= bar_time(bar) < end:
+                have[bar_time(bar)] = bar
         oldest = min(bar_time(b) for b in chunk)
-        for bar in chunk:
-            stamp = bar_time(bar)
-            if start < stamp < end:
-                found[stamp] = bar
-        if oldest <= start or len(chunk) < 900:
+        if oldest <= oldest_needed or len(chunk) < 900:
             break
         cursor = oldest
-    return [found[stamp] for stamp in sorted(found)]
+    return have
 
 
-_PAXG_HOLES: dict[tuple[int, int], tuple[float, list[dict]]] = {}
-# Every uncached hole costs a Binance round trip. A page full of small holes
-# made one request take 10s+, and the chart gave up on that page.
-_PAXG_FETCHES_PER_REQUEST = 12
-
-
-def paxg_hole_minutes(left: int, right: int, budget: list[int]) -> list[dict]:
-    key = (int(left), int(right))
-    hit = _PAXG_HOLES.get(key)
-    settled = right < time.time() - 3600
-    if hit and (settled or time.time() - hit[0] < 60):
-        return hit[1]
-    if budget[0] <= 0:
-        return hit[1] if hit else []
-    budget[0] -= 1
-    try:
-        minutes = fetch_paxg_minutes(left, right)
-    except Exception:
-        minutes = []
-    if len(_PAXG_HOLES) > 2048:
-        _PAXG_HOLES.clear()
-    _PAXG_HOLES[key] = (time.time(), minutes)
-    return minutes
-
-
-def fill_gold_holes(bars: list[dict], bucket: int) -> tuple[list[dict], bool]:
-    """Put the missing session minutes back. A hole was being drawn as a flat line."""
-    holes = traded_holes(bars, bucket)
-    if not holes or bucket <= 0:
+def fill_gold_holes(bars: list[dict], bucket: int, end: int | None = None) -> tuple[list[dict], bool]:
+    """Fill traded slots the spot feed skipped, up to the last closed slot, and
+    redraw candles the feed built from only a minute or two of trades."""
+    if not bars or bucket <= 0 or bucket not in KLINE_FOR_BUCKET:
         return bars, False
-    budget = [_PAXG_FETCHES_PER_REQUEST]
-    hole_fill = []
+    first = bar_time(bars[0])
+    now = int(time.time())
+    last_closed = (min(int(end), now) if end else now) // bucket * bucket - bucket
+    tail = [bar_time(bars[-1]), last_closed + bucket] if last_closed > bar_time(bars[-1]) else None
+    probe = list(bars) + ([{"time": tail[1]}] if tail else [])
+    holes = traded_holes(probe, bucket)
+    paxg = paxg_series(bucket, first, last_closed + bucket)
+    if not paxg:
+        return bars, False
+    out: list[dict] = []
+    changed = False
+    for bar in bars:
+        ref = paxg.get(bar_time(bar)) if bar_time(bar) <= last_closed else None
+        spot_range = float(bar["high"]) - float(bar["low"])
+        if ref is not None:
+            ref_range = float(ref["high"]) - float(ref["low"])
+            # The spot feed sent this candle from a minute or two of trades.
+            if ref_range >= 1.0 and spot_range < 0.25 * ref_range:
+                delta = float(bar["open"]) - float(ref["open"])
+                fixed = dict(ref, time=bar_time(bar), open_time=bar_time(bar))
+                _shift_bar(fixed, delta)
+                fixed["open"] = float(bar["open"])
+                fixed["high"] = max(float(fixed["high"]), fixed["open"])
+                fixed["low"] = min(float(fixed["low"]), fixed["open"])
+                out.append(fixed)
+                changed = True
+                continue
+        out.append(bar)
+    fill = []
     for left, right in holes:
-        minutes = [dict(b) for b in paxg_hole_minutes(left, right, budget)]
-        if not minutes:
-            continue
-        extra = resample_bars(minutes, bucket) if bucket > 60 else minutes
-        # Only the missing window. Do not paste a whole extra day onto the series.
-        hole_fill.extend(b for b in extra if left < bar_time(b) < right)
-    if not hole_fill:
-        return bars, False
-    merged = merge_missing(bars, hole_fill)
-    return merged, len(merged) > len(bars)
+        for slot in range(left + bucket, right, bucket):
+            if slot <= last_closed and slot in paxg and traded_slot(slot, bucket):
+                fill.append(dict(paxg[slot], time=slot, open_time=slot))
+    if not fill:
+        return out, changed
+    merged = merge_missing(out, fill)
+    return merged, changed or len(merged) > len(out)
 
 
 def merge_missing(primary: list[dict], secondary: list[dict]) -> list[dict]:
@@ -315,6 +376,63 @@ def resample_bars(bars: list[dict], bucket_sec: int) -> list[dict]:
 _IRAN_DOWN_UNTIL = 0.0
 _IRAN_PAGES: dict[tuple, tuple[float, list[dict]]] = {}
 
+# Every candle we were sent, on disk. Both gunicorn workers read it, it
+# survives a restart, and it still answers while the Iran feed is unreachable.
+ARCHIVE_PATH = os.environ.get("MARKET_GOLD_ARCHIVE", "/var/lib/market-api/gold-archive.db")
+
+
+def _archive() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(ARCHIVE_PATH), exist_ok=True)
+    conn = sqlite3.connect(ARCHIVE_PATH, timeout=5)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS bars (series TEXT NOT NULL, t INTEGER NOT NULL,"
+        " o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (series, t))"
+    )
+    return conn
+
+
+def archive_put(series: str, bars: list[dict]) -> None:
+    if not bars:
+        return
+    rows = [
+        (series, bar_time(b), float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"]), float(b.get("volume") or 0))
+        for b in bars
+        if bar_time(b)
+    ]
+    try:
+        conn = _archive()
+        try:
+            with conn:
+                conn.executemany("INSERT OR REPLACE INTO bars VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def archive_get(series: str, start: int, end: int, limit: int | None = None) -> list[dict]:
+    """Bars with start <= t < end. With a limit, the newest `limit` of them."""
+    try:
+        conn = _archive()
+        try:
+            if limit:
+                rows = conn.execute(
+                    "SELECT t, o, h, l, c, v FROM bars WHERE series = ? AND t >= ? AND t < ? ORDER BY t DESC LIMIT ?",
+                    (series, int(start), int(end), int(limit)),
+                ).fetchall()
+                rows.reverse()
+            else:
+                rows = conn.execute(
+                    "SELECT t, o, h, l, c, v FROM bars WHERE series = ? AND t >= ? AND t < ? ORDER BY t",
+                    (series, int(start), int(end)),
+                ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return [{"time": t, "open": o, "high": h, "low": l, "close": c, "volume": v} for t, o, h, l, c, v in rows]
+
 
 def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = None) -> list[dict]:
     """FOREXCOM XAUUSD from the Iran candle store.
@@ -334,17 +452,21 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
         return hit[1]
     # Product history is sometimes unreachable. Skip it briefly after a miss
     # so a timeframe switch is not stuck behind a long timeout.
+    series = f"iran:{parent}:{int(group)}"
+
+    def from_archive() -> list[dict]:
+        return archive_get(series, 0, int(before) if before else 2**40, limit)
+
     if time.time() < _IRAN_DOWN_UNTIL:
-        return hit[1] if hit else []
+        return hit[1] if hit else from_archive()
     base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
     if not base:
-        return []
+        return from_archive()
     older = f"&before={int(before)}" if before else ""
     urls = [
         f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
         f"{base}/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
     ]
-    last_err: Exception | None = None
     for url in urls:
         try:
             raw = http_get_json(url, timeout=5, provider="iran-xau-ohlc")
@@ -357,12 +479,12 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
                 if len(_IRAN_PAGES) > 512:
                     _IRAN_PAGES.clear()
                 _IRAN_PAGES[key] = (time.time(), bars)
+                archive_put(series, bars)
                 return bars
-        except Exception as exc:  # try next mirror
-            last_err = exc
+        except Exception:  # try next mirror
             continue
     _IRAN_DOWN_UNTIL = time.time() + 20
-    return hit[1] if hit else []
+    return hit[1] if hit else from_archive()
 
 
 
@@ -525,7 +647,7 @@ class OhlcView(APIView):
                 if intraday and bars and fill_bucket:
                     try:
                         spot_times = {bar_time(b) for b in bars}
-                        filled, added = fill_gold_holes(bars, fill_bucket)
+                        filled, added = fill_gold_holes(bars, fill_bucket, end)
                         if added:
                             bars = filled
                             source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
