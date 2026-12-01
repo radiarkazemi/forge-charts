@@ -1,0 +1,19 @@
+[Unit]
+Description=Forge live socket relay for the dev host (one upstream per feed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# FORGE_PRODUCT_IP lives here so the address is not in the repo.
+EnvironmentFile=/etc/forge-tick-relay.env
+Environment=FORGE_RELAY_HOST=127.0.0.1
+Environment=FORGE_RELAY_PORT=8093
+ExecStart=/opt/forge-tick-relay/.venv/bin/python /opt/forge-tick-relay/forge_tick_relay.py
+Restart=always
+RestartSec=2
+DynamicUser=yes
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
