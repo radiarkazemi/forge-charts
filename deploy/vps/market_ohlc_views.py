@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import time
@@ -75,193 +74,6 @@ def fx_session_open(ts: int) -> bool:
 
 def bar_time(bar: dict) -> int:
     return int(bar.get("time") or bar.get("open_time") or 0)
-
-
-def has_intraday_hole(bars: list[dict], bucket: int) -> bool:
-    """True when a traded stretch is missing, ignoring the weekend close."""
-    return bool(traded_holes(bars, bucket))
-
-
-def traded_holes(bars: list[dict], bucket: int) -> list[tuple[int, int]]:
-    """Gaps the session should have printed. The 17:00 New York pause stays empty."""
-    times = sorted(t for t in (bar_time(b) for b in bars) if t)
-    holes: list[tuple[int, int]] = []
-    for left, right in zip(times, times[1:]):
-        gap = right - left
-        if gap <= bucket or gap > 20 * 3600:
-            continue
-        if gap <= 90 * 60:
-            mid = datetime.fromtimestamp(left + gap // 2, tz=NY)
-            hhmm = mid.hour * 100 + mid.minute
-            if 1700 <= hhmm < 1800:
-                continue
-        holes.append((left, right))
-    return holes
-
-
-KLINE_FOR_BUCKET = {60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h"}
-# A page may fetch at most this many PAXG pages from Binance. Settled candles
-# are archived, so a range costs Binance calls only the first time.
-_PAXG_PAGES_PER_REQUEST = 4
-_PAXG_TRIED: dict[tuple[str, int], float] = {}
-
-
-def gold_closed_day(ts: int) -> bool:
-    """25 December and 1 January print nothing until the 18:00 New York open."""
-    local = datetime.fromtimestamp(int(ts), tz=NY)
-    return (local.month, local.day) in ((12, 25), (1, 1)) and local.hour < 18
-
-
-def traded_slot(ts: int, bucket: int) -> bool:
-    """The slot prints if any minute inside it is in session."""
-    step = 60 if bucket <= 3600 else 3600
-    return any(fx_session_open(t) and not gold_closed_day(t) for t in range(int(ts), int(ts) + bucket, step))
-
-
-def traded_holes(bars: list[dict], bucket: int) -> list[tuple[int, int]]:
-    """Traded slots with no candle, as (left, right) around each run."""
-    times = sorted(t for t in (bar_time(b) for b in bars) if t)
-    holes: list[tuple[int, int]] = []
-    for left, right in zip(times, times[1:]):
-        if right - left <= bucket:
-            continue
-        run: list[int] = []
-        for slot in range(left + bucket, right, bucket):
-            if traded_slot(slot, bucket):
-                run.append(slot)
-            elif run:
-                holes.append((run[0] - bucket, run[-1] + bucket))
-                run = []
-        if run:
-            holes.append((run[0] - bucket, run[-1] + bucket))
-    return holes
-
-
-def paxg_series(bucket: int, start: int, end: int) -> dict[int, dict]:
-    """PAXG candles at this interval with start <= t < end, keyed by time."""
-    iv = KLINE_FOR_BUCKET.get(bucket)
-    if not iv or end <= start:
-        return {}
-    series = f"paxg:{iv}"
-    have = {bar_time(b): b for b in archive_get(series, start, end)}
-    now = time.time()
-    first_slot = start + (-start) % bucket
-    # Closed candles never change, so an archived one is never fetched again.
-    wanted = [t for t in range(first_slot, end, bucket) if t + bucket <= now and t not in have]
-    if not wanted:
-        return have
-    oldest_needed = min(wanted)
-    tried = (iv, oldest_needed)
-    if now - _PAXG_TRIED.get(tried, 0.0) < 60:
-        return have
-    if len(_PAXG_TRIED) > 4096:
-        _PAXG_TRIED.clear()
-    _PAXG_TRIED[tried] = now
-    cursor = min(end, int(now) + bucket)
-    for _ in range(_PAXG_PAGES_PER_REQUEST):
-        try:
-            chunk = [normalize_bar(b) for b in fetch_binance_klines("PAXGUSDT", iv, 1000, cursor)]
-        except Exception:
-            break
-        if not chunk:
-            break
-        settled = [b for b in chunk if bar_time(b) + bucket <= time.time()]
-        archive_put(series, settled)
-        for bar in settled:
-            if start <= bar_time(bar) < end:
-                have[bar_time(bar)] = bar
-        oldest = min(bar_time(b) for b in chunk)
-        if oldest <= oldest_needed or len(chunk) < 900:
-            break
-        cursor = oldest
-    return have
-
-
-def fill_gold_holes(bars: list[dict], bucket: int, end: int | None = None) -> tuple[list[dict], bool]:
-    """Fill traded slots the spot feed skipped, up to the last closed slot, and
-    redraw candles the feed built from only a minute or two of trades."""
-    if not bars or bucket <= 0 or bucket not in KLINE_FOR_BUCKET:
-        return bars, False
-    first = bar_time(bars[0])
-    now = int(time.time())
-    last_closed = (min(int(end), now) if end else now) // bucket * bucket - bucket
-    tail = [bar_time(bars[-1]), last_closed + bucket] if last_closed > bar_time(bars[-1]) else None
-    probe = list(bars) + ([{"time": tail[1]}] if tail else [])
-    holes = traded_holes(probe, bucket)
-    paxg = paxg_series(bucket, first, last_closed + bucket)
-    if not paxg:
-        return bars, False
-    out: list[dict] = []
-    changed = False
-    for bar in bars:
-        ref = paxg.get(bar_time(bar)) if bar_time(bar) <= last_closed else None
-        spot_range = float(bar["high"]) - float(bar["low"])
-        if ref is not None:
-            ref_range = float(ref["high"]) - float(ref["low"])
-            # The spot feed sent this candle from a minute or two of trades.
-            if ref_range >= 1.0 and spot_range < 0.25 * ref_range:
-                delta = float(bar["open"]) - float(ref["open"])
-                fixed = dict(ref, time=bar_time(bar), open_time=bar_time(bar))
-                _shift_bar(fixed, delta)
-                fixed["open"] = float(bar["open"])
-                fixed["high"] = max(float(fixed["high"]), fixed["open"])
-                fixed["low"] = min(float(fixed["low"]), fixed["open"])
-                out.append(fixed)
-                changed = True
-                continue
-        out.append(bar)
-    fill = []
-    for left, right in holes:
-        for slot in range(left + bucket, right, bucket):
-            if slot <= last_closed and slot in paxg and traded_slot(slot, bucket):
-                fill.append(dict(paxg[slot], time=slot, open_time=slot))
-    if not fill:
-        return out, changed
-    merged = merge_missing(out, fill)
-    return merged, changed or len(merged) > len(out)
-
-
-def merge_missing(primary: list[dict], secondary: list[dict]) -> list[dict]:
-    """Keep every primary candle. Fill only timestamps the primary feed skipped."""
-    have = {bar_time(b) for b in primary}
-    extra = [b for b in secondary if bar_time(b) and bar_time(b) not in have]
-    if not extra:
-        return primary
-    return sorted(primary + extra, key=bar_time)
-
-
-def _shift_bar(bar: dict, delta: float) -> None:
-    for key in ("open", "high", "low", "close"):
-        bar[key] = float(bar[key]) + delta
-    o, h, l, c = (float(bar[key]) for key in ("open", "high", "low", "close"))
-    bar["high"] = max(o, h, l, c)
-    bar["low"] = min(o, h, l, c)
-
-
-def join_hole_fills(primary: list[dict], merged: list[dict]) -> list[dict]:
-    """Keep the spot prices. Slide a fill so it meets the candles on both sides."""
-    have = {bar_time(b) for b in primary}
-    out: list[dict] = []
-    i = 0
-    while i < len(merged):
-        if bar_time(merged[i]) in have:
-            out.append(merged[i])
-            i += 1
-            continue
-        j = i
-        while j < len(merged) and bar_time(merged[j]) not in have:
-            j += 1
-        segment = merged[i:j]
-        prev = out[-1] if out else None
-        if prev and segment:
-            # One offset keeps every wick. Forcing the last close onto the
-            # next open crushed this afternoon into a flat line.
-            delta = float(prev["close"]) - float(segment[0]["open"])
-            for bar in segment:
-                _shift_bar(bar, delta)
-        out.extend(segment)
-        i = j
-    return out
 
 
 def keep_session_bars(bars: list[dict]) -> list[dict]:
@@ -613,14 +425,13 @@ class OhlcView(APIView):
         sym_key = sym_u.upper()
         source = "offline"
         bars: list[dict] = []
-        spot_times: set[int] = set()
         gold_roll = 0
         session_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS or sym_key in FX_YAHOO
         try:
             if sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS:
                 # Prefer Iran FOREXCOM spot (~real XAU). Yahoo GC=F futures print ~$40–60 higher.
-                # Daily and higher stay on the Iran daily series. 4h is the Iran
-                # hourly series, with only the missing hours taken from PAXG.
+                # Daily and higher stay on the Iran daily series. 4h is rolled
+                # from the Iran hourly series.
                 try:
                     if interval in ("1d", "1w", "1M"):
                         group = {"1d": 1, "1w": 7, "1M": 30}[interval]
@@ -639,20 +450,8 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                # FOREXCOM dropped the Nov 26 afternoon. The one-minute market
-                # still printed it. Fill only that hole, and keep the wicks.
-                bucket = INTERVAL_SECONDS.get(interval, 900)
-                intraday = interval not in ("1d", "1w", "1M")
-                fill_bucket = 3600 if gold_roll else bucket
-                if intraday and bars and fill_bucket:
-                    try:
-                        spot_times = {bar_time(b) for b in bars}
-                        filled, added = fill_gold_holes(bars, fill_bucket, end)
-                        if added:
-                            bars = filled
-                            source = "binance-paxg" if source == "offline" else f"{source}+binance-paxg"
-                    except Exception:
-                        pass
+                # Holes stay holes. A holiday or an early close has no
+                # candles, and no other market is pasted into them.
                 if len(bars) < 8:
                     bars = yahoo_candles("XAUUSD", interval, limit, end)
                     source = "yahoo-xauusd"
@@ -670,9 +469,6 @@ class OhlcView(APIView):
             bars = [b for b in bars if int(b["time"]) < end]
         if session_book and interval not in ("1d", "1w", "1M"):
             bars = keep_session_bars(bars)
-            if spot_times:
-                spot = [b for b in bars if bar_time(b) in spot_times]
-                bars = join_hole_fills(spot, bars)
             if gold_roll:
                 bars = resample_bars(bars, gold_roll)
             if len(bars) > limit:

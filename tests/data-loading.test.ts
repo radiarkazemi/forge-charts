@@ -3,7 +3,7 @@ import { intervalSeconds, parseInterval, resampleBars, type Bar, type SymbolInfo
 import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
-import { densifySessionBars } from "@/infrastructure/market-data/session-fill";
+import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import { firstHistoryPage, historyFetchLimit } from "@/infrastructure/market-data/history-page";
 import {
   aggregateBars,
@@ -130,14 +130,13 @@ describe("seconds history synthesized from 1m", () => {
   });
 });
 
-describe("session densify", () => {
+describe("session merge", () => {
   it("does not emit a candle after the current bucket", () => {
     vi.spyOn(Date, "now").mockReturnValue(SATURDAY);
     const now = Math.floor(SATURDAY / 1000);
     const step = 30;
     const wall = now - (now % step);
-    const rows = densifySessionBars(
-      gold,
+    const rows = mergeSessionBars(
       [bar(wall - 60, 10, 12, 9, 11), bar(wall + 90, 11, 20, 11, 19)],
       step,
     );

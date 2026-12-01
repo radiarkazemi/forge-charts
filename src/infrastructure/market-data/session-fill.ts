@@ -1,49 +1,11 @@
 import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
 
 /**
- * Carry last close across every in-session slot up to `toBucket` (exclusive
- * unless `includeTarget`). Live subscribe used to jump the forming candle to
- * "now", which left 5m/15m holes until the next refresh.
+ * Order the candles and merge two prints that share a slot. A slot the feed
+ * did not send stays empty: a holiday, an early close, or a dropped print is
+ * a gap on the chart, never a copied candle.
  */
-export function liveCarryBars(
-  symbol: SymbolInfo,
-  fromBar: Bar,
-  toBucket: number,
-  stepSec: number,
-  includeTarget = false,
-): Bar[] {
-  if (stepSec < 1 || !Number.isFinite(toBucket) || toBucket <= fromBar.time) return [];
-  const px = fromBar.close;
-  const out: Bar[] = [];
-  // One skipped print can keep the previous close. A longer run is the flat line.
-  const maxSteps = 1;
-  let cursor = fromBar.time + stepSec;
-  let steps = 0;
-  while (cursor < toBucket && steps < maxSteps) {
-    if (isMarketSessionOpen(symbol, cursor * 1000)) {
-      out.push({ time: cursor, open: px, high: px, low: px, close: px, volume: 0 });
-    }
-    cursor += stepSec;
-    steps += 1;
-  }
-  if (
-    includeTarget &&
-    toBucket > fromBar.time &&
-    isMarketSessionOpen(symbol, toBucket * 1000) &&
-    (out.length === 0 || out[out.length - 1]!.time < toBucket)
-  ) {
-    out.push({ time: toBucket, open: px, high: px, low: px, close: px, volume: 0 });
-  }
-  return out;
-}
-
-/**
- * Insert a candle for every in-session step between the first and last print.
- * Weekend, Friday close, and the 17:00–18:00 New York FX break stay empty.
- * Missing session minutes copy the previous close so the chart never drops a
- * traded slot when Mongo or the price API skipped a writer cycle.
- */
-export function densifySessionBars(symbol: SymbolInfo, bars: readonly Bar[], stepSec: number): Bar[] {
+export function mergeSessionBars(bars: readonly Bar[], stepSec: number): Bar[] {
   if (bars.length < 2 || stepSec < 1) return [...bars];
   // Daily and higher keep the candles the feed sent. Copying the previous
   // close onto a missing day is the flat candle on the daily chart.
@@ -69,22 +31,6 @@ export function densifySessionBars(symbol: SymbolInfo, bars: readonly Bar[], ste
       };
       continue;
     }
-    if (prev) {
-      const missing = Math.floor((bar.time - prev.time) / stepSec) - 1;
-      // One or two skipped prints can keep the previous close. A longer hole
-      // must stay empty: painting that close across it is the flat line on the chart.
-      if (missing > 0 && missing <= 2) {
-        let cursor = prev.time + stepSec;
-        const stop = Math.min(bar.time, lastAllowed + stepSec);
-        while (cursor < stop && cursor <= lastAllowed) {
-          if (isMarketSessionOpen(symbol, cursor * 1000)) {
-            const px = prev.close;
-            out.push({ time: cursor, open: px, high: px, low: px, close: px, volume: 0 });
-          }
-          cursor += stepSec;
-        }
-      }
-    }
     if (bar.time <= lastAllowed) out.push(bar);
   }
   return out;
@@ -100,15 +46,4 @@ export function dropClosedSessionBars(symbol: SymbolInfo, bars: readonly Bar[]):
   const session = (symbol.session || "").trim().toLowerCase();
   if (!session || session === "24x7") return [...bars];
   return bars.filter((bar) => isMarketSessionOpen(symbol, bar.time * 1000));
-}
-
-/** Union of two series: extra timestamps from `fill` land in `primary` holes. */
-export function unionFillBars(primary: readonly Bar[], fill: readonly Bar[], stepSec: number): Bar[] {
-  if (!fill.length) return [...primary];
-  if (!primary.length) return [...fill];
-  const byTime = new Map<number, Bar>();
-  const bucket = (time: number) => (stepSec > 0 ? Math.floor(time / stepSec) * stepSec : time);
-  for (const bar of fill) byTime.set(bucket(bar.time), { ...bar, time: bucket(bar.time) });
-  for (const bar of primary) byTime.set(bucket(bar.time), { ...bar, time: bucket(bar.time) });
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }

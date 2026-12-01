@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
-import { fillInsideHoles } from "@/infrastructure/market-data/germany-market-provider";
-import { dropClosedSessionBars, liveCarryBars } from "@/infrastructure/market-data/session-fill";
+import { dropClosedSessionBars } from "@/infrastructure/market-data/session-fill";
 import { packLibrarySessionJson } from "@/infrastructure/tradingview/pack-session";
 
 function bar(time: number, open: number, high: number, low: number, close: number, volume = 1): Bar {
@@ -80,11 +79,15 @@ describe("closed market does not grow candles", () => {
     expect(isMarketSessionOpen(crypto, sundayMorning * 1000)).toBe(true);
   });
 
-  it("does not carry a gold candle into Saturday or Sunday", () => {
-    const carried = liveCarryBars(gold, bar(fridayOpen, 4100, 4110, 4090, 4105), sundayMorning, 3600);
-    expect(carried.every((row) => row.time < fridayClose)).toBe(true);
-    expect(carried.some((row) => row.time >= saturday)).toBe(false);
-    assertOrderedOhlc(carried);
+  it("adds no gold candle between Friday and the Sunday open", () => {
+    const shown = presentCandleSeries(
+      gold,
+      "60",
+      [bar(fridayOpen, 4100, 4110, 4090, 4105), bar(sundayOpen, 4106, 4112, 4101, 4110)],
+      3600,
+    );
+    expect(shown.map((row) => row.time)).toEqual([fridayOpen, sundayOpen - (sundayOpen % 3600)]);
+    assertOrderedOhlc(shown);
   });
 
   it("drops a Sunday daily and a Saturday hour from gold, and keeps crypto", () => {
@@ -147,15 +150,6 @@ describe("closed market does not grow candles", () => {
       300,
     );
     expect(shown.map((row) => row.time)).toEqual([before, after]);
-    const real = bar(before + 300, 3559.71, 3562, 3558, 3561.71);
-    const merged = fillInsideHoles(
-      [bar(before, 3565, 3566.89, 3565.75, 3566.51), bar(after, 3566.51, 3566.88, 3563.05, 3566.02)],
-      [real],
-      300,
-    );
-    expect(merged.map((row) => row.time)).toEqual([before, real.time, after]);
-    expect(merged[1]?.close).toBe(3561.71);
-    expect(merged[0]?.close).toBe(3566.51);
   });
 
   it("keeps the FX session on a saved layout", () => {

@@ -1,14 +1,14 @@
 import { isFxDailyBreak, type Bar, type Interval, type SymbolInfo } from "@/domain";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
-import { densifySessionBars, dropClosedSessionBars } from "./session-fill";
+import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
 
 /**
  * Prepare candles for the chart.
  *
- * Aligns stamps. A one-bar skip can keep the previous close. A longer hole
- * stays empty here; the price feed inserts the real candles. The New York
- * 17:00–18:00 break and the weekend stay empty.
+ * Aligns stamps and merges prints that share a slot. Every slot the feed did
+ * not send stays empty: holidays, early closes, the New York 17:00–18:00
+ * break and the weekend are gaps, never generated candles.
  */
 /** Runs at least this long of one copied close are the dashed line, not quiet trading. */
 const COPIED_RUN = 3;
@@ -52,7 +52,7 @@ export function presentCandleSeries(
   if (symbol.exchange.toUpperCase() === "TSE") return collapsed;
   const aligned = fillSingleHourGaps(collapsed, stepSec);
   if (stepSec <= 0 || stepSec >= 86_400) return aligned;
-  const filled = densifySessionBars(symbol, aligned, stepSec);
+  const filled = mergeSessionBars(aligned, stepSec);
   const session = (symbol.session || "").toLowerCase();
   const traded = dropClosedSessionBars(symbol, filled);
   const openSession =

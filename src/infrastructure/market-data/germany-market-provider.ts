@@ -1,4 +1,4 @@
-import { intervalSeconds, parseInterval, isFxDailyBreak, isMarketSessionOpen, SESSION_FX, type Bar, type BarRange, type Interval, type Quote, type SymbolInfo } from "@/domain";
+import { intervalSeconds, parseInterval, isFxDailyBreak, isMarketSessionOpen, type Bar, type BarRange, type Interval, type Quote, type SymbolInfo } from "@/domain";
 import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { startPolling } from "./polling";
@@ -8,8 +8,7 @@ import {
   fetchCpChartHistory,
   mongoHistoryPlan,
 } from "./cp-chart-history";
-import { isLiveHistoryPage } from "./history-page";
-import { densifySessionBars, liveCarryBars } from "./session-fill";
+import { mergeSessionBars } from "./session-fill";
 import { aggregateBars, presentSecondBars } from "./synthesize-seconds";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
@@ -336,8 +335,6 @@ function applyTick(
   };
 }
 
-const BROKER_HISTORY = "/tv-history";
-
 /**
  * A missing stretch the broker still printed. The one-hour New York pause and
  * the weekend are real closes, so those stay empty.
@@ -350,10 +347,6 @@ function isFillableHole(prevSec: number, nextSec: number, stepSec: number): bool
   return true;
 }
 
-/**
- * Mid-session holes in Mongo (live writer outages) look like empty space on the chart.
- * The broker series stays continuous through those minutes.
- */
 /** Copied-close candles: several bars in a row with no range. Those draw as a dash. */
 function seriesIsFlat(bars: readonly Bar[]): boolean {
   let run = 0;
@@ -372,141 +365,6 @@ function hasMidSessionHoles(bars: readonly Bar[], stepSec: number): boolean {
     if (isFillableHole(bars[i - 1]!.time, bars[i]!.time, stepSec)) return true;
   }
   return false;
-}
-
-/** Keep the stored candle. Insert a broker candle only where that store skipped the time. */
-export function fillInsideHoles(primary: readonly Bar[], fill: readonly Bar[], stepSec: number): Bar[] {
-  if (primary.length < 2 || fill.length === 0) return [...primary];
-  const holes: Array<[number, number]> = [];
-  for (let i = 1; i < primary.length; i += 1) {
-    const prev = primary[i - 1]!.time;
-    const next = primary[i]!.time;
-    if (isFillableHole(prev, next, stepSec)) holes.push([prev, next]);
-  }
-  if (!holes.length) return [...primary];
-  const extra = fill.filter((bar) => holes.some(([start, end]) => bar.time > start && bar.time < end));
-  if (!extra.length) return [...primary];
-  return mergeBarsPreferPrimary(primary, extra);
-}
-
-async function fetchBrokerMinutes(apiSymbol: string, fromSec: number, toSec: number): Promise<Bar[]> {
-  const count = Math.min(10_000, Math.ceil(Math.max(60, toSec - fromSec) / 60) + 30);
-  const json = await fetchJson<OhlcResponse>(
-    buildUrl(BROKER_HISTORY, {
-      symbol: `FOREXCOM:${apiSymbol}`,
-      resolution: "1",
-      count,
-      before: toSec,
-    }),
-    { timeoutMs: 20_000 },
-  );
-  return (json.bars ?? [])
-    .map(parseBar)
-    .filter((bar): bar is Bar => bar !== null)
-    .filter((bar) => bar.time >= fromSec - 60 && bar.time < toSec)
-    .sort((a, b) => a.time - b.time);
-}
-
-/**
- * Stored candles whose ranges do not meet. The broker printed the prices in
- * between; the live writer dropped them, so the chart shows a gap.
- */
-export function brokerGapWindows(bars: readonly Bar[], stepSec: number): Array<[number, number]> {
-  if (bars.length < 2 || stepSec <= 0 || stepSec >= 86_400) return [];
-  const windows: Array<[number, number]> = [];
-  for (let i = 1; i < bars.length; i += 1) {
-    const prev = bars[i - 1]!;
-    const next = bars[i]!;
-    const dt = next.time - prev.time;
-    // Weekend and the 17:00 New York pause are real closes. Leave those.
-    if (dt <= 0 || dt >= 12 * 3_600) continue;
-    if (dt <= 90 * 60 && isFxDailyBreak(prev.time + Math.floor(dt / 2))) continue;
-    const scale = Math.max(Math.abs(prev.close), Math.abs(next.close), 1);
-    const eps = scale * 1e-8;
-    const disjoint = next.low > prev.high + eps || prev.low > next.high + eps;
-    if (!disjoint) continue;
-    const from = bars[Math.max(0, i - 2)]!.time;
-    const to = bars[Math.min(bars.length - 1, i + 1)]!.time + stepSec;
-    const last = windows[windows.length - 1];
-    if (last && from <= last[1] + 6 * 3_600) last[1] = Math.max(last[1], to);
-    else windows.push([from, to]);
-  }
-  return windows.slice(-6);
-}
-
-/**
- * Copy the broker candle onto a stored candle that left a price gap.
- * High and low keep whichever print went further. Open and close follow the broker.
- * Times the store never had are not added here.
- */
-export function overlayBrokerCandles(
-  primary: readonly Bar[],
-  broker: readonly Bar[],
-  fromSec: number,
-  toSec: number,
-): Bar[] {
-  if (broker.length === 0) return [...primary];
-  const byTime = new Map<number, Bar>();
-  for (const bar of broker) {
-    if (bar.time >= fromSec && bar.time < toSec) byTime.set(bar.time, bar);
-  }
-  if (byTime.size === 0) return [...primary];
-  return primary.map((bar) => {
-    const src = byTime.get(bar.time);
-    if (!src) return bar;
-    return {
-      time: bar.time,
-      open: src.open,
-      high: Math.max(bar.high, src.high),
-      low: Math.min(bar.low, src.low),
-      close: src.close,
-      volume: bar.volume > 0 ? bar.volume : src.volume,
-    };
-  });
-}
-
-/** Copy broker candles into Mongo holes. Stored prices stay as they are. */
-async function spliceBrokerHoles(apiSymbol: string, bars: Bar[], stepSec: number): Promise<Bar[]> {
-  if (!hasMidSessionHoles(bars, stepSec)) return bars;
-  let from = Number.POSITIVE_INFINITY;
-  let to = 0;
-  for (let i = 1; i < bars.length; i += 1) {
-    if (!isFillableHole(bars[i - 1]!.time, bars[i]!.time, stepSec)) continue;
-    from = Math.min(from, bars[i - 1]!.time);
-    to = Math.max(to, bars[i]!.time);
-  }
-  if (to <= from) return bars;
-  try {
-    let fill = await fetchBrokerMinutes(apiSymbol, from, to + stepSec);
-    if (stepSec > 60) fill = aggregateBars(fill, stepSec);
-    return fillInsideHoles(bars, fill, stepSec);
-  } catch {
-    return bars;
-  }
-}
-
-/** Replace gapped candles with the broker's own range so the chart meets where the broker meets. */
-async function repairBrokerPriceGaps(apiSymbol: string, bars: Bar[], stepSec: number): Promise<Bar[]> {
-  const windows = brokerGapWindows(bars, stepSec);
-  if (!windows.length) return bars;
-  let out = bars;
-  for (const [from, to] of windows) {
-    try {
-      let fill = await fetchBrokerMinutes(apiSymbol, from, to);
-      if (stepSec > 60) fill = aggregateBars(fill, stepSec);
-      out = overlayBrokerCandles(out, fill, from, to);
-    } catch {
-      /* keep the stored candles */
-    }
-  }
-  return out;
-}
-
-function mergeBarsPreferPrimary(primary: readonly Bar[], fill: readonly Bar[]): Bar[] {
-  const byTime = new Map<number, Bar>();
-  for (const b of fill) byTime.set(b.time, b);
-  for (const b of primary) byTime.set(b.time, b);
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
 /** Combined trade + bookTicker stream for near-broker tick latency. */
@@ -978,11 +836,6 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const wallBucketAt = (tsSec: number) =>
       fxDaily ? alignFxSessionDailyTime(tsSec) : alignTime(tsSec, step);
 
-    const carryTo = (bucket: number, includeTarget: boolean) => {
-      if (!current || bucket <= current.time) return;
-      for (const bar of liveCarryBars(symbol, current, bucket, step, includeTarget)) emit(bar);
-    };
-
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       // Market closed → no new forming candles (TradingView freezes the series).
       if (!isMarketSessionOpen(symbol)) return;
@@ -995,7 +848,6 @@ export class GermanyMarketProvider implements MarketDataProvider {
       lastPrice = price;
       // Paint the live price immediately. Waiting for the history seed left the
       // 1m candle sitting on its low while 15s and 30s already showed the quote.
-      carryTo(wallBucketAt(nowSec), false);
       emit(applyTick(current, price, ts, step, volumeDelta, fxDaily));
     };
 
@@ -1015,9 +867,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
             fxDaily ? alignFxSessionDailyTime(last.time) : alignTime(last.time, step),
             wallBucket,
           );
-          const sessionOpen = isMarketSessionOpen(symbol);
           emit({ ...last, time: t });
-          if (sessionOpen) carryTo(wallBucket, true);
         } else if (last && current) {
           const nowSec = Math.floor(Date.now() / 1000);
           const wallBucket = fxDaily ? alignFxSessionDailyTime(nowSec) : alignTime(nowSec, step);
@@ -1041,26 +891,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       }
     })();
 
-    // Keep printing in-session bars while the tab stays open. Jumping the
-    // forming candle to "now" left 5m/15m holes until the next refresh.
-    if (typeof window !== "undefined") {
-      const rollLive = () => {
-        if (!current || !isMarketSessionOpen(symbol)) return;
-        const wall = wallBucketAt(Math.floor(Date.now() / 1000));
-        if (current.time + step <= wall) carryTo(wall, false);
-      };
-      const clock = window.setInterval(rollLive, unit === "seconds" ? 250 : 5_000);
-      const onVis = () => {
-        if (document.visibilityState === "visible") rollLive();
-      };
-      document.addEventListener("visibilitychange", onVis);
-      disposers.push(() => {
-        clearInterval(clock);
-        document.removeEventListener("visibilitychange", onVis);
-      });
-    }
-
-    // Binance tick stream (crypto + PAXG proxy for gold/FXPRO/FOREXCOM XAU).
+    // Binance tick stream (crypto books only).
     if (route.tickSymbol) {
       disposers.push(
         openBinanceTickSocket(route.tickSymbol, (price, qty, ts) => {
@@ -1250,7 +1081,6 @@ export class GermanyMarketProvider implements MarketDataProvider {
               });
               return;
             }
-            if (current) carryTo(aligned.time, false);
             emit(aligned);
             return;
           }
@@ -1580,23 +1410,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       parents = await fetchOhlc(route.apiSymbol, route.exchange, "1", germanyNeed);
     }
     if ((route.kind === "metal" || route.kind === "forex") && parents.length) {
-      if (!isLiveHistoryPage(range)) {
-        parents = await spliceBrokerHoles(route.apiSymbol, parents, 60);
-        parents = await repairBrokerPriceGaps(route.apiSymbol, parents, 60);
-      }
-      parents = densifySessionBars(
-        {
-          ticker: route.apiSymbol,
-          name: route.apiSymbol,
-          exchange: route.exchange,
-          type: "forex",
-          pricePrecision: 2,
-          session: SESSION_FX,
-          timezone: "America/New_York",
-        },
-        parents,
-        60,
-      );
+      parents = mergeSessionBars(parents, 60);
     }
     if (!parents.length) throw new Error(`germany-market: no 1m parents for ${route.apiSymbol}`);
     const nowSec = Math.floor(Date.now() / 1000);

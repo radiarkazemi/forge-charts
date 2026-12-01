@@ -17,11 +17,6 @@ import { presentCandleSeries } from "@/infrastructure/market-data/candle-series"
 import { alignFxDailyBars, alignFxSessionDailyTime, mongoHistoryPlan, targetHistoryDepth } from "@/infrastructure/market-data/cp-chart-history";
 import { fillSingleHourGaps } from "@/infrastructure/market-data/hour-gaps";
 import {
-  brokerGapWindows,
-  fillInsideHoles,
-  overlayBrokerCandles,
-} from "@/infrastructure/market-data/germany-market-provider";
-import {
   firstHistoryPage,
   historyFetchLimit,
   historyTimeoutMs,
@@ -30,7 +25,7 @@ import {
   markTfSwitch,
 } from "@/infrastructure/market-data/history-page";
 import { canonicalizeBar, collapseDailyBars, sessionDailyOpen } from "@/infrastructure/market-data/session-bars";
-import { densifySessionBars, liveCarryBars, unionFillBars } from "@/infrastructure/market-data/session-fill";
+import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import {
   liveSecondUpdate,
   presentSecondBars,
@@ -194,23 +189,24 @@ describe("candle shaping", () => {
     expect(rows[1]?.close).toBe(3.5);
   });
 
-  it("fills a traded hole and leaves the New York break and Saturday empty", () => {
+  it("leaves a missing minute empty and merges two prints in one slot", () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-24T21:30:00Z"));
     const open = Math.floor(Date.parse("2026-11-24T21:00:00Z") / 1000);
-    const filled = densifySessionBars(gold, [bar(open, 10, 11, 9, 10.5), bar(open + 180, 10.5, 12, 10, 11)], 60);
-    expect(filled.map((row) => row.time)).toEqual([open, open + 60, open + 120, open + 180]);
-    expect(filled[1]?.close).toBe(10.5);
+    const rows = mergeSessionBars([bar(open, 10, 11, 9, 10.5), bar(open + 180, 10.5, 12, 10, 11)], 60);
+    expect(rows.map((row) => row.time)).toEqual([open, open + 180]);
+    const shared = mergeSessionBars([bar(open, 10, 11, 9, 10.5), bar(open, 10.5, 12, 8, 11), bar(open + 60, 11, 11, 11, 11)], 60);
+    expect(shared[0]).toMatchObject({ open: 10, high: 12, low: 8, close: 11 });
+    expect(shared).toHaveLength(2);
+  });
 
-    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-28T16:00:00Z"));
-    const sat = Math.floor(Date.parse("2026-11-28T15:00:00Z") / 1000);
-    const weekend = densifySessionBars(gold, [bar(sat, 1, 2, 1, 1.5), bar(sat + 300, 2, 3, 1, 2)], 60);
-    expect(weekend.map((row) => row.time)).toEqual([sat, sat + 300]);
-
-    const carry = liveCarryBars(gold, bar(open, 10, 11, 9, 10), open + 180, 60);
-    expect(carry.map((row) => row.time)).toEqual([open + 60, open + 120]);
-    const breakStart = Math.floor(Date.parse("2026-11-24T21:50:00Z") / 1000);
-    const acrossBreak = liveCarryBars(gold, bar(breakStart, 1, 1, 1, 1), breakStart + 30 * 60, 60);
-    expect(acrossBreak.some((row) => row.time === breakStart + 20 * 60)).toBe(false);
+  it("draws a holiday afternoon as a gap on every intraday timeframe", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-30T12:00:00Z"));
+    const lastPrint = Math.floor(Date.parse("2026-11-27T19:45:00Z") / 1000);
+    const reopen = Math.floor(Date.parse("2026-11-29T23:00:00Z") / 1000);
+    for (const step of [60, 300, 900, 1800, 3600]) {
+      const shown = presentCandleSeries(gold, String(step / 60), [bar(lastPrint, 10, 11, 9, 10), bar(reopen, 10, 12, 9, 11)], step);
+      expect(shown.map((row) => row.time)).toEqual([lastPrint - (lastPrint % step), reopen - (reopen % step)]);
+    }
   });
 
   it("drops the 17:00 New York bar and keeps the candles around it", () => {
@@ -230,18 +226,7 @@ describe("candle shaping", () => {
     expect(shown.every((row) => row.time <= after)).toBe(true);
   });
 
-  it("puts a broker candle only in a hole and keeps the stored price beside it", () => {
-    const primary = [bar(0, 10, 11, 9, 10), bar(180, 12, 13, 11, 12)];
-    const fill = [bar(60, 10, 10.2, 9.8, 10.1), bar(0, 99, 99, 99, 99)];
-    const merged = fillInsideHoles(primary, fill, 60);
-    expect(merged.map((row) => row.close)).toEqual([10, 10.1, 12]);
-    expect(brokerGapWindows([bar(0, 10, 11, 9, 10), bar(60, 14, 15, 13, 14)], 60)).toEqual([[0, 120]]);
-    expect(brokerGapWindows([bar(0, 10, 11, 9, 10), bar(20 * 3_600, 10, 11, 9, 10)], 60)).toEqual([]);
-    const overlaid = overlayBrokerCandles(primary, [bar(0, 20, 22, 8, 21)], 0, 60);
-    expect(overlaid[0]).toMatchObject({ open: 20, high: 22, low: 8, close: 21 });
-    expect(overlaid[1]).toEqual(primary[1]);
-    expect(unionFillBars(primary, [bar(60, 1, 1, 1, 1)], 60).map((row) => row.time)).toEqual([0, 60, 180]);
-  });
+
 });
 
 describe("daily session stamp", () => {
