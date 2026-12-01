@@ -287,6 +287,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         ready = true;
         window.clearTimeout(readyTimer);
         controller.attach(widget);
+        controller.restoreAutoScale();
+        try {
+          const chart = widget.activeChart();
+          chart.onSymbolChanged().subscribe(null, () => controller.restoreAutoScale());
+          chart.onIntervalChanged().subscribe(null, () => controller.restoreAutoScale());
+        } catch {
+          /* ignore */
+        }
         onWidgetReady(widget);
         // Bottom-left Forge mark inside the chart pane (TV / Faraz logo slot).
         unmountForgeLogo?.();

@@ -459,6 +459,30 @@ export class ChartController {
     }
   }
 
+  /**
+   * Fit the price scale to the candles again. A saved layout keeps auto scale
+   * off after the axis was dragged once, and then older candles were drawn
+   * above or below the visible prices, so the chart looked empty there.
+   */
+  restoreAutoScale(): void {
+    try {
+      const chart = this.activeChart() as IChartWidgetApi & {
+        getPanes?: () => Array<{
+          getMainSourcePriceScale?: () => {
+            isAutoScale?: () => boolean;
+            setAutoScale?: (on: boolean) => void;
+          } | null;
+        }>;
+      };
+      for (const pane of chart?.getPanes?.() ?? []) {
+        const scale = pane.getMainSourcePriceScale?.();
+        if (scale?.setAutoScale && scale.isAutoScale?.() === false) scale.setAutoScale(true);
+      }
+    } catch {
+      /* chart tearing down */
+    }
+  }
+
   /** Ask the library iframe to reflow after its box changes size. */
   requestResize(): void {
     const widget = this.widget;
