@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from apps.crypto.providers import fetch_binance_klines, normalize_symbol
@@ -114,23 +115,47 @@ def fetch_paxg_minutes(start: int, end: int) -> list[dict]:
     return [found[stamp] for stamp in sorted(found)]
 
 
+_PAXG_HOLES: dict[tuple[int, int], tuple[float, list[dict]]] = {}
+# Every uncached hole costs a Binance round trip. A page full of small holes
+# made one request take 10s+, and the chart gave up on that page.
+_PAXG_FETCHES_PER_REQUEST = 12
+
+
+def paxg_hole_minutes(left: int, right: int, budget: list[int]) -> list[dict]:
+    key = (int(left), int(right))
+    hit = _PAXG_HOLES.get(key)
+    settled = right < time.time() - 3600
+    if hit and (settled or time.time() - hit[0] < 60):
+        return hit[1]
+    if budget[0] <= 0:
+        return hit[1] if hit else []
+    budget[0] -= 1
+    try:
+        minutes = fetch_paxg_minutes(left, right)
+    except Exception:
+        minutes = []
+    if len(_PAXG_HOLES) > 2048:
+        _PAXG_HOLES.clear()
+    _PAXG_HOLES[key] = (time.time(), minutes)
+    return minutes
+
+
 def fill_gold_holes(bars: list[dict], bucket: int) -> tuple[list[dict], bool]:
     """Put the missing session minutes back. A hole was being drawn as a flat line."""
     holes = traded_holes(bars, bucket)
     if not holes or bucket <= 0:
         return bars, False
-    start = min(left for left, _right in holes)
-    end = max(right for _left, right in holes)
-    minutes = fetch_paxg_minutes(start, end)
-    if not minutes:
-        return bars, False
-    extra = resample_bars(minutes, bucket) if bucket > 60 else minutes
-    # Only the missing window. Do not paste a whole extra day onto the series.
+    budget = [_PAXG_FETCHES_PER_REQUEST]
     hole_fill = []
-    for bar in extra:
-        stamp = bar_time(bar)
-        if any(left < stamp < right for left, right in holes):
-            hole_fill.append(bar)
+    for left, right in holes:
+        minutes = [dict(b) for b in paxg_hole_minutes(left, right, budget)]
+        if not minutes:
+            continue
+        extra = resample_bars(minutes, bucket) if bucket > 60 else minutes
+        # Only the missing window. Do not paste a whole extra day onto the series.
+        hole_fill.extend(b for b in extra if left < bar_time(b) < right)
+    if not hole_fill:
+        return bars, False
     merged = merge_missing(bars, hole_fill)
     return merged, len(merged) > len(bars)
 
@@ -288,6 +313,7 @@ def resample_bars(bars: list[dict], bucket_sec: int) -> list[dict]:
 
 
 _IRAN_DOWN_UNTIL = 0.0
+_IRAN_PAGES: dict[tuple, tuple[float, list[dict]]] = {}
 
 
 def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = None) -> list[dict]:
@@ -299,14 +325,20 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
     one-minute page keeps only a slice of that day's range.
     """
     global _IRAN_DOWN_UNTIL
-    # Product history is often unreachable. Skip it for two minutes after a miss
-    # so a timeframe switch is not stuck behind a 20s timeout.
+    need = min(8000 if parent == "1m" else 3000, max(10, limit))
+    key = (parent, int(group), need, int(before or 0))
+    hit = _IRAN_PAGES.get(key)
+    # Older pages do not change. The newest page is shared by every pane's poll.
+    ttl = 300 if before else 8
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    # Product history is sometimes unreachable. Skip it briefly after a miss
+    # so a timeframe switch is not stuck behind a long timeout.
     if time.time() < _IRAN_DOWN_UNTIL:
-        return []
+        return hit[1] if hit else []
     base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
     if not base:
         return []
-    need = min(8000 if parent == "1m" else 3000, max(10, limit))
     older = f"&before={int(before)}" if before else ""
     urls = [
         f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
@@ -315,19 +347,22 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
     last_err: Exception | None = None
     for url in urls:
         try:
-            raw = http_get_json(url, timeout=8, provider="iran-xau-ohlc")
+            raw = http_get_json(url, timeout=5, provider="iran-xau-ohlc")
             bars = _parse_compact_bars(raw)
             if len(bars) < 3:
                 continue
             if len(bars) > limit:
                 bars = bars[-limit:]
             if bars:
+                if len(_IRAN_PAGES) > 512:
+                    _IRAN_PAGES.clear()
+                _IRAN_PAGES[key] = (time.time(), bars)
                 return bars
         except Exception as exc:  # try next mirror
             last_err = exc
             continue
-    _IRAN_DOWN_UNTIL = time.time() + 120
-    return []
+    _IRAN_DOWN_UNTIL = time.time() + 20
+    return hit[1] if hit else []
 
 
 
@@ -405,6 +440,14 @@ def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None
     return bars
 
 
+class OhlcThrottle(AnonRateThrottle):
+    """History has its own budget. The live price poll used up the shared
+    120/min, and the chart lost whole pages of candles to 429."""
+
+    scope = "ohlc"
+    rate = "900/min"
+
+
 class OhlcView(APIView):
     """Forge-compatible OHLC endpoint.
 
@@ -416,6 +459,8 @@ class OhlcView(APIView):
 
     Note: do NOT use ?format= — that query key is reserved by DRF content negotiation.
     """
+
+    throttle_classes = [OhlcThrottle]
 
     def get(self, request):
         symbol = (request.query_params.get("symbol") or "").strip()
