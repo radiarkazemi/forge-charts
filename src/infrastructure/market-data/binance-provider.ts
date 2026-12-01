@@ -56,6 +56,8 @@ export class BinanceProvider implements MarketDataProvider {
   readonly id = "binance";
   readonly isSynthetic = false;
   private geoBlocked = false;
+  /** The quote proxy is down on some hosts. Polling it every 2s only fills the log. */
+  private quotesDownUntil = 0;
 
   supports(symbol: SymbolInfo, interval: Interval): boolean {
     if (this.geoBlocked || !(symbol.ticker in PAIR_BY_TICKER)) return false;
@@ -147,7 +149,14 @@ export class BinanceProvider implements MarketDataProvider {
     if (pairs.length === 0 || this.geoBlocked) return [];
 
     const tickerByPair = new Map(Object.entries(PAIR_BY_TICKER).map(([ticker, pair]) => [pair, ticker]));
-    const rows = await this.request<Ticker24h[]>(buildUrl(`${REST_BASE}/ticker/24hr`, { symbols: JSON.stringify(pairs) }));
+    if (Date.now() < this.quotesDownUntil) throw new Error("Binance quotes unavailable");
+    let rows: Ticker24h[];
+    try {
+      rows = await this.request<Ticker24h[]>(buildUrl(`${REST_BASE}/ticker/24hr`, { symbols: JSON.stringify(pairs) }));
+    } catch (error) {
+      this.quotesDownUntil = Date.now() + 60_000;
+      throw error;
+    }
     const now = Math.floor(Date.now() / 1000);
 
     return rows.flatMap((row) => {

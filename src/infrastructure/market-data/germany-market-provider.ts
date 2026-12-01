@@ -467,6 +467,39 @@ const marketTickListeners = new Map<string, Set<MarketTickFn>>();
 const marketTickLatest = new Map<string, { price: number; ts: number; at: number }>();
 let marketTickSocket: WebSocket | null = null;
 let marketTickRetry: ReturnType<typeof setTimeout> | null = null;
+let marketTickLastMessage = 0;
+let marketTickWatchdog: ReturnType<typeof setInterval> | null = null;
+/**
+ * A socket can stay OPEN after the far side is gone (sleep, network switch, a
+ * relay restart). The chart then sits on the last price. Gold and crypto tick
+ * every second or two, so this much silence means a dead socket.
+ */
+const MARKET_TICK_SILENCE_MS = 45_000;
+
+function watchMarketTicks(): void {
+  if (marketTickWatchdog || typeof window === "undefined") return;
+  marketTickWatchdog = setInterval(() => {
+    if (marketTickListeners.size === 0) {
+      if (marketTickWatchdog) clearInterval(marketTickWatchdog);
+      marketTickWatchdog = null;
+      return;
+    }
+    const socket = marketTickSocket;
+    if (!socket) {
+      scheduleMarketTickRetry();
+      return;
+    }
+    if (socket.readyState === WebSocket.OPEN && Date.now() - marketTickLastMessage > MARKET_TICK_SILENCE_MS) {
+      marketTickSocket = null;
+      try {
+        socket.close();
+      } catch {
+        /* ignore */
+      }
+      ensureMarketTickSocket();
+    }
+  }, 10_000);
+}
 
 function rememberMarketTick(channel: string, price: number, ts: number): void {
   if (!channel) return;
@@ -502,8 +535,14 @@ function ensureMarketTickSocket(): void {
     return;
   }
   marketTickSocket = socket;
-  socket.onopen = () => sendMarketTickSubscribes();
+  marketTickLastMessage = Date.now();
+  watchMarketTicks();
+  socket.onopen = () => {
+    marketTickLastMessage = Date.now();
+    sendMarketTickSubscribes();
+  };
   socket.onmessage = (event) => {
+    marketTickLastMessage = Date.now();
     try {
       const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
       if (String(msg.type ?? "") !== "tick") return;
