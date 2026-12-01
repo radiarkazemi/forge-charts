@@ -1,6 +1,6 @@
 /**
  * Charting Library custom study: ICT Fractal & Time Alignment ("ICT Time").
- * Overlays, dashboard and the London sweep scanner are painted by `useFractalTimeStudy`.
+ * Overlays and dashboard are painted by `useFractalTimeStudy`.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -23,6 +23,7 @@ export const FT_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Wed–Thu"] as const
 export const FT_Q = ["Q1", "Q2", "Q3", "Q4"] as const;
 export const FT_MACRO = ["London 1", "London 2", "NY 1", "NY 2", "Any"] as const;
 export const FT_TUESDAY = ["Trading date rollover", "Tuesday midnight"] as const;
+export const FT_HISTORY_DAYS = ["1", "2", "3", "5", "10"] as const;
 
 const D = FRACTAL_TIME_DEFAULTS;
 
@@ -53,7 +54,7 @@ export const FRACTAL_TIME_STUDY_DEFAULTS = {
   showLondon: D.showLondon,
   showDailyOpens: D.showDailyOpens,
   showCalendarOpens: D.showCalendarOpens,
-  showSetup: D.showSetup,
+  historyDays: String(D.historyDays),
 } as const;
 
 const STYLE_SPECS = [
@@ -91,7 +92,7 @@ export function createFractalTimeIndicator(PineJS: {
       id: FRACTAL_TIME_STUDY_ID as never,
       name: FRACTAL_TIME_STUDY_NAME,
       description: FRACTAL_TIME_STUDY_NAME,
-      shortDescription: "ICT Time · Phase Match · London sweep",
+      shortDescription: "ICT Time & Fractals",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -129,7 +130,7 @@ export function createFractalTimeIndicator(PineJS: {
         flag("showLondon", "Plot completed London high/low"),
         flag("showDailyOpens", "Plot Asia 19:00 and midnight opens"),
         flag("showCalendarOpens", "Plot April, W2 and Tuesday opens"),
-        flag("showSetup", "London sweep setup (sweep · CISD · entry · SL · TP)"),
+        pick("historyDays", "Draw the last N days", S.historyDays, FT_HISTORY_DAYS),
       ],
     } as never,
     constructor: function (this: {

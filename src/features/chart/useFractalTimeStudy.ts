@@ -12,11 +12,11 @@ import {
   publishFractalTimeDashboard,
   type FractalTimeOptions,
 } from "@/features/fractal-time/runtime";
-import type { IctBar, IctTimeInputs } from "@/features/fractal-time/ict-time";
+import type { IctTimeInputs } from "@/features/fractal-time/ict-time";
 import type { DrawCmd } from "@/features/pine/orca-runtime";
-import type { TradingViewDatafeed } from "@/infrastructure/tradingview";
 import {
   FRACTAL_TIME_STUDY_DEFAULTS,
+  FT_HISTORY_DAYS,
   FT_MACRO,
   FT_MONTH,
   FT_Q,
@@ -67,64 +67,8 @@ function oneOf<T extends string>(raw: unknown, allowed: readonly T[], fallback: 
   return typeof raw === "string" && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
 }
 
-const SETUP_PAGE = 1_000;
-const SETUP_OLDER_PAGES = 3;
-const SETUP_TTL_MS = 60_000;
-const SETUP_OLDER_TTL_MS = 30 * 60_000;
-type SetupCache = { at: number; olderAt: number; bars: IctBar[] };
-const setupCache = new Map<string, SetupCache>();
-const setupInflight = new Map<string, Promise<IctBar[] | null>>();
-
-const toIct = (b: { time: number; open: number; high: number; low: number; close: number }): IctBar => ({
-  time: b.time,
-  open: b.open,
-  high: b.high,
-  low: b.low,
-  close: b.close,
-});
-
-/**
- * About two weeks of five-minute bars for H4 structure and the sweep scan.
- * Older pages never change, so only the newest page is refetched each minute.
- */
-function loadSetupBars(datafeed: TradingViewDatafeed, symbol: string): Promise<IctBar[] | null> {
-  const hit = setupCache.get(symbol);
-  if (hit && Date.now() - hit.at < SETUP_TTL_MS) return Promise.resolve(hit.bars);
-  const running = setupInflight.get(symbol);
-  if (running) return running;
-  const job = (async () => {
-    const newest = (await datafeed.fetchStudyHistory(symbol, "5", SETUP_PAGE)).map(toIct);
-    if (!newest.length) return hit?.bars ?? null;
-    let older = hit?.bars ?? [];
-    let olderAt = hit?.olderAt ?? 0;
-    const joined = older.length > 0 && older[older.length - 1]!.time >= newest[0]!.time - 300;
-    if (!joined || Date.now() - olderAt > SETUP_OLDER_TTL_MS) {
-      const pages: IctBar[][] = [];
-      let before = newest[0]!.time;
-      for (let i = 0; i < SETUP_OLDER_PAGES; i += 1) {
-        const page = (await datafeed.fetchStudyHistory(symbol, "5", SETUP_PAGE, before).catch(() => [])).map(toIct);
-        if (!page.length || page[0]!.time >= before) break;
-        pages.unshift(page);
-        before = page[0]!.time;
-      }
-      if (pages.length) older = pages.flat();
-      olderAt = pages.length === SETUP_OLDER_PAGES ? Date.now() : 0;
-    }
-    const byTime = new Map<number, IctBar>();
-    for (const b of older) byTime.set(b.time, b);
-    for (const b of newest) byTime.set(b.time, b);
-    const bars = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-6_000);
-    setupCache.set(symbol, { at: Date.now(), olderAt, bars });
-    return bars;
-  })()
-    .catch(() => hit?.bars ?? null)
-    .finally(() => setupInflight.delete(symbol));
-  setupInflight.set(symbol, job);
-  return job;
-}
-
 export function useFractalTimeStudy(chart: ChartController | null): void {
-  const { chart: primaryChart, datafeed } = useServices();
+  const { chart: primaryChart } = useServices();
   const { ready, symbol } = useBoundChartState(chart);
   const isPrimaryPane = chart != null && chart === primaryChart;
   const idsRef = useRef<EntityId[]>([]);
@@ -243,7 +187,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
           showStarts: bool("showStarts", S.showStarts) && aSt.visible,
           showDashboard: bool("showDashboard", S.showDashboard),
           showTehran: bool("showTehran", S.showTehran),
-          showSetup: bool("showSetup", S.showSetup),
+          historyDays: Number(oneOf(map.get("historyDays"), FT_HISTORY_DAYS, S.historyDays as (typeof FT_HISTORY_DAYS)[number])),
           cColor: clColor(cSt.color, FRACTAL_TIME_DEFAULTS.cColor),
           qColor: clColor(qSt.color, FRACTAL_TIME_DEFAULTS.qColor),
           macroColor: clColor(mSt.color, FRACTAL_TIME_DEFAULTS.macroColor),
@@ -290,13 +234,10 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
       try {
         const api = widget.activeChart();
         if (!api) return;
-        const [bars, setupBars] = await Promise.all([
-          exportChartBarsCached(api, MAX_BARS),
-          opts.showSetup && symbol ? loadSetupBars(datafeed, symbol) : Promise.resolve(null),
-        ]);
+        const bars = await exportChartBarsCached(api, MAX_BARS);
         if (cancelled || myGen !== genRef.current) return;
         const chartSec = chartIntervalSeconds(res);
-        const { cmds, dashboard } = computeIctTimeDraws(bars, chartSec, opts, setupBars);
+        const { cmds, dashboard } = computeIctTimeDraws(bars, chartSec, opts);
         const fp = hashCmds(cmds);
         const key = JSON.stringify({ symbol, res, opts, studies: studyIds });
         if (fp === lastFpRef.current && key === lastKeyRef.current) {
@@ -406,5 +347,5 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
       }
       clearDrawings();
     };
-  }, [chart, ready, symbol, isPrimaryPane, datafeed]);
+  }, [chart, ready, symbol, isPrimaryPane]);
 }
