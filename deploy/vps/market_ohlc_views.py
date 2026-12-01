@@ -299,6 +299,108 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
     return hit[1] if hit else from_archive()
 
 
+_FOREXCOM_PAGES: dict[int, tuple[float, list[dict]]] = {}
+
+
+def _forexcom_page(before: int | None) -> list[dict]:
+    """2000 FOREX.com XAUUSD one-minute prints before `before` (newest when None).
+
+    Same feed as the Iran store, but it keeps minutes the store sometimes
+    drops. It has no prints in a holiday, an early close, or the 17:00 pause.
+    Older pages do not change, so each is fetched once and read from disk after.
+    """
+    key = int(before or 0) // 3600
+    hit = _FOREXCOM_PAGES.get(key)
+    if hit and time.time() - hit[0] < (6 * 3600 if before else 20):
+        return hit[1] if not before else archive_get("forexcom:1m", 0, int(before), 2000)
+    base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
+    bars: list[dict] = []
+    if base:
+        older = f"&before={int(before)}" if before else ""
+        try:
+            raw = http_get_json(
+                f"{base}/tv-history?symbol=FOREXCOM:XAUUSD&resolution=1&count=2000{older}",
+                timeout=8,
+                provider="forexcom-xau-1m",
+            )
+            bars = _parse_compact_bars(raw)
+        except Exception:
+            bars = []
+    if bars:
+        archive_put("forexcom:1m", bars)
+    else:
+        bars = archive_get("forexcom:1m", 0, int(before) if before else 2**40, 2000)
+    if len(_FOREXCOM_PAGES) > 512:
+        _FOREXCOM_PAGES.clear()
+    _FOREXCOM_PAGES[key] = (time.time(), bars)
+    return bars
+
+
+def fetch_forexcom_minutes(lo: int, hi: int) -> list[dict]:
+    """FOREX.com one-minute prints with lo <= time < hi, newest 8000 at most."""
+    seen: dict[int, dict] = {}
+    cursor: int | None = hi if hi < time.time() - 60 else None
+    for _ in range(4):
+        page = _forexcom_page(cursor)
+        if not page:
+            break
+        for m in page:
+            seen[int(m["time"])] = m
+        oldest = int(page[0]["time"])
+        if oldest <= lo or (cursor is not None and oldest >= cursor):
+            break
+        cursor = oldest
+    return [seen[t] for t in sorted(seen) if lo <= t < hi]
+
+
+def patch_store_holes(bars: list[dict], step: int, end: int | None) -> list[dict]:
+    """Rebuild slots that miss minutes the Iran store dropped and FOREX.com printed.
+
+    Only real FOREX.com minutes are used. A slot with no print in either
+    series stays empty.
+    """
+    if not bars:
+        return bars
+    lo = int(bars[0]["time"])
+    hi = int(bars[-1]["time"]) + step
+    try:
+        mine = fetch_iran_chart("1m", 1, 8000, end)
+        if not mine:
+            return bars
+        theirs = fetch_forexcom_minutes(max(lo, int(mine[0]["time"])), hi)
+    except Exception:
+        return bars
+    if not mine or not theirs:
+        return bars
+    first = int(mine[0]["time"])
+    have = {int(m["time"]) for m in mine}
+    extra = [
+        m
+        for m in theirs
+        if lo <= int(m["time"]) < hi
+        and int(m["time"]) not in have
+        and int(m["time"]) - int(m["time"]) % step >= first
+    ]
+    if not extra:
+        return bars
+    touched = {int(m["time"]) - int(m["time"]) % step for m in extra}
+    slots: dict[int, list[dict]] = {}
+    for m in sorted(mine + extra, key=lambda m: int(m["time"])):
+        slot = int(m["time"]) - int(m["time"]) % step
+        if slot in touched:
+            slots.setdefault(slot, []).append(m)
+    out = {int(b["time"]): b for b in bars}
+    for slot, rows in slots.items():
+        out[slot] = {
+            "time": slot,
+            "open": float(rows[0]["open"]),
+            "high": max(float(r["high"]) for r in rows),
+            "low": min(float(r["low"]) for r in rows),
+            "close": float(rows[-1]["close"]),
+            "volume": sum(float(r.get("volume") or 0) for r in rows),
+        }
+    return [out[t] for t in sorted(out)]
+
 
 def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None) -> list[dict]:
     # Prefer spot-ish FX symbol over COMEX futures when used as last resort.
@@ -450,8 +552,11 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                # Holes stay holes. A holiday or an early close has no
-                # candles, and no other market is pasted into them.
+                if interval not in ("1d", "1w", "1M"):
+                    step = 3600 if interval in ("1h", "4h") else 60 * {"1m": 1, "5m": 5, "15m": 15, "30m": 30}.get(interval, 1)
+                    bars = patch_store_holes(bars, step, end)
+                # A holiday or an early close has no FOREX.com print, so it
+                # stays a gap. Nothing is copied or taken from another market.
                 if len(bars) < 8:
                     bars = yahoo_candles("XAUUSD", interval, limit, end)
                     source = "yahoo-xauusd"
