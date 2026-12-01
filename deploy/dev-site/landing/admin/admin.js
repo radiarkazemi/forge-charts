@@ -368,7 +368,24 @@ const userStatus = {
   invite: ['Invite pending', 'warn'],
   requested: ['Asked for access', 'warn'],
   user: ['User', ''],
+  browser: ['On this browser', ''],
 };
+
+// Site accounts created in this browser, on forgechart.ir/chart/ or the dev chart.
+// They are kept only in the browser, so the access service has never seen them.
+function browserAccounts() {
+  const found = new Map();
+  for (const key of ['forge.auth.users.v1', 'forge.dev.forge.auth.users.v1']) {
+    const rows = readJson(key);
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const username = String(row?.username || '').trim().toLowerCase();
+      if (!username || found.has(username)) continue;
+      found.set(username, { username, displayName: String(row.displayName || ''), createdAt: Number(row.createdAt) || 0 });
+    }
+  }
+  return [...found.values()];
+}
 
 function grantNote(granted) {
   return granted.invite
@@ -385,6 +402,11 @@ async function appendUserDirectory(rerender) {
     main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">Could not load users (${esc(error.message)}).</p></section>`);
     return;
   }
+  const known = new Set(users.map(u => u.username));
+  for (const account of browserAccounts()) {
+    if (known.has(account.username)) continue;
+    users.push({ username: account.username, displayName: account.displayName, status: 'browser', seenAt: account.createdAt || null, attempts: 0, sessions: 0 });
+  }
   const rowHtml = row => {
     const [label, tone] = userStatus[row.status] || [row.status, ''];
     const action = row.status === 'owner' ? ''
@@ -400,7 +422,7 @@ async function appendUserDirectory(rerender) {
     <div class="table-controls"><input type="search" id="user-search" placeholder="Search users" aria-label="Search users">
     <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join('')}</select></div></div>
     <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Status</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
-    <p class="section-note" id="directory-result">People who sign up on forgechart.ir/chart/ appear here after they try to sign in on /dev/ or /team/. Their accounts live only in their own browser, so that sign-in is how this list learns about them.</p></section>`);
+    <p class="section-note" id="directory-result">"On this browser" rows are site accounts saved in this browser; for those, Last seen is when the account was made. Accounts made in other browsers appear after they try to sign in on /dev/ or /team/.</p></section>`);
   const body = document.querySelector('#user-rows');
   const search = document.querySelector('#user-search');
   const filter = document.querySelector('#user-filter');
