@@ -3,6 +3,7 @@ import type { ChartLayoutId, KeyValueStorage, ThemeMode, UserProfile } from "@/a
 import type { Interval } from "@/domain";
 import {
   buildWidgetOptions,
+  scopeDatafeed,
   loadChartingLibrary,
   seedDrawingFavorites,
   seedFavoriteIntervals,
@@ -250,7 +251,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       widget = new Widget(
         buildWidgetOptions({
           container,
-          datafeed,
+          datafeed: scopeDatafeed(datafeed),
           saveLoadAdapter,
           libraryPath,
           symbol: initial.symbol,
