@@ -3,6 +3,8 @@
  */
 
 import type { KeyValueStorage } from "@/application";
+import { isDevSite } from "@/dev-site";
+import { readAccessToken } from "@/features/auth/dev-access";
 import { mergeLineToolStores } from "@/infrastructure/tradingview/local-save-load-adapter";
 import {
   applyProfilePayload,
@@ -39,7 +41,15 @@ export interface ProfileSyncCredentials {
   readonly syncKey: string;
 }
 
+/** Development profiles live on the dev host and need its signed-in session as well. */
+function accessHeader(): Record<string, string> {
+  const token = readAccessToken();
+  return token ? { "X-Forge-Access": token } : {};
+}
+
 function apiBase(): string {
+  // Development profiles are stored on the dev host, apart from the product ones.
+  if (isDevSite()) return "/api/forge-dev-profile";
   // Same-origin when served from forgechart.ir; Vite proxies /api/forge-profile in dev.
   return "/api/forge-profile";
 }
@@ -194,6 +204,7 @@ async function fetchRemote(creds: ProfileSyncCredentials, meta = false): Promise
     method: "GET",
     headers: {
       Authorization: `Bearer ${creds.syncKey}`,
+      ...accessHeader(),
       Accept: "application/json",
     },
     cache: "no-store",
@@ -221,6 +232,7 @@ async function pushRemote(
     method: "PUT",
     headers: {
       Authorization: `Bearer ${creds.syncKey}`,
+      ...accessHeader(),
       "Content-Type": "application/json",
       Accept: "application/json",
     },

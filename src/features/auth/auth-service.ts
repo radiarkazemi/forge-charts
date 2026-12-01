@@ -380,6 +380,37 @@ export class AuthService {
   }
 
   /**
+   * Development sign-in. The access server already checked the password, so a
+   * browser that never saw this account (or holds an older password) gets it now.
+   */
+  async loginVerified(usernameRaw: string, password: string, displayName: string): Promise<AuthSession> {
+    assertCryptoAvailable();
+    const username = normalizeUsername(usernameRaw);
+    if (!username) throw new Error("Enter your email.");
+    const users = this.users();
+    const found = users.find((u) => u.username === username);
+    let user: AuthUserRecord;
+    if (!found) {
+      user = {
+        id: newId(),
+        username,
+        displayName: (displayName.trim() || username.split("@")[0] || username).slice(0, 48),
+        createdAt: Date.now(),
+        passwordHash: await hashPassword(password),
+        safetyComplete: false,
+      };
+      this.writeUsers([...users, user]);
+    } else if (!(await verifyPassword(password, found.passwordHash).catch(() => false))) {
+      user = { ...found, passwordHash: await hashPassword(password) };
+      this.writeUsers(users.map((item) => (item.id === found.id ? user : item)));
+    } else {
+      user = found;
+    }
+    this.storage.remove(SESSION_KEY);
+    return this.startSession(user);
+  }
+
+  /**
    * Sign in with a Google profile that was already verified against Google.
    * New emails become accounts and still go through the safety page.
    * The Google subject is the sync secret (stable on every device, never a password).

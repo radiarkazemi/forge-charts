@@ -25,6 +25,7 @@ import {
 import { AppThemeProvider } from "./AppThemeProvider";
 import { createServices, type Services } from "./container";
 import { devAdminUrl, devLandingUrl, isDevSite } from "../dev-site";
+import { devSignOut, devWhoAmI, readAccessToken } from "@/features/auth/dev-access";
 import { isPlaceholderAccountName } from "@/features/profile/account-label";
 import { AppShell } from "@/features/layout/AppShell";
 import { SubscriptionPage } from "@/features/billing/SubscriptionPage";
@@ -75,7 +76,15 @@ function buildSessionServices(session: AuthSession): Services {
 function resumeSession(auth: AuthService): AuthSession | null {
   // Sign-out already writes forge.auth.signedOut. Do not treat ?view=login as
   // logout — nginx and bookmarks used to add that query on every /dev/ refresh.
-  return auth.getSession();
+  const session = auth.getSession();
+  // Development needs a session the access server issued. Older browser-only
+  // sessions end here, once, and the account signs in again.
+  if (session && isDevSite() && !readAccessToken()) {
+    auth.logout();
+    clearSyncCredentials();
+    return null;
+  }
+  return session;
 }
 
 function pageView(): string | null {
@@ -246,6 +255,7 @@ export function App() {
   );
 
   const signOut = useCallback(() => {
+    if (devSite) devSignOut();
     const dropSession = () => {
       try {
         auth.logout();
@@ -279,6 +289,29 @@ export function App() {
     window.setTimeout(dropSession, 400);
     window.setTimeout(dropSession, 1200);
   }, [auth, devSite]);
+
+  // Revoked access and "sign out everyone" reach a chart that is already open.
+  useEffect(() => {
+    if (!devSite || !session) return;
+    const expected = session.username.trim().toLowerCase();
+    const check = () => {
+      if (document.visibilityState === "hidden") return;
+      void devWhoAmI()
+        .then((account) => {
+          if (!account || account.username !== expected) signOut();
+        })
+        .catch(() => {
+          /* access service unreachable — check again later */
+        });
+    };
+    check();
+    const timer = window.setInterval(check, 120_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [devSite, session, signOut]);
 
   // Design pages are explicit. /dev/ without a session is the chart login, not the landing.
   if (devSite && (view === "landing" || view === "admin")) {

@@ -606,7 +606,7 @@ function ArtCard({
       >
         {busy ? "…" : ""}
       </Box>
-      <GoogleHit label="Continue with Google" onUnavailable={onGoogle} onCredential={onGoogleCredential} />
+      {dev ? null : <GoogleHit label="Continue with Google" onUnavailable={onGoogle} onCredential={onGoogleCredential} />}
     </Box>
   );
 }
@@ -945,7 +945,7 @@ export function ForgeLoginPicture({
           {message && !signup ? (
             <Box sx={{ color: "#ffb4b4", fontSize: 12, textAlign: "center", px: 2, flex: "0 0 auto" }}>{message}</Box>
           ) : null}
-          {!signup ? (
+          {!signup && !dev ? (
             <Box sx={{ textAlign: "center", fontSize: 12, flex: "0 0 auto", py: 0.25 }}>
               <Box component="button" type="button" onClick={() => { setNotice(null); onMode("signup"); }} sx={{ border: "none", bgcolor: "transparent", color: "#e4b15a", font: "inherit", fontSize: "inherit", cursor: "pointer" }}>
                 {t.newHere} {t.create}
@@ -1029,7 +1029,7 @@ export function ForgeLoginPicture({
             <Box sx={{ mt: 1.75 }}>
               <FooterLinks items={footer} onOpen={setInfoPage} subscribeLabel={t.subscribe} />
             </Box>
-            {!signup ? (
+            {!signup && !dev ? (
               <Box sx={{ textAlign: "center", mt: 0.75 }}>
                 <Box component="button" type="button" onClick={() => { setNotice(null); onMode("signup"); }} sx={{ border: "none", bgcolor: "transparent", color: "#e4b15a", font: "inherit", fontSize: 13, cursor: "pointer" }}>
                   {t.newHere} {t.create}
