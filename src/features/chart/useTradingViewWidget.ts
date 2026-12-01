@@ -3,6 +3,7 @@ import type { ChartLayoutId, KeyValueStorage, ThemeMode, UserProfile } from "@/a
 import type { Interval } from "@/domain";
 import {
   buildWidgetOptions,
+  scopeDatafeed,
   loadChartingLibrary,
   seedDrawingFavorites,
   seedFavoriteIntervals,
@@ -11,6 +12,7 @@ import {
   type IExternalSaveLoadAdapter,
   libraryChartState,
   LocalSaveLoadAdapter,
+  packSavedChartState,
   type ISettingsAdapter,
   type WidgetConstructor,
 } from "@/infrastructure/tradingview";
@@ -29,6 +31,7 @@ import {
   purgeStickySymbolSearchFilters,
 } from "./symbol-search-defaults";
 import { mountIndicatorsIntercept } from "./indicators-intercept";
+import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
 import {
   DEFAULT_FAVORITE_INDICATORS,
@@ -116,21 +119,6 @@ function purgeLegacyAutosaves(storage: KeyValueStorage): void {
   }
 }
 
-/**
- * Saved charts can still carry the TSE cash session. The library then reserves
- * empty slots for nights and holidays, which shows up as a hole between candles.
- * The live symbol info is 24x7; the saved copy has to match.
- */
-function openSavedTseSession(saved: object | undefined): object | undefined {
-  if (!saved) return saved;
-  try {
-    const json = JSON.stringify(saved);
-    if (!json.includes("0900-1230")) return saved;
-    return JSON.parse(json.replaceAll("0900-1230:71234", "24x7").replaceAll("0900-1230", "24x7")) as object;
-  } catch {
-    return saved;
-  }
-}
 
 /** Reject corrupt / incomplete library snapshots that leave the chart spinning forever. */
 function readAutosave(storage: KeyValueStorage): object | undefined {
@@ -241,6 +229,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     let unmountForgeLogo: (() => void) | null = null;
     let unmountFloatingPin: (() => void) | null = null;
     let unmountFavoriteToolbar: (() => void) | null = null;
+    let unmountGapReload: (() => void) | null = null;
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
 
@@ -262,7 +251,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       widget = new Widget(
         buildWidgetOptions({
           container,
-          datafeed,
+          datafeed: scopeDatafeed(datafeed),
           saveLoadAdapter,
           libraryPath,
           symbol: initial.symbol,
@@ -299,6 +288,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         ready = true;
         window.clearTimeout(readyTimer);
         controller.attach(widget);
+        controller.restoreAutoScale();
+        try {
+          const chart = widget.activeChart();
+          chart.onSymbolChanged().subscribe(null, () => controller.restoreAutoScale());
+          chart.onIntervalChanged().subscribe(null, () => controller.restoreAutoScale());
+        } catch {
+          /* ignore */
+        }
         onWidgetReady(widget);
         // Bottom-left Forge mark inside the chart pane (TV / Faraz logo slot).
         unmountForgeLogo?.();
@@ -307,6 +304,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         unmountFloatingPin = mountFloatingChromePin(container);
         unmountFavoriteToolbar?.();
         unmountFavoriteToolbar = isPrimary ? mountFavoriteToolbar(container) : null;
+        unmountGapReload?.();
+        unmountGapReload = watchHistoryGaps(datafeed, widget);
         // Always route Indicators button / insertIndicator → Forge TV-style dialog.
         unmountIndicatorsIntercept?.();
         unmountIndicatorsIntercept = mountIndicatorsIntercept(widget);
@@ -724,7 +723,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     loadChartingLibrary(libraryPath)
       .then((Widget) => {
         if (cancelled) return;
-        const saved = isPrimary ? openSavedTseSession(readAutosave(storage)) : undefined;
+        const saved = isPrimary ? packSavedChartState(readAutosave(storage)) : undefined;
         try {
           mount(Widget, saved);
         } catch {
@@ -757,6 +756,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       unmountFloatingPin = null;
       unmountFavoriteToolbar?.();
       unmountFavoriteToolbar = null;
+      unmountGapReload?.();
+      unmountGapReload = null;
       try {
         (widget as unknown as { __forgePersistLeave?: () => void } | null)?.__forgePersistLeave?.();
       } catch {

@@ -1,9 +1,13 @@
 import Paper from "@mui/material/Paper";
 import type { SidePanelId } from "@/application";
+import { useServices } from "@/app/use-services";
+import { chartSurface } from "@/features/chart/chart-surface";
 import { AlertsPanel } from "@/features/alerts/AlertsPanel";
 import { DataWindowPanel } from "@/features/data-window/DataWindowPanel";
 import { PineEditorPanel } from "@/features/pine/PineEditorPanel";
 import { WatchlistPanel } from "@/features/watchlist/WatchlistPanel";
+import { useStore } from "@/shared/hooks/useStore";
+import { TOKENS } from "@/shared/theme/tokens";
 import { RAIL_WIDTH_COMPACT } from "./mobile-chrome";
 
 interface SidePanelProps {
@@ -29,6 +33,10 @@ export function SidePanel({
   overlay = false,
   overlayRight = RAIL_WIDTH_COMPACT,
 }: SidePanelProps) {
+  const { settings } = useServices();
+  const appMode = useStore(settings.settings, (s) => s.theme);
+  const paneMode = useStore(chartSurface, (s) => s.mode);
+  const tokens = TOKENS[paneMode ?? appMode];
   const pine = panel === "pine";
   return (
     <Paper
@@ -41,8 +49,10 @@ export function SidePanel({
         height: "100%",
         display: "flex",
         flexDirection: "column",
+        bgcolor: tokens.background,
+        color: tokens.text,
         borderLeft: pine || overlay ? 0 : 1,
-        borderColor: "divider",
+        borderColor: tokens.border,
         minHeight: 0,
         flex: 1,
         ...(overlay

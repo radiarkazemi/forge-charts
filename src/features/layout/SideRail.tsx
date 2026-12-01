@@ -5,6 +5,10 @@ import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 import type { SidePanelId } from "@/application";
+import { useServices } from "@/app/use-services";
+import { chartSurface } from "@/features/chart/chart-surface";
+import { useStore } from "@/shared/hooks/useStore";
+import { TOKENS } from "@/shared/theme/tokens";
 import {
   AlertsRailIcon,
   AppsRailIcon,
@@ -21,14 +25,6 @@ import {
   WatchlistRailIcon,
 } from "./rail-icons";
 import { railWidth } from "./mobile-chrome";
-
-/** TradingView dark widget-bar colors */
-const RAIL_BG = "#131722";
-const RAIL_BORDER = "#2a2e39";
-const ICON_IDLE = "#D1D4DC";
-const ICON_ACTIVE = "#2962FF";
-const ICON_HOVER_BG = "rgba(209, 212, 220, 0.08)";
-const ICON_ACTIVE_BG = "rgba(41, 98, 255, 0.12)";
 
 interface SideRailProps {
   readonly active: SidePanelId | null;
@@ -77,8 +73,17 @@ const ITEMS: readonly RailItem[] = [
   },
 ];
 
-/** TradingView dark-theme right icon rail. */
+/** Right icon rail. Colors follow the chart theme (same pane background). */
 export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compact = false }: SideRailProps) {
+  const { settings } = useServices();
+  const appMode = useStore(settings.settings, (s) => s.theme);
+  const paneMode = useStore(chartSurface, (s) => s.mode);
+  const mode = paneMode ?? appMode;
+  const tokens = TOKENS[mode];
+  const idle = tokens.text;
+  const activeColor = tokens.accent;
+  const hoverBg = mode === "dark" ? "rgba(209, 212, 220, 0.08)" : "rgba(19, 23, 34, 0.06)";
+  const activeBg = "rgba(41, 98, 255, 0.12)";
   const visible = compact ? ITEMS.filter((item) => item.mobile) : ITEMS;
   const top = visible.filter((i) => i.group === "top");
   const mid = visible.filter((i) => i.group === "mid");
@@ -113,12 +118,12 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
             position: "relative",
             width: compact ? 36 : 40,
             height: compact ? 36 : 40,
-            color: pressed ? ICON_ACTIVE : ICON_IDLE,
-            bgcolor: pressed ? ICON_ACTIVE_BG : "transparent",
+            color: pressed ? activeColor : idle,
+            bgcolor: pressed ? activeBg : "transparent",
             borderRadius: "4px",
             "&:hover": {
-              bgcolor: pressed ? ICON_ACTIVE_BG : ICON_HOVER_BG,
-              color: pressed ? ICON_ACTIVE : "#FFFFFF",
+              bgcolor: pressed ? activeBg : hoverBg,
+              color: pressed ? activeColor : tokens.text,
             },
             // TV active indicator: thin blue bar on the left edge of the rail button
             "&::before": pressed
@@ -130,12 +135,12 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
                   bottom: 8,
                   width: 2,
                   borderRadius: 1,
-                  bgcolor: ICON_ACTIVE,
+                  bgcolor: activeColor,
                 }
               : undefined,
           }}
         >
-          <Icon sx={{ fontSize: compact ? 20 : 22, color: "inherit" }} />
+          <Icon sx={{ fontSize: compact ? 26 : 32, color: "inherit" }} />
         </IconButton>
       </Tooltip>
     );
@@ -147,6 +152,7 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
       aria-label="Side panels"
       sx={{
         width: railWidth(compact),
+        height: "100%",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -154,8 +160,9 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
         py: compact ? 0.75 : 1.25,
         px: 0.5,
         pb: compact ? "calc(8px + env(safe-area-inset-bottom, 0px))" : 1.25,
-        bgcolor: RAIL_BG,
-        borderLeft: `1px solid ${RAIL_BORDER}`,
+        bgcolor: tokens.background,
+        color: tokens.text,
+        borderLeft: `1px solid ${tokens.border}`,
         flexShrink: 0,
         zIndex: 21,
       }}
@@ -169,7 +176,7 @@ export function SideRail({ active, onToggle, onOpenObjectTree, onOpenPine, compa
       ) : (
         <Box sx={{ flex: 1 }} />
       )}
-      <Divider flexItem sx={{ my: 0.75, borderColor: RAIL_BORDER, width: "48%" }} />
+      <Divider flexItem sx={{ my: 0.75, borderColor: tokens.border, width: "48%" }} />
       {bottom.map(renderButton)}
     </Box>
   );

@@ -8,19 +8,25 @@ import type { EntityId } from "@/infrastructure/tradingview";
 import { clColor, paintSessionsOnChart } from "@/features/sessions/runtime";
 import {
   FRACTAL_TIME_DEFAULTS,
-  computeFractalTimeDraws,
-  formatTehran,
+  computeIctTimeDraws,
   publishFractalTimeDashboard,
   type FractalTimeOptions,
 } from "@/features/fractal-time/runtime";
+import type { IctTimeInputs } from "@/features/fractal-time/ict-time";
 import type { DrawCmd } from "@/features/pine/orca-runtime";
 import {
   FRACTAL_TIME_STUDY_DEFAULTS,
+  FT_HISTORY_DAYS,
+  FT_MACRO,
+  FT_MONTH,
+  FT_Q,
   FT_STYLE_ALIGN,
   FT_STYLE_C,
   FT_STYLE_MACRO,
   FT_STYLE_OPEN,
   FT_STYLE_Q,
+  FT_WEEK,
+  FT_YEAR,
 } from "./fractal-time-indicator";
 import {
   chartIntervalSeconds,
@@ -57,13 +63,8 @@ function hashCmds(cmds: readonly DrawCmd[]): string {
   return cmds.length === 0 ? "empty" : (h >>> 0).toString(36);
 }
 
-function parseList(raw: unknown, fallback: readonly string[]): string[] {
-  if (typeof raw !== "string") return [...fallback];
-  const parts = raw
-    .split(/[,/|]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return parts.length ? parts : [...fallback];
+function oneOf<T extends string>(raw: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof raw === "string" && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
 }
 
 export function useFractalTimeStudy(chart: ChartController | null): void {
@@ -129,10 +130,6 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         const values = api.getInputValues() ?? [];
         const map = new Map<string, unknown>();
         for (const item of values) map.set(String(item.id), item.value);
-        const num = (id: string, fallback: number) => {
-          const v = Number(map.get(id));
-          return Number.isFinite(v) ? v : fallback;
-        };
         const bool = (id: string, fallback: boolean) => {
           const v = map.get(id);
           if (typeof v === "boolean") return v;
@@ -158,28 +155,39 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         const oSt = style(FT_STYLE_OPEN, FRACTAL_TIME_DEFAULTS.openColor, 0);
         const aSt = style(FT_STYLE_ALIGN, FRACTAL_TIME_DEFAULTS.alignColor, 60);
 
+        const S = FRACTAL_TIME_STUDY_DEFAULTS;
+        const D = FRACTAL_TIME_DEFAULTS;
+        const inputs: IctTimeInputs = {
+          mode: map.get("modeName") === "Same Q" ? "sameQ" : "phase",
+          useYear: bool("useYear", S.useYear),
+          wantYear: oneOf(map.get("wantYear"), FT_YEAR, D.wantYear),
+          useMonth: bool("useMonth", S.useMonth),
+          wantMonth: oneOf(map.get("wantMonth"), FT_MONTH, D.wantMonth),
+          useWeek: bool("useWeek", S.useWeek),
+          wantWeek: oneOf(map.get("wantWeek"), FT_WEEK, D.wantWeek),
+          useDay: bool("useDay", S.useDay),
+          wantDay: oneOf(map.get("wantDay"), FT_Q, D.wantDay),
+          useH4: bool("useH4", S.useH4),
+          wantH4: oneOf(map.get("wantH4"), FT_Q, D.wantH4),
+          useH1: bool("useH1", S.useH1),
+          wantH1: oneOf(map.get("wantH1"), FT_Q, D.wantH1),
+          useMacro: bool("useMacro", S.useMacro),
+          wantMacro: oneOf(map.get("wantMacro"), FT_MACRO, D.wantMacro),
+          tuesdayRule: map.get("tuesdayRule") === "Tuesday midnight" ? "midnight" : "rollover",
+        };
         return {
-          mode: num("mode", FRACTAL_TIME_STUDY_DEFAULTS.mode) === 1 ? "sameQ" : "phase",
-          enableYear: bool("enableYear", FRACTAL_TIME_STUDY_DEFAULTS.enableYear),
-          enableMonth: bool("enableMonth", FRACTAL_TIME_STUDY_DEFAULTS.enableMonth),
-          enableWeek: bool("enableWeek", FRACTAL_TIME_STUDY_DEFAULTS.enableWeek),
-          enableH4: bool("enableH4", FRACTAL_TIME_STUDY_DEFAULTS.enableH4),
-          enableMacro: bool("enableMacro", FRACTAL_TIME_STUDY_DEFAULTS.enableMacro),
-          monthAllow: parseList(map.get("monthAllow"), FRACTAL_TIME_DEFAULTS.monthAllow),
-          weekAllow: parseList(map.get("weekAllow"), FRACTAL_TIME_DEFAULTS.weekAllow),
-          h4Allow: parseList(map.get("h4Allow"), FRACTAL_TIME_DEFAULTS.h4Allow),
-          macroAllow: parseList(map.get("macroAllow"), FRACTAL_TIME_DEFAULTS.macroAllow),
-          yearAllow: [...FRACTAL_TIME_DEFAULTS.yearAllow],
-          foldW5: bool("foldW5", FRACTAL_TIME_STUDY_DEFAULTS.foldW5),
-          showCBlocks: bool("showCBlocks", FRACTAL_TIME_STUDY_DEFAULTS.showCBlocks) && cSt.visible,
-          showHourQuarters:
-            bool("showHourQuarters", FRACTAL_TIME_STUDY_DEFAULTS.showHourQuarters) && qSt.visible,
-          showMacros: bool("showMacros", FRACTAL_TIME_STUDY_DEFAULTS.showMacros) && mSt.visible,
-          showOpens: bool("showOpens", FRACTAL_TIME_STUDY_DEFAULTS.showOpens) && oSt.visible,
-          showAlignment:
-            bool("showAlignment", FRACTAL_TIME_STUDY_DEFAULTS.showAlignment) && aSt.visible,
-          showDashboard: bool("showDashboard", FRACTAL_TIME_STUDY_DEFAULTS.showDashboard),
-          showPhaseLabels: bool("showPhaseLabels", FRACTAL_TIME_STUDY_DEFAULTS.showPhaseLabels),
+          ...inputs,
+          showCBlocks: bool("showCBlocks", S.showCBlocks) && cSt.visible,
+          showHourQuarters: bool("showHourQuarters", S.showHourQuarters) && qSt.visible,
+          showMacros: bool("showMacros", S.showMacros) && mSt.visible,
+          showLondon: bool("showLondon", S.showLondon) && mSt.visible,
+          showDailyOpens: bool("showDailyOpens", S.showDailyOpens) && oSt.visible,
+          showCalendarOpens: bool("showCalendarOpens", S.showCalendarOpens) && oSt.visible,
+          showAlignment: bool("showAlignment", S.showAlignment) && aSt.visible,
+          showStarts: bool("showStarts", S.showStarts) && aSt.visible,
+          showDashboard: bool("showDashboard", S.showDashboard),
+          showTehran: bool("showTehran", S.showTehran),
+          historyDays: Number(oneOf(map.get("historyDays"), FT_HISTORY_DAYS, S.historyDays as (typeof FT_HISTORY_DAYS)[number])),
           cColor: clColor(cSt.color, FRACTAL_TIME_DEFAULTS.cColor),
           qColor: clColor(qSt.color, FRACTAL_TIME_DEFAULTS.qColor),
           macroColor: clColor(mSt.color, FRACTAL_TIME_DEFAULTS.macroColor),
@@ -228,35 +236,12 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         if (!api) return;
         const bars = await exportChartBarsCached(api, MAX_BARS);
         if (cancelled || myGen !== genRef.current) return;
-        let lo = Infinity;
-        let hi = -Infinity;
-        const times: number[] = [];
-        for (const b of bars) {
-          times.push(b.time);
-          if (b.low < lo) lo = b.low;
-          if (b.high > hi) hi = b.high;
-        }
-        if (times.length < 2) {
-          const now = Math.floor(Date.now() / 1000);
-          times.push(now - 86_400 * 3, now);
-        }
         const chartSec = chartIntervalSeconds(res);
-        const { cmds, result } = computeFractalTimeDraws(times, opts, chartSec, lo, hi);
+        const { cmds, dashboard } = computeIctTimeDraws(bars, chartSec, opts);
         const fp = hashCmds(cmds);
         const key = JSON.stringify({ symbol, res, opts, studies: studyIds });
         if (fp === lastFpRef.current && key === lastKeyRef.current) {
-          if (isPrimaryPane && opts.showDashboard) {
-            publishFractalTimeDashboard({
-              title: result.aligned ? "ALIGNED" : "Fractal & Time",
-              mode: opts.mode,
-              aligned: result.aligned,
-              reason: result.reason,
-              tehran: formatTehran(result.snap.timeSec),
-              rows: result.rows,
-              matched: result.matched,
-              enabled: result.enabled,
-            });
-          }
+          if (isPrimaryPane) publishFractalTimeDashboard(opts.showDashboard ? dashboard : null);
           return;
         }
         myGen = ++genRef.current;
@@ -277,20 +262,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         lastFpRef.current = fp;
         lastKeyRef.current = key;
         if (isPrimaryPane) {
-          publishFractalTimeDashboard(
-            opts.showDashboard
-              ? {
-                  title: result.aligned ? "ALIGNED" : "Fractal & Time",
-                  mode: opts.mode,
-                  aligned: result.aligned,
-                  reason: result.reason,
-                  tehran: formatTehran(result.snap.timeSec),
-                  rows: result.rows,
-                  matched: result.matched,
-                  enabled: result.enabled,
-                }
-              : null,
-          );
+          publishFractalTimeDashboard(opts.showDashboard ? dashboard : null);
         }
         mutePaintEvents();
         for (const id of prev) {

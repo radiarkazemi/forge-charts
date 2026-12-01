@@ -696,7 +696,9 @@ export class BarReplayController {
     // Fast per-tick play: periodically hard-reload from the replay buffer so
     // TradingView does not lose bars when onTick floods the series.
     this.candleStepsSinceReload += 1;
-    const reloadEvery = speed >= 20 ? 8 : speed >= 10 ? 12 : 25;
+    // A full series reload is a visible hitch. Push the closed bar, and only
+    // rebuild the chart occasionally so a flooded onTick cannot drop one.
+    const reloadEvery = speed >= 20 ? 40 : speed >= 10 ? 60 : 120;
     const reload = this.candleStepsSinceReload >= reloadEvery;
     if (reload) this.candleStepsSinceReload = 0;
     await this.seekToIndex(next, { pushTick: !reload, reload });

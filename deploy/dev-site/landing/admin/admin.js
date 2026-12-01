@@ -1,7 +1,7 @@
 const sections = [
   ['Platform', [
     ['overview','Overview','◈'],
-    ['users','Users & access','♙'],
+    ['users','Admins & access','♙'],
     ['markets','Market feeds','⌁'],
     ['charts','Charts & workspaces','▤'],
     ['alerts','Alerts & delivery','◷'],
@@ -71,27 +71,52 @@ function readJson(key) {
     return null;
   }
 }
-function accounts() {
-  const rows = readJson('forge.auth.users.v1');
-  if (!Array.isArray(rows)) return [];
-  return rows.filter(row => row && row.username).map(row => ({
-    id: String(row.id || ''),
-    username: String(row.username || ''),
-    displayName: String(row.displayName || ''),
-    createdAt: Number(row.createdAt) || 0,
-    safetyComplete: Boolean(row.safetyComplete),
-  }));
+// The chart stores the dev session and its server token under the dev prefix.
+const ACCESS_TOKEN_KEY = 'forge.dev.forge.access.token.v1';
+const ACCESS_API = '/api/forge-access/v1';
+let me = null;
+function accessToken() {
+  try {
+    return localStorage.getItem(ACCESS_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+async function access(method, path, body) {
+  const response = await fetch(ACCESS_API + path, {
+    method,
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken()}`,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { code: data.error });
+  return data;
+}
+function chartRoot() {
+  return location.pathname.startsWith('/team') ? '/team/' : '/dev/';
 }
 function session() {
-  const row = readJson('forge.auth.session.v1');
-  if (!row || !row.username) return null;
+  const row = readJson('forge.dev.forge.auth.session.v1');
+  if (!me || !row || String(row.username || '').toLowerCase() !== me.username) return null;
   return {
     userId: String(row.userId || ''),
-    username: String(row.username || ''),
-    displayName: String(row.displayName || ''),
+    username: me.username,
+    displayName: me.displayName,
     createdAt: Number(row.createdAt) || 0,
     safetyComplete: Boolean(row.safetyComplete),
   };
+}
+/** Keys of the signed-in account only. Other accounts on this browser stay private. */
+function ownKeys(name) {
+  const current = session();
+  if (!current) return [];
+  const id = current.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'anon';
+  return [`forge.dev.forge.u.${id}.${name}`];
 }
 function storedList(keys) {
   const rows = [];
@@ -170,10 +195,10 @@ function showOverview(seriesProbe) {
   else if (freshness(quote?.ts) !== 'Healthy') attention.push(['#markets', `Gold quote is ${freshness(quote.ts).toLowerCase()}`, freshness(quote.ts)]);
   if (!catalog?.total) attention.push(['#markets', 'Tehran board is empty', 'Down']);
   if (!seriesProbe?.ok) attention.push(['#system', 'EURUSD history is not answering', 'Down']);
-  const triggered = storedList(['forge.alerts.v1', 'forge.dev.forge.alerts.v1']).filter(alert => alert.status === 'triggered');
+  const triggered = storedList(ownKeys('forge.alerts.v1')).filter(alert => alert.status === 'triggered');
   if (triggered.length) attention.push(['#alerts', `${triggered.length} alert${triggered.length === 1 ? '' : 's'} triggered in this browser`, 'Triggered']);
   const options = Object.keys(periods).map(period => `<option ${period === activePeriod ? 'selected' : ''}>${period}</option>`).join('');
-  main.innerHTML = heading('Platform overview', 'Live gold, Tehran, and broker prints. No sample accounts.', `<select id="period" aria-label="Overview period">${options}</select>`) +
+  main.innerHTML = heading('Platform overview', 'Live gold, Tehran, and broker prints.', `<select id="period" aria-label="Overview period">${options}</select>`) +
     `<div class="cards">${cards}</div><div class="split"><section class="panel"><div class="panel-head"><h2>${esc(periods[activePeriod].label)}</h2><span class="subtle">${esc(seriesProbe?.ok ? `${closes.length} bars` : 'No bars')}</span></div>
     <svg class="chart" viewBox="0 0 575 175" role="img" aria-label="Live EURUSD closes">
       <defs><linearGradient id="fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#dcaa5d" stop-opacity=".35"/><stop offset="1" stop-color="#dcaa5d" stop-opacity="0"/></linearGradient></defs>
@@ -263,24 +288,13 @@ async function brokerRows() {
 }
 
 async function pageRows(key) {
-  if (key === 'users') {
-    const current = session();
-    const rows = accounts().map(account => [
-      account.displayName || account.username,
-      account.username,
-      account.safetyComplete ? 'Complete' : 'Pending',
-      account.createdAt ? tehran(account.createdAt / 1000) : '—',
-      current && current.userId === account.id ? 'Signed' : 'Saved',
-    ]);
-    return ['Accounts stored in this browser. Passwords are not shown.', ['Name', 'Account', 'Safety', 'Created', 'Status'], rows, 'This list is the accounts on this browser, not a server directory.'];
-  }
   if (key === 'markets') {
     const { gold, tehran } = marketRows();
     const brokers = await brokerRows();
     return ['Live gold, broker books, and the busiest Tehran stocks.', ['Feed', 'Source', 'Last', 'Detail', 'Status'], [...gold, ...brokers, ...tehran], 'Gold detail is the quote age. Tehran detail is today’s volume.'];
   }
   if (key === 'charts') {
-    const rows = storedList(['forge.tv.charts', 'forge.dev.forge.tv.charts']).map(chart => [
+    const rows = storedList(ownKeys('forge.tv.charts')).map(chart => [
       chart.name || 'Untitled',
       String(chart.symbol || '—'),
       String(chart.resolution || '—'),
@@ -290,7 +304,7 @@ async function pageRows(key) {
     return ['Layouts saved in this browser.', ['Layout', 'Symbol', 'Interval', 'Saved', 'Status'], rows, 'A layout appears here after it is saved on this browser.'];
   }
   if (key === 'alerts') {
-    const rows = storedList(['forge.alerts.v1', 'forge.dev.forge.alerts.v1']).map(alert => [
+    const rows = storedList(ownKeys('forge.alerts.v1')).map(alert => [
       `${alert.ticker || '—'} ${alert.condition || ''} ${alert.price ?? ''}`.trim(),
       alert.ticker || '—',
       alert.condition || '—',
@@ -300,7 +314,7 @@ async function pageRows(key) {
     return ['Price alerts stored in this browser.', ['Rule', 'Symbol', 'Condition', 'Created', 'Status'], rows, 'Alerts fire in the chart on this browser. There is no separate delivery log.'];
   }
   if (key === 'billing') {
-    const choice = readJson('forge.billing.choice.v1') || readJson('forge.dev.forge.billing.choice.v1');
+    const choice = ownKeys('forge.billing.choice.v1').map(readJson).find(Boolean) || null;
     const rows = choice && choice.plan ? [[
       choice.plan === 'year' ? 'Year' : 'Month',
       session()?.username || 'This browser',
@@ -315,9 +329,9 @@ async function pageRows(key) {
   }
   if (key === 'content') {
     return ['Pages that are published on this site.', ['Page', 'Address', 'Locale', 'Updated', 'Status'], [
-      ['Landing', '/team/landing/', 'EN / FA', 'Live', 'Published'],
-      ['Admin', '/team/landing/admin/#overview', 'EN', 'Live', 'Published'],
-      ['Charts', '/charts/', 'EN / FA', 'Live', 'Published'],
+      ['Dev landing', '/dev/landing/', 'EN / FA', 'Live', 'Published'],
+      ['Dev admin', '/dev/landing/admin/#overview', 'EN', 'Live', 'Published'],
+      ['Product charts', 'forgechart.ir/chart/', 'EN / FA', 'Separate site', 'Published'],
     ], 'These are the pages being served, not editorial drafts.'];
   }
   if (key === 'security') {
@@ -348,6 +362,135 @@ async function pageRows(key) {
   ]), 'Latency is measured in this browser, not inside the market service.'];
 }
 
+const userStatus = {
+  owner: ['Owner', 'ok'],
+  admin: ['Admin', 'ok'],
+  invite: ['Invite pending', 'warn'],
+  requested: ['Asked for access', 'warn'],
+  user: ['User', ''],
+  browser: ['On this browser', ''],
+};
+
+// Site accounts created in this browser, on forgechart.ir/chart/ or the dev chart.
+// They are kept only in the browser, so the access service has never seen them.
+function browserAccounts() {
+  const found = new Map();
+  for (const key of ['forge.auth.users.v1', 'forge.dev.forge.auth.users.v1']) {
+    const rows = readJson(key);
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const username = String(row?.username || '').trim().toLowerCase();
+      if (!username || found.has(username)) continue;
+      found.set(username, { username, displayName: String(row.displayName || ''), createdAt: Number(row.createdAt) || 0 });
+    }
+  }
+  return [...found.values()];
+}
+
+function grantNote(granted) {
+  return granted.invite
+    ? `Granted ${esc(granted.username)}. Invite code: <strong>${esc(granted.invite)}</strong>. It is shown only now. They enter it at their first sign-in on /dev/ or /team/.`
+    : `Granted ${esc(granted.username)}. They sign in with the password they already have here.`;
+}
+
+// Everyone the access service knows: dev accounts, plus anyone who tried to sign in on /dev/ or /team/.
+async function appendUserDirectory(rerender) {
+  let users = [];
+  try {
+    users = (await access('GET', '/users')).users || [];
+  } catch (error) {
+    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">Could not load users (${esc(error.message)}).</p></section>`);
+    return;
+  }
+  const known = new Set(users.map(u => u.username));
+  for (const account of browserAccounts()) {
+    if (known.has(account.username)) continue;
+    users.push({ username: account.username, displayName: account.displayName, status: 'browser', seenAt: account.createdAt || null, attempts: 0, sessions: 0 });
+  }
+  const rowHtml = row => {
+    const [label, tone] = userStatus[row.status] || [row.status, ''];
+    const action = row.status === 'owner' ? ''
+      : row.status === 'admin' || row.status === 'invite'
+        ? `<button data-revoke="${esc(row.username)}">Remove admin</button>`
+        : `<button data-grant="${esc(row.username)}">Grant admin</button>`;
+    return `<tr><td>${esc(row.displayName || row.username.split('@')[0])}</td><td>${esc(row.username)}</td>
+      <td><span class="status ${tone}">${esc(label)}</span></td>
+      <td>${row.seenAt ? esc(tehran(row.seenAt / 1000)) : '—'}</td><td>${esc(row.attempts || '—')}</td><td>${esc(row.sessions)}</td><td>${action}</td></tr>`;
+  };
+  const counts = Object.fromEntries(Object.keys(userStatus).map(key => [key, users.filter(u => u.status === key).length]));
+  main.insertAdjacentHTML('beforeend', `<section class="panel" id="user-directory"><div class="panel-head"><h2>All users (${users.length})</h2>
+    <div class="table-controls"><input type="search" id="user-search" placeholder="Search users" aria-label="Search users">
+    <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join('')}</select></div></div>
+    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Status</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
+    <p class="section-note" id="directory-result">"On this browser" rows are site accounts saved in this browser; for those, Last seen is when the account was made. Accounts made in other browsers appear after they try to sign in on /dev/ or /team/.</p></section>`);
+  const body = document.querySelector('#user-rows');
+  const search = document.querySelector('#user-search');
+  const filter = document.querySelector('#user-filter');
+  const result = document.querySelector('#directory-result');
+  const update = () => {
+    const query = search.value.trim().toLowerCase();
+    const shown = users.filter(u => (!filter.value || u.status === filter.value)
+      && `${u.username} ${u.displayName}`.toLowerCase().includes(query));
+    body.innerHTML = shown.map(rowHtml).join('') || '<tr><td colspan="7">No matching users</td></tr>';
+  };
+  search.addEventListener('input', update);
+  filter.addEventListener('change', update);
+  update();
+  body.addEventListener('click', async event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    try {
+      if (button.dataset.grant) {
+        const granted = await access('POST', '/admins', { username: button.dataset.grant });
+        await rerender();
+        document.querySelector('#directory-result').innerHTML = grantNote(granted);
+      } else if (button.dataset.revoke) {
+        if (!confirm(`Remove development access for ${button.dataset.revoke}?`)) return;
+        await access('DELETE', `/admins?username=${encodeURIComponent(button.dataset.revoke)}`);
+        await rerender();
+      }
+    } catch (error) {
+      result.textContent = `Could not change access: ${error.message}`;
+    }
+  });
+}
+
+async function showAccess() {
+  const owner = me.role === 'owner';
+  main.innerHTML = heading(routes.users, owner
+    ? 'Only owners and admins can open /dev/ and /team/. Everyone else uses forgechart.ir/chart/.'
+    : 'Only the owner changes who can open /dev/ and /team/.');
+  if (!owner) {
+    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">You are signed in as ${esc(me.username)} (admin).</p></section>`);
+    return;
+  }
+  main.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-head"><h2>Grant admin by account</h2><button id="signout-all">Sign out everyone</button></div>
+    <form id="grant" class="table-controls"><input type="text" id="grant-email" required placeholder="name@example.com" aria-label="Account to grant" autocomplete="off">
+    <button type="submit">Grant admin</button></form><p class="section-note" id="grant-result">For someone not in the list below. A new admin signs in once with the invite code shown here. Removing an admin signs them out everywhere.</p></section>`);
+  const result = document.querySelector('#grant-result');
+  document.querySelector('#grant').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const granted = await access('POST', '/admins', { username: document.querySelector('#grant-email').value.trim() });
+      await showAccess();
+      document.querySelector('#grant-result').innerHTML = grantNote(granted);
+    } catch (error) {
+      result.textContent = `Could not grant: ${error.message}`;
+    }
+  });
+  document.querySelector('#signout-all').addEventListener('click', async () => {
+    if (!confirm('Sign out every device on /dev/ and /team/, except this one?')) return;
+    try {
+      const done = await access('POST', '/signout-all');
+      await showAccess();
+      document.querySelector('#grant-result').textContent = `Signed out ${done.signedOut} session${done.signedOut === 1 ? '' : 's'}.`;
+    } catch (error) {
+      result.textContent = `Could not sign everyone out: ${error.message}`;
+    }
+  });
+  await appendUserDirectory(showAccess);
+}
+
 async function render() {
   const requested = location.hash.slice(1);
   const key = Object.hasOwn(routes, requested) ? requested : 'overview';
@@ -358,7 +501,11 @@ async function render() {
   setMenu(false);
   main.innerHTML = heading(routes[key], 'Loading live data…');
   if (key === 'overview' || key === 'markets' || key === 'system') await loadCore();
-  if (key === 'overview') showOverview(await loadSeries());
+  if (key === 'overview') {
+    showOverview(await loadSeries());
+    if (me.role === 'owner') await appendUserDirectory(render);
+  }
+  else if (key === 'users') await showAccess();
   else {
     const [description, headers, rows, note] = await pageRows(key);
     showTable(key, description, headers, rows, note);
@@ -366,7 +513,16 @@ async function render() {
   document.title = routes[key] + ' | Forge Admin';
 }
 window.addEventListener('hashchange', () => {
+  if (!me) return;
   render();
   main.focus({ preventScroll: true });
 });
-render();
+// Admins only. Anyone else goes back to the chart sign-in.
+access('GET', '/me')
+  .then(account => {
+    me = account;
+    document.querySelector('.avatar').textContent = (account.displayName || account.username).slice(0, 2).toUpperCase();
+    document.querySelector('.avatar').title = account.username;
+    render();
+  })
+  .catch(() => location.replace(chartRoot()));

@@ -1,15 +1,47 @@
 import { isFxDailyBreak, type Bar, type Interval, type SymbolInfo } from "@/domain";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
-import { densifySessionBars } from "./session-fill";
+import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
 
 /**
  * Prepare candles for the chart.
  *
- * Aligns stamps, then fills any in-session hole the feed skipped (Mongo
- * writer drop, Iran API 499). The New York 17:00–18:00 break and the
- * weekend stay empty — those are real closes.
+ * Aligns stamps and merges prints that share a slot. Every slot the feed did
+ * not send stays empty: holidays, early closes, the New York 17:00–18:00
+ * break and the weekend are gaps, never generated candles.
  */
+/** Runs at least this long of one copied close are the dashed line, not quiet trading. */
+const COPIED_RUN = 3;
+
+function isFlat(bar: Bar): boolean {
+  const scale = Math.max(Math.abs(bar.close), 1);
+  return bar.high - bar.low < Math.max(1e-8, scale * 1e-8) && Math.abs(bar.open - bar.close) <= scale * 1e-8;
+}
+
+/**
+ * A long run of copied closes (open = high = low = close) draws as a dash.
+ * One or two flat bars are a quiet print or a skipped slot; deleting them
+ * left a hole in the middle of 5m and 15m. The last bar may still be forming.
+ */
+export function dropCopiedFlats(bars: readonly Bar[]): Bar[] {
+  if (bars.length < 2) return [...bars];
+  const out: Bar[] = [];
+  let i = 0;
+  while (i < bars.length) {
+    const bar = bars[i]!;
+    if (!isFlat(bar) || i === bars.length - 1) {
+      out.push(bar);
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < bars.length - 1 && isFlat(bars[j]!) && bars[j]!.close === bar.close) j += 1;
+    if (j - i < COPIED_RUN) out.push(...bars.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+
 export function presentCandleSeries(
   symbol: SymbolInfo,
   resolution: Interval | string,
@@ -20,8 +52,12 @@ export function presentCandleSeries(
   if (symbol.exchange.toUpperCase() === "TSE") return collapsed;
   const aligned = fillSingleHourGaps(collapsed, stepSec);
   if (stepSec <= 0 || stepSec >= 86_400) return aligned;
-  const filled = densifySessionBars(symbol, aligned, stepSec);
+  const filled = mergeSessionBars(aligned, stepSec);
   const session = (symbol.session || "").toLowerCase();
-  if (!session.startsWith("1800-1700") && !session.startsWith("1700-1700")) return filled;
-  return filled.filter((bar) => !isFxDailyBreak(bar.time));
+  const traded = dropClosedSessionBars(symbol, filled);
+  const openSession =
+    session.startsWith("1800-1700") || session.startsWith("1700-1700")
+      ? traded.filter((bar) => !isFxDailyBreak(bar.time))
+      : traded;
+  return dropCopiedFlats(openSession);
 }

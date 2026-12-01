@@ -18,14 +18,15 @@ if [[ -n "${SSHPASS:-}" ]]; then
 fi
 
 cd "$ROOT"
-if [[ ! -f dist/assets/forge-main-v9.js ]]; then
-  echo "dist/assets/forge-main-v9.js missing — run npx vite build first" >&2
+if [[ ! -f dist/assets/forge-main-v47.js ]]; then
+  echo "dist/assets/forge-main-v47.js missing — run npx vite build first" >&2
   exit 1
 fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/assets" "$STAGE/brand"
+cp -a "$ROOT/deploy/dev-site/landing" "$STAGE/landing"
 cp -a dist/assets/. "$STAGE/assets/"
 gzip -kf -9 "$STAGE/assets/"*.js 2>/dev/null || true
 # Login art for /dev/ and /team/ only — never /charts/brand/.
@@ -36,7 +37,7 @@ fi
 sed -e 's|/assets/forge/|/assets/forge-dev/|g' dist/index.html > "$STAGE/index.html"
 
 echo "Deploying /dev/ only → ${USER}@${HOST}:${WEB}"
-tar -C "$STAGE" -cf - assets index.html brand | "${SSH[@]}" "${USER}@${HOST}" \
+tar -C "$STAGE" -cf - assets index.html brand landing | "${SSH[@]}" "${USER}@${HOST}" \
   "python3 -c \"
 import os, shutil, sys, tarfile
 web = sys.argv[1]
@@ -61,6 +62,8 @@ for m in tf:
         dest = os.path.join(brand_dev, name[len('brand/'):])
     elif name == 'index.html':
         dest = os.path.join(dev, 'index.html')
+    elif name.startswith('landing/'):
+        dest = os.path.join(dev, name)
     else:
         continue
     os.makedirs(os.path.dirname(dest) or '.', exist_ok=True)
@@ -72,6 +75,9 @@ for m in tf:
 idx = os.path.join(dev, 'index.html')
 if os.path.isfile(idx):
     shutil.copyfile(idx, os.path.join(team, 'index.html'))
+landing_dev = os.path.join(dev, 'landing')
+if os.path.isdir(landing_dev):
+    shutil.copytree(landing_dev, os.path.join(team, 'landing'), dirs_exist_ok=True)
 if os.path.isdir(brand_dev):
     for fn in os.listdir(brand_dev):
         src = os.path.join(brand_dev, fn)

@@ -12,6 +12,7 @@ import { ProfileDialog } from "@/features/profile/ProfileDialog";
 import { ProfileMenu } from "@/features/profile/ProfileMenu";
 import { activeProfile } from "@/application";
 import { useStore } from "@/shared/hooks/useStore";
+import { RAIL_WIDTH } from "./mobile-chrome";
 import { SidePanel } from "./SidePanel";
 import { SideRail } from "./SideRail";
 import { SubscriptionPage } from "@/features/billing/SubscriptionPage";
@@ -52,8 +53,10 @@ export function AppShell({ onSignOut, account }: AppShellProps) {
   const [profileMenuPos, setProfileMenuPos] = useState<ProfileAnchorRect | null>(null);
   const [subscribeOpen, setSubscribeOpen] = useState(false);
   useEffect(() => {
-    document.title = `${symbol} — Forge Charts`;
-  }, [symbol]);
+    // One brand token. "Forge Charts" is what Chrome translated into جعل نمودارها.
+    const brand = language === "fa" ? "فورج چارت" : "ForgeChart";
+    document.title = `${symbol} — ${brand}`;
+  }, [symbol, language]);
 
   useEffect(() => {
     // Keep chart chrome LTR (TradingView); menus/dialogs set their own `dir`.
@@ -118,8 +121,19 @@ export function AppShell({ onSignOut, account }: AppShellProps) {
         overflow: "hidden",
       }}
     >
-      <Box component="main" sx={{ flex: 1, display: "flex", minHeight: 0, position: "relative" }}>
-        <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+      <Box component="main" sx={{ flex: 1, display: "flex", minHeight: 0, minWidth: 0, position: "relative" }}>
+        <Box
+          sx={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            minWidth: 0,
+            minHeight: 0,
+            // Keep the price scale clear of the rail. The rail is pinned to the
+            // viewport edge so a wide chart cannot push it off-screen.
+            mr: isMobile ? 0 : `${RAIL_WIDTH}px`,
+          }}
+        >
           <Box sx={{ flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative" }}>
             <ChartWorkspace onCreateAlert={openAlertDialog} onOpenProfile={openProfileMenu} />
             {desktopSideDock ? (
@@ -178,12 +192,24 @@ export function AppShell({ onSignOut, account }: AppShellProps) {
         ) : null}
 
         {!isMobile ? (
-          <SideRail
-            active={sidePanel}
-            onToggle={(id) => settings.toggleSidePanel(id)}
-            onOpenObjectTree={() => chart.openObjectTree()}
-            onOpenPine={() => settings.toggleSidePanel("pine")}
-          />
+          <Box
+            sx={{
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              width: RAIL_WIDTH,
+              zIndex: 40,
+              display: "flex",
+            }}
+          >
+            <SideRail
+              active={sidePanel}
+              onToggle={(id) => settings.toggleSidePanel(id)}
+              onOpenObjectTree={() => chart.openObjectTree()}
+              onOpenPine={() => settings.toggleSidePanel("pine")}
+            />
+          </Box>
         ) : null}
       </Box>
       <CreateAlertDialog open={alertDialogOpen} onClose={() => setAlertDialogOpen(false)} />

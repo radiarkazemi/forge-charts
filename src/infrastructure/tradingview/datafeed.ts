@@ -2,7 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
-import { FIRST_HISTORY_PAGE, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
 import { canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
@@ -66,6 +66,20 @@ function barStep(resolution: string): number {
   }
 }
 
+const MAX_COVER_PAGES = 6;
+const COVER_PAGE_BARS = 2_000;
+/** Traded candles the live stream may skip before the pane reloads history. */
+const GAP_RELOAD_SLOTS = 2;
+const GAP_RELOAD_COOLDOWN_MS = 120_000;
+/** Give the price API a moment to close the candles the stream skipped. */
+const GAP_RELOAD_DELAY_MS = 4_000;
+
+export interface HistoryGap {
+  /** `EXCHANGE:TICKER` */
+  readonly ticker: string;
+  readonly resolution: string;
+}
+
 const SECONDS_MULTIPLIERS = ["1", "5", "10", "15", "30", "45"];
 const INTRADAY_MULTIPLIERS = ["1", "2", "3", "5", "10", "15", "30", "45", "60", "120", "180", "240", "360", "480", "720"];
 
@@ -82,7 +96,9 @@ function toTvBar(bar: Bar, stepSec = 300) {
     throw new Error(`Invalid bar time: ${String(bar.time)}`);
   }
   const rawVol = Number(bar.volume);
-  let volume = Number.isFinite(rawVol) && rawVol > 0 ? rawVol : 0;
+  // A quote sometimes carries the session total (1e100). The library throws on
+  // that and then ignores every later candle for the symbol.
+  let volume = Number.isFinite(rawVol) && rawVol > 0 && rawVol < 1e12 ? rawVol : 0;
   // No exchange volume: estimate activity from range, scaled by bar length.
   // A raw range proxy made a 5m spike and the 4h candle that contains it
   // draw the same volume bar.
@@ -148,6 +164,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   readonly source: Store<DataSourceInfo | null> = createStore<DataSourceInfo | null>(null);
 
   private readonly subscriptions = new Map<string, Unsubscribe>();
+  /** Last bar time the chart actually has, per symbol+resolution. */
+  private readonly seriesTail = new Map<string, number>();
+  /** Last bar OHLC, so a live tick updates the candle that is already drawn. */
+  private readonly seriesHead = new Map<string, Bar>();
+  private readonly quoteTimers = new Map<string, ReturnType<typeof setInterval>>();
 
   /** When set, history past this unix-second is hidden and live ticks are muted. */
   private replayCutoffSec: number | null = null;
@@ -175,6 +196,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
    * not move candles already on the chart.
    */
   private readonly tsePacks = new Map<string, TsePackedSeries>();
+  private readonly gapListeners = new Set<(gap: HistoryGap) => void>();
+  private readonly gapReloadAt = new Map<string, number>();
 
   constructor(
     private readonly marketData: MarketDataService,
@@ -314,6 +337,27 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     return bars;
   }
 
+  /** `countBack` bars before `beforeSec` (newest when omitted) for a study; never touches replay state. */
+  async fetchStudyHistory(
+    ticker: string,
+    resolution: string,
+    countBack: number,
+    beforeSec?: number,
+  ): Promise<readonly Bar[]> {
+    const exchange = parseExchangePrefix(ticker);
+    const symbol =
+      this.symbols.findByTicker(ticker, exchange) ??
+      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
+      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
+    if (!symbol) return [];
+    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
+      from: 0,
+      to: beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60,
+      countBack,
+    });
+    return bars;
+  }
+
   onReady(callback: OnReadyCallback): void {
     const present = [...new Set(this.symbols.all().map((s) => s.exchange))];
     const priority = EXCHANGE_PRIORITY as readonly string[];
@@ -386,8 +430,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     onResult: HistoryCallback,
     onError: DatafeedErrorCallback,
   ): Promise<void> {
-    const symbol = this.requireSymbol(symbolInfo);
     try {
+      const symbol = this.requireSymbol(symbolInfo);
       const cutoff = this.replayCutoffSec;
       const cutoffOn = cutoff != null && Number.isFinite(cutoff);
 
@@ -449,7 +493,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       let countBack = periodParams.countBack;
       if (periodParams.firstDataRequest) {
         markTfSwitch();
-        countBack = Math.min(Math.max(countBack || 200, 1), FIRST_HISTORY_PAGE);
+        const step = barStep(String(resolution));
+        countBack = firstHistoryPage(step);
       }
       if (cutoffOn) {
         if (from > cutoff!) {
@@ -461,7 +506,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         }
       }
 
-      const { bars, providerId, isSynthetic } = await this.marketData.fetchHistory(symbol, resolution, {
+      const { bars, providerId, isSynthetic } = await this.fetchCovering(symbol, String(resolution), {
         from,
         to,
         countBack,
@@ -485,10 +530,77 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         onResult([], { noData: true });
         return;
       }
-      onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), { noData: false });
+      const step = barStep(resolution);
+      const wall = nowSec - (nowSec % Math.max(1, step));
+      let painted = ready;
+      if (step < 86_400 && ready.length > 0) {
+        // A bar past the current bucket makes the library drop every live
+        // update that follows (30s froze on the previous candle).
+        const kept = ready.filter((bar) => bar.time <= wall);
+        painted = kept.length > 0 ? kept : [{ ...ready[ready.length - 1]!, time: wall }];
+        const tail = painted[painted.length - 1]!.time;
+        const tailKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+        // The first page is the series the chart actually shows. A live tick
+        // that landed before this must not leave the tail in the future, or
+        // the big pane drops every later candle.
+        if (periodParams.firstDataRequest || tail > (this.seriesTail.get(tailKey) ?? 0)) {
+          this.seriesTail.set(tailKey, tail);
+          this.seriesHead.set(tailKey, painted[painted.length - 1]!);
+        }
+      }
+      onResult(painted.map((bar) => toTvBar(bar, step)), { noData: false });
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /**
+   * The live stream skipped traded candles (tab asleep, socket dropped). The
+   * library cannot insert bars behind the last one, so the pane must reload
+   * its history. The price API has the real candles for that stretch.
+   */
+  onHistoryGap(listener: (gap: HistoryGap) => void): Unsubscribe {
+    this.gapListeners.add(listener);
+    return () => {
+      this.gapListeners.delete(listener);
+    };
+  }
+
+  private reportGap(
+    symbol: SymbolInfo,
+    resolution: string,
+    fromSec: number,
+    toSec: number,
+    step: number,
+    resetCache: (() => void) | undefined,
+  ): void {
+    if (this.replayActive || this.gapListeners.size === 0) return;
+    let traded = 0;
+    for (let t = fromSec + step, guard = 0; t < toSec && guard < 4_000; t += step, guard += 1) {
+      if (isMarketSessionOpen(symbol, t * 1000)) traded += 1;
+      if (traded >= GAP_RELOAD_SLOTS) break;
+    }
+    if (traded < GAP_RELOAD_SLOTS) return;
+    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+    const now = Date.now();
+    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
+    this.gapReloadAt.set(key, now);
+    globalThis.setTimeout(() => {
+      if (this.replayActive) return;
+      try {
+        resetCache?.();
+      } catch {
+        /* ignore */
+      }
+      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
+      for (const listener of this.gapListeners) {
+        try {
+          listener(gap);
+        } catch {
+          /* ignore */
+        }
+      }
+    }, GAP_RELOAD_DELAY_MS);
   }
 
   subscribeBars(
@@ -496,6 +608,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     resolution: ResolutionString,
     onTick: SubscribeBarsCallback,
     listenerGuid: string,
+    onResetCacheNeeded?: () => void,
   ): void {
     this.unsubscribeBars(listenerGuid);
     const symbol = this.requireSymbol(symbolInfo);
@@ -509,19 +622,116 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     });
 
     const step = barStep(resolution);
-    const unsubscribe = this.marketData.subscribe(symbol, resolution, (bar) => {
-      if (this.replayActive) return; // muted during Bar Replay
+    const daily = step >= 86_400;
+    const tailKey = `${symbol.exchange}:${symbol.ticker}|${resKey}`;
+    let chartTime = this.seriesTail.get(tailKey) ?? 0;
+    let lastSent = 0;
+    const seeded = this.seriesHead.get(tailKey);
+    let forming: Bar | null = seeded && seeded.time === chartTime ? { ...seeded } : null;
+    const wallBucket = () => {
+      const now = Math.floor(Date.now() / 1000);
+      return now - (now % Math.max(1, step));
+    };
+    const pushBar = (bar: Bar) => {
+      if (this.replayActive) return;
+      // The library drops a bar older than the one it already cached, then
+      // keeps that close forever. Never hand it an earlier timestamp.
+      const safe = lastSent > 0 && bar.time < lastSent ? { ...bar, time: lastSent } : bar;
       try {
-        const canonical = canonicalizeBar(symbol, resolution, bar);
+        const canonical = canonicalizeBar(symbol, resolution, safe);
         const packed =
           symbol.exchange.toUpperCase() === "TSE"
             ? this.packTseLive(symbol, resKey, canonical, step)
             : canonical;
         onTick(toTvBar(packed, step));
+        chartTime = safe.time;
+        lastSent = safe.time;
+        this.seriesTail.set(tailKey, safe.time);
+        this.seriesHead.set(tailKey, safe);
       } catch {
         /* drop corrupt realtime bars instead of crashing the widget */
       }
+    };
+    const unsubscribe = this.marketData.subscribe(symbol, resolution, (bar) => {
+      if (this.replayActive) return;
+      const price = bar.close;
+      if (!Number.isFinite(price)) return;
+      const known = this.seriesTail.get(tailKey) ?? 0;
+      // History can arrive after the first tick. Follow it only when it is
+      // not behind a candle the library has already accepted.
+      if (known > 0 && (chartTime === 0 || known < chartTime) && (lastSent === 0 || known >= lastSent)) {
+        chartTime = known;
+        const head = this.seriesHead.get(tailKey);
+        forming = head && head.time === known ? { ...head } : null;
+      }
+      const wall = wallBucket();
+      // Intraday buckets share the UTC grid. Daily/weekly FX bars sit on the
+      // New York session open (17:00), not UTC midnight. Painting midnight
+      // opens the next day, and the candle on screen never takes the tick.
+      let target = daily && Number.isFinite(bar.time) && bar.time > 0 ? bar.time : wall;
+      if (chartTime > 0 && target !== chartTime) {
+        const delta = target - chartTime;
+        if (delta < 0 || (delta > 0 && delta < step)) target = chartTime;
+        else if (!daily && step >= 60 && delta > step) {
+          this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+        }
+      }
+      if (!forming || forming.time !== target) {
+        const open =
+          forming && target - forming.time <= step * 2 && target >= forming.time
+            ? forming.close
+            : bar.time >= target
+              ? bar.open
+              : price;
+        forming = {
+          time: target,
+          open,
+          high: Math.max(bar.high, open, price),
+          low: Math.min(bar.low, open, price),
+          close: price,
+          volume: bar.volume,
+        };
+      } else if (bar.time < target) {
+        forming = {
+          time: target,
+          open: forming.open,
+          high: Math.max(forming.high, price),
+          low: Math.min(forming.low, price),
+          close: price,
+          volume: forming.volume,
+        };
+      } else {
+        forming = {
+          time: target,
+          open: forming.open || bar.open,
+          high: Math.max(forming.high, bar.high, price),
+          low: Math.min(forming.low, bar.low, price),
+          close: price,
+          volume: Math.max(forming.volume, bar.volume),
+        };
+      }
+      // Seconds history can end one bucket early, and the library drops a bar
+      // that skips ahead. Minute charts must not be filled: copying the close
+      // across a missing afternoon is the flat line on 30m.
+      if (step < 60 && chartTime > 0 && forming.time > chartTime + step) {
+        let cursor = chartTime + step;
+        let guard = 0;
+        while (cursor < forming.time && guard < 3) {
+          pushBar({
+            time: cursor,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            volume: 0,
+          });
+          cursor += step;
+          guard += 1;
+        }
+      }
+      pushBar(forming);
     });
+
     this.subscriptions.set(listenerGuid, () => {
       unsubscribe();
       this.barSubs.delete(listenerGuid);
@@ -532,6 +742,35 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.subscriptions.get(listenerGuid)?.();
     this.subscriptions.delete(listenerGuid);
     this.barSubs.delete(listenerGuid);
+  }
+
+  getQuotes(
+    symbols: string[],
+    onDataCallback: (data: Array<{ s: "ok" | "error"; n: string; v: Record<string, number> }>) => void,
+    onErrorCallback: (reason: string) => void,
+  ): void {
+    void this.pullQuotes(symbols)
+      .then(onDataCallback)
+      .catch((error: unknown) => onErrorCallback(error instanceof Error ? error.message : String(error)));
+  }
+
+  subscribeQuotes(
+    symbols: string[],
+    fastSymbols: string[],
+    onRealtimeCallback: (data: Array<{ s: "ok" | "error"; n: string; v: Record<string, number> }>) => void,
+    listenerGUID: string,
+  ): void {
+    this.unsubscribeQuotes(listenerGUID);
+    void fastSymbols;
+    void symbols;
+    void onRealtimeCallback;
+    void listenerGUID;
+  }
+
+  unsubscribeQuotes(listenerGUID: string): void {
+    const timer = this.quoteTimers.get(listenerGUID);
+    if (timer) clearInterval(timer);
+    this.quoteTimers.delete(listenerGUID);
   }
 
   getServerTime(callback: ServerTimeCallback): void {
@@ -549,9 +788,55 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   dispose(): void {
     for (const unsubscribe of this.subscriptions.values()) unsubscribe();
     this.subscriptions.clear();
+    for (const timer of this.quoteTimers.values()) clearInterval(timer);
+    this.quoteTimers.clear();
+  }
+
+  private async pullQuotes(
+    symbols: string[],
+  ): Promise<Array<{ s: "ok" | "error"; n: string; v: Record<string, number> }>> {
+    // Last price comes from the live bar (TradingView quote socket). The HTTP
+    // forex snapshot lags that feed and was dragging the price line behind TV.
+    return symbols.map((n) => ({ s: "error" as const, n, v: {} }));
   }
 
   /* ── internals ─────────────────────────────────────────────────────── */
+
+  /**
+   * The library treats every request as covering [from, to) and asks for the
+   * next page before `from`. Providers return the newest `countBack` bars
+   * before `to`, so anything between `from` and that page was never loaded
+   * and stayed a hole until reload. Keep paging back until `from` is reached.
+   */
+  private async fetchCovering(
+    symbol: SymbolInfo,
+    resolution: string,
+    range: { from: number; to: number; countBack: number },
+  ) {
+    const first = await this.marketData.fetchHistory(symbol, resolution, range);
+    if (symbol.exchange.toUpperCase() === "TSE" || range.from <= 0 || first.bars.length === 0) return first;
+    const step = barStep(resolution);
+    let bars = [...first.bars].sort((a, b) => a.time - b.time);
+    for (let page = 0; page < MAX_COVER_PAGES; page += 1) {
+      const oldest = bars[0]!.time;
+      if (oldest - step < range.from) break;
+      const missing = Math.ceil((oldest - range.from) / step);
+      let older: readonly Bar[] = [];
+      try {
+        const result = await this.marketData.fetchHistory(symbol, resolution, {
+          from: range.from,
+          to: oldest,
+          countBack: Math.min(Math.max(missing, range.countBack || 300), COVER_PAGE_BARS),
+        });
+        older = result.bars.filter((bar) => bar.time < oldest);
+      } catch {
+        older = [];
+      }
+      if (older.length === 0) break;
+      bars = [...older, ...bars].sort((a, b) => a.time - b.time);
+    }
+    return { ...first, bars };
+  }
 
   /**
    * Real candles only. Duplicate timestamps collapse. Empty minutes are not filled.
@@ -628,18 +913,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           ? { listed_exchange: "TSETMC" }
           : { listed_exchange: symbol.exchange }),
       type: symbol.type,
-      // TSE cash hours (Sat–Wed 09:00–12:30) make the library reserve
-      // empty slots for holidays and missing minutes. 24x7 lets the packed
-      // bars sit on adjacent slots. The cash session stays in the UI label.
-      session: tse ? "24x7" : symbol.session,
-      // The plotted FX session lists Friday so Thursday's overnight candles
-      // survive. The legend still shows the real week: Sunday 18:00 through
-      // Friday 17:00. Saturday, and the 17:00–18:00 break, stay closed.
-      ...(tse
-        ? { session_display: symbol.session }
-        : symbol.session.startsWith("1800-1700")
-          ? { session_display: "1800-1700:12345" }
-          : {}),
+      // The real session. 24x7 made the library open a new candle on
+      // Saturday and Sunday while the metal and FX books were closed.
+      session: symbol.session,
       timezone: symbol.timezone as Timezone,
       exchange: symbol.exchange,
       format: "price",
@@ -662,8 +938,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       supported_resolutions: SUPPORTED_RESOLUTIONS,
       volume_precision: symbol.type === "crypto" ? 3 : 0,
       visible_plots_set: "ohlcv",
-      // Keep streaming whenever we can serve historical intraday/seconds (5S
-      // synth from 1m). `endofday` made CL skip history loads on weekends.
+      // Keep streaming whenever we can serve historical intraday/seconds.
+      // `endofday` made the library skip history loads on weekends, which
+      // emptied every timeframe while the book was closed. The real session
+      // string is what stops a new candle from opening.
       data_status:
         this.replayActive || sessionOpen || hasSeconds || hasIntraday ? "streaming" : "endofday",
     };

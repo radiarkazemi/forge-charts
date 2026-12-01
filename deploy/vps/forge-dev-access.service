@@ -1,0 +1,16 @@
+[Unit]
+Description=Forge development access (who may open /dev/ and /team/) and dev profiles
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=FORGE_ACCESS_DB=/var/lib/forge-access/access.db
+Environment=FORGE_ACCESS_HOST=127.0.0.1
+Environment=FORGE_ACCESS_PORT=8020
+ExecStart=/usr/bin/python3 /opt/forge-dev-access/forge_dev_access.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
