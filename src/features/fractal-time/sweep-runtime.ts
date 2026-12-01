@@ -224,7 +224,7 @@ export function computeSweepSetupDraws(
   const avg = done.length ? done.reduce((a, s) => a + s.r, 0) / done.length : 0;
   rows.push({
     label: "Record",
-    value: `${done.length ? `4 wks: ${done.length} · ${Math.round((wins / done.length) * 100)}% · ${signedR(avg)}` : "4 wks: no trades"}  |  2 yrs: 46 · 80% · +0.22R`,
+    value: `${done.length ? `4 wks: ${done.length} · ${Math.round((wins / done.length) * 100)}% · ${signedR(avg)}` : "4 wks: no trades"}  |  2022–24 test: 76 · 59% · −0.03R`,
     tone: "info",
   });
 

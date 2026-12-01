@@ -1,7 +1,8 @@
 /**
- * XAUUSD London range sweep, as backtested on Dukascopy one-minute gold
- * (Dec 2024 – Nov 2026, 516 trading days): 46 trades, 80.4% winners,
- * +0.22R average after 0.30 costs; 2026 hold-out 73%.
+ * XAUUSD London range sweep. Rules were chosen on Dukascopy one-minute gold,
+ * Dec 2024 – Nov 2026 (bid fills: 80% winners, +0.22R). On untouched
+ * Jan 2022 – Nov 2024 data with bid/ask fills: 76 trades, 59% winners,
+ * −0.03R per trade, so treat it as unproven.
  *
  * Rules (New York time, trade date rolls at 17:00):
  *  1. H4 bias: the latest H4 close beyond a confirmed 2/2 fractal swing.
