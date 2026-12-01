@@ -1,6 +1,6 @@
 /**
- * Charting Library custom study: Fractal & Time Alignment.
- * Clock/overlays painted by `useFractalTimeStudy` (Pine compiler is not available).
+ * Charting Library custom study: ICT Fractal & Time Alignment ("ICT Time").
+ * Overlays, dashboard and the London sweep scanner are painted by `useFractalTimeStudy`.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -16,40 +16,74 @@ export const FT_STYLE_MACRO = "plot_macro";
 export const FT_STYLE_OPEN = "plot_open";
 export const FT_STYLE_ALIGN = "plot_align";
 
+export const FT_MODES = ["Phase Match", "Same Q"] as const;
+export const FT_YEAR = ["Q1", "Q2", "Q3", "Q4", "Q3–Q4"] as const;
+export const FT_MONTH = ["W1", "W2", "W3", "W4+", "W3–W4+"] as const;
+export const FT_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Wed–Thu"] as const;
+export const FT_Q = ["Q1", "Q2", "Q3", "Q4"] as const;
+export const FT_MACRO = ["London 1", "London 2", "NY 1", "NY 2", "Any"] as const;
+export const FT_TUESDAY = ["Trading date rollover", "Tuesday midnight"] as const;
+
+const D = FRACTAL_TIME_DEFAULTS;
+
 export const FRACTAL_TIME_STUDY_DEFAULTS = {
-  mode: FRACTAL_TIME_DEFAULTS.mode === "sameQ" ? 1 : 0,
-  enableYear: FRACTAL_TIME_DEFAULTS.enableYear,
-  enableMonth: FRACTAL_TIME_DEFAULTS.enableMonth,
-  enableWeek: FRACTAL_TIME_DEFAULTS.enableWeek,
-  enableH4: FRACTAL_TIME_DEFAULTS.enableH4,
-  enableMacro: FRACTAL_TIME_DEFAULTS.enableMacro,
-  monthAllow: FRACTAL_TIME_DEFAULTS.monthAllow.join(","),
-  weekAllow: FRACTAL_TIME_DEFAULTS.weekAllow.join(","),
-  h4Allow: FRACTAL_TIME_DEFAULTS.h4Allow.join(","),
-  macroAllow: FRACTAL_TIME_DEFAULTS.macroAllow.join(","),
-  foldW5: FRACTAL_TIME_DEFAULTS.foldW5,
-  showCBlocks: FRACTAL_TIME_DEFAULTS.showCBlocks,
-  showHourQuarters: FRACTAL_TIME_DEFAULTS.showHourQuarters,
-  showMacros: FRACTAL_TIME_DEFAULTS.showMacros,
-  showOpens: FRACTAL_TIME_DEFAULTS.showOpens,
-  showAlignment: FRACTAL_TIME_DEFAULTS.showAlignment,
-  showDashboard: FRACTAL_TIME_DEFAULTS.showDashboard,
-  showPhaseLabels: FRACTAL_TIME_DEFAULTS.showPhaseLabels,
+  modeName: D.mode === "sameQ" ? "Same Q" : "Phase Match",
+  useYear: D.useYear,
+  wantYear: D.wantYear,
+  useMonth: D.useMonth,
+  wantMonth: D.wantMonth,
+  useWeek: D.useWeek,
+  wantWeek: D.wantWeek,
+  useDay: D.useDay,
+  wantDay: D.wantDay,
+  useH4: D.useH4,
+  wantH4: D.wantH4,
+  useH1: D.useH1,
+  wantH1: D.wantH1,
+  useMacro: D.useMacro,
+  wantMacro: D.wantMacro,
+  tuesdayRule: D.tuesdayRule === "midnight" ? "Tuesday midnight" : "Trading date rollover",
+  showDashboard: D.showDashboard,
+  showTehran: D.showTehran,
+  showMacros: D.showMacros,
+  showAlignment: D.showAlignment,
+  showStarts: D.showStarts,
+  showCBlocks: D.showCBlocks,
+  showHourQuarters: D.showHourQuarters,
+  showLondon: D.showLondon,
+  showDailyOpens: D.showDailyOpens,
+  showCalendarOpens: D.showCalendarOpens,
+  showSetup: D.showSetup,
 } as const;
 
 const STYLE_SPECS = [
-  { id: FT_STYLE_C, title: "H4 C1–C6", color: FRACTAL_TIME_DEFAULTS.cColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_Q, title: "Hourly Q1–Q4", color: FRACTAL_TIME_DEFAULTS.qColor, visible: true, transparency: 20, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_MACRO, title: "Macro windows", color: FRACTAL_TIME_DEFAULTS.macroColor, visible: true, transparency: 70, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_OPEN, title: "FX 17:00 / 18:00 / TWO / TDO", color: FRACTAL_TIME_DEFAULTS.openColor, visible: true, transparency: 0, linewidth: 2, legendHidden: false },
-  { id: FT_STYLE_ALIGN, title: "Alignment", color: FRACTAL_TIME_DEFAULTS.alignColor, visible: true, transparency: 60, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_C, title: "H4 C1–C6", color: D.cColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_Q, title: "Hourly Q1–Q4", color: D.qColor, visible: true, transparency: 20, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_MACRO, title: "London range / macros", color: D.macroColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_OPEN, title: "Reference opens", color: D.openColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_ALIGN, title: "Alignment", color: D.alignColor, visible: true, transparency: 60, linewidth: 1, legendHidden: false },
 ] as const;
 
 const { plots, stylesMeta, stylesDefaults } = buildStylePlots(STYLE_SPECS);
 
+const pick = (id: string, name: string, defval: string, options: readonly string[]) => ({
+  id,
+  name,
+  defval,
+  type: "text",
+  options: [...options],
+});
+const flag = (id: keyof typeof FRACTAL_TIME_STUDY_DEFAULTS, name: string) => ({
+  id,
+  name,
+  defval: FRACTAL_TIME_STUDY_DEFAULTS[id],
+  type: "bool",
+});
+
 export function createFractalTimeIndicator(PineJS: {
   Std: { close: (ctx: unknown) => number; na?: (v: number) => boolean };
 }): CustomIndicator {
+  const S = FRACTAL_TIME_STUDY_DEFAULTS;
   return {
     name: FRACTAL_TIME_STUDY_NAME,
     metainfo: {
@@ -57,7 +91,7 @@ export function createFractalTimeIndicator(PineJS: {
       id: FRACTAL_TIME_STUDY_ID as never,
       name: FRACTAL_TIME_STUDY_NAME,
       description: FRACTAL_TIME_STUDY_NAME,
-      shortDescription: "ICT fractal time · 17:00 FX / 18:00 QT · TWO TDO TSO",
+      shortDescription: "ICT Time · Phase Match · London sweep",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -65,35 +99,37 @@ export function createFractalTimeIndicator(PineJS: {
       plots: plots as never,
       defaults: {
         styles: stylesDefaults as never,
-        inputs: { ...FRACTAL_TIME_STUDY_DEFAULTS },
+        inputs: { ...S },
       },
       styles: stylesMeta as never,
       inputs: [
-        {
-          id: "mode",
-          name: "Alignment · 0 Phase Match · 1 Same Q",
-          defval: FRACTAL_TIME_STUDY_DEFAULTS.mode,
-          type: "integer",
-          min: 0,
-          max: 1,
-        },
-        { id: "enableMonth", name: "Layer · Month W", defval: FRACTAL_TIME_STUDY_DEFAULTS.enableMonth, type: "bool" },
-        { id: "enableWeek", name: "Layer · Week day", defval: FRACTAL_TIME_STUDY_DEFAULTS.enableWeek, type: "bool" },
-        { id: "enableH4", name: "Layer · H4 quarter", defval: FRACTAL_TIME_STUDY_DEFAULTS.enableH4, type: "bool" },
-        { id: "enableMacro", name: "Layer · NY/London macro", defval: FRACTAL_TIME_STUDY_DEFAULTS.enableMacro, type: "bool" },
-        { id: "enableYear", name: "Layer · Year quarter", defval: FRACTAL_TIME_STUDY_DEFAULTS.enableYear, type: "bool" },
-        { id: "monthAllow", name: "Month allow (W3,W4)", defval: FRACTAL_TIME_STUDY_DEFAULTS.monthAllow, type: "text" },
-        { id: "weekAllow", name: "Week allow (Wed,Thu)", defval: FRACTAL_TIME_STUDY_DEFAULTS.weekAllow, type: "text" },
-        { id: "h4Allow", name: "H4 allow (Q2)", defval: FRACTAL_TIME_STUDY_DEFAULTS.h4Allow, type: "text" },
-        { id: "macroAllow", name: "Macro allow (NY2)", defval: FRACTAL_TIME_STUDY_DEFAULTS.macroAllow, type: "text" },
-        { id: "foldW5", name: "Month · fold W5+ into W4", defval: FRACTAL_TIME_STUDY_DEFAULTS.foldW5, type: "bool" },
-        { id: "showCBlocks", name: "Show C1–C6 separators", defval: FRACTAL_TIME_STUDY_DEFAULTS.showCBlocks, type: "bool" },
-        { id: "showHourQuarters", name: "Show hourly Q on ≤15m", defval: FRACTAL_TIME_STUDY_DEFAULTS.showHourQuarters, type: "bool" },
-        { id: "showMacros", name: "Show London / NY macros", defval: FRACTAL_TIME_STUDY_DEFAULTS.showMacros, type: "bool" },
-        { id: "showOpens", name: "Show FX 17:00 · 18:00 QT · TWO · TDO", defval: FRACTAL_TIME_STUDY_DEFAULTS.showOpens, type: "bool" },
-        { id: "showAlignment", name: "Highlight alignment", defval: FRACTAL_TIME_STUDY_DEFAULTS.showAlignment, type: "bool" },
-        { id: "showDashboard", name: "Dashboard table", defval: FRACTAL_TIME_STUDY_DEFAULTS.showDashboard, type: "bool" },
-        { id: "showPhaseLabels", name: "Phase labels in table", defval: FRACTAL_TIME_STUDY_DEFAULTS.showPhaseLabels, type: "bool" },
+        pick("modeName", "Alignment mode", S.modeName, FT_MODES),
+        flag("useYear", "Year layer"),
+        pick("wantYear", "Year", S.wantYear, FT_YEAR),
+        flag("useMonth", "Month layer"),
+        pick("wantMonth", "Month", S.wantMonth, FT_MONTH),
+        flag("useWeek", "Week layer"),
+        pick("wantWeek", "Week", S.wantWeek, FT_WEEK),
+        flag("useDay", "Day layer (6-hour Q)"),
+        pick("wantDay", "Day", S.wantDay, FT_Q),
+        flag("useH4", "H4 layer (hourly Q)"),
+        pick("wantH4", "H4", S.wantH4, FT_Q),
+        flag("useH1", "H1 layer (15-minute Q)"),
+        pick("wantH1", "H1", S.wantH1, FT_Q),
+        flag("useMacro", "Macro layer (Phase Match only)"),
+        pick("wantMacro", "Macro", S.wantMacro, FT_MACRO),
+        pick("tuesdayRule", "Tuesday True Week Open", S.tuesdayRule, FT_TUESDAY),
+        flag("showDashboard", "Dashboard"),
+        flag("showTehran", "Show Tehran time"),
+        flag("showMacros", "Shade macro windows (1m / 5m)"),
+        flag("showAlignment", "Highlight alignment"),
+        flag("showStarts", "Mark first confirmed alignment bar"),
+        flag("showCBlocks", "Mark H4 C1–C6 blocks"),
+        flag("showHourQuarters", "Mark hourly Q (≤15m)"),
+        flag("showLondon", "Plot completed London high/low"),
+        flag("showDailyOpens", "Plot Asia 19:00 and midnight opens"),
+        flag("showCalendarOpens", "Plot April, W2 and Tuesday opens"),
+        flag("showSetup", "London sweep setup (sweep · CISD · entry · SL · TP)"),
       ],
     } as never,
     constructor: function (this: {
