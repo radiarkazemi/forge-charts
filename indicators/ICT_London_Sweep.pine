@@ -1,0 +1,251 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// ICT London Sweep — adjusted XAUUSD model.
+//
+// Playbook: https://xauusd-ict-sweep-playbook.radiar.chatgpt.site
+// The page's Pine script only draws session time. This strategy is the trade.
+//
+// Measured on Dukascopy BID 1-minute XAUUSD, 2023-01-01 through 2026-11-30,
+// with 0.30 charged on the entry. See scripts/backtest-ict-london-sweep.py.
+//
+// What changed from the published checklist, and why:
+//   * The untouched M15 fair-value gap in discount never overlapped the sweep
+//     inside the New York morning on this history, so that filter is off.
+//   * Entry is the CISD close. A limit back at the CISD level, cancelled at
+//     10:10, mostly failed to fill.
+//   * Target is 0.8R. The previous-day high at a minimum 3R did not produce
+//     a 70% win rate.
+//   * Sweep window is 08:30–09:30 America/New_York (the published window is
+//     08:50–09:10). Wednesday and Thursday only.
+//   * Still-open trades flatten at 16:55 NY. The published 11:00 flat did not
+//     keep the 2025 win rate at 70%.
+//
+// Point estimate on 33 trades: 24 wins, 72.7%, +9.44R, profit factor 2.05.
+// The 95% interval on that win rate is about 56% to 85%. This is not a large
+// enough sample to treat 70% as a settled property of the rule.
+//
+// Run it on a standard XAUUSD 5-minute chart. H4 swings are built from the
+// 17:00 New York grid, not from the exchange 4-hour candles.
+
+//@version=6
+strategy("ICT London Sweep 0.8R", shorttitle="ICT Sweep", overlay=true,
+     pyramiding=0, process_orders_on_close=true, calc_on_every_tick=false,
+     commission_type=strategy.commission.cash_per_order, commission_value=0.15,
+     default_qty_type=strategy.fixed, default_qty_value=1,
+     initial_capital=100000, max_labels_count=500, max_lines_count=200)
+
+const string NY = "America/New_York"
+
+string grp = "Model"
+float rewardR = input.float(0.8, "Target (R)", minval=0.3, maxval=3, step=0.05, group=grp)
+int pivotLen = input.int(2, "H4 pivot bars", minval=1, maxval=5, group=grp)
+bool wedThuOnly = input.bool(true, "Wednesday and Thursday only", group=grp)
+int windowStart = input.int(510, "Sweep window start (NY minute)", minval=480, maxval=600, group=grp,
+     tooltip="510 = 08:30. The published macro is 530 (08:50).")
+int windowEnd = input.int(570, "Sweep window end (NY minute)", minval=520, maxval=660, group=grp,
+     tooltip="570 = 09:30. The bar that opens at this minute is not included.")
+int flatMinute = input.int(1015, "Flatten at NY minute", minval=600, maxval=1019, group=grp,
+     tooltip="1015 = 16:55. 660 = 11:00, the published flat.")
+float minRisk = input.float(0.30, "Minimum risk after the sweep", minval=0.05, step=0.05, group=grp,
+     tooltip="Skips a sweep whose stop is inside the spread.")
+
+bool onM5 = timeframe.isminutes and timeframe.multiplier == 5
+int nyHour = hour(time, NY)
+int nyMinute = minute(time, NY)
+int minuteOfDay = nyHour * 60 + nyMinute
+int fromRoll = (minuteOfDay - 17 * 60 + 1440) % 1440
+int dow = dayofweek(time, NY)
+bool weekdayOk = not wedThuOnly or dow == dayofweek.wednesday or dow == dayofweek.thursday
+int today = year(time, NY) * 10000 + month(time, NY) * 100 + dayofmonth(time, NY)
+
+// ── Synthetic H4, anchored at 17:00 New York ──────────────────────────────
+var float[] hHigh = array.new<float>()
+var float[] hLow = array.new<float>()
+var float[] hClose = array.new<float>()
+var int[] shIndex = array.new<int>()
+var float[] shPrice = array.new<float>()
+var int[] slIndex = array.new<int>()
+var float[] slPrice = array.new<float>()
+var float blockOpen = na
+var float blockHigh = na
+var float blockLow = na
+var float blockClose = na
+var int bias = 0
+var float lastSwingHigh = na
+var int lastSwingHighIndex = na
+var float lastSwingLow = na
+var int lastSwingLowIndex = na
+var int brokenHigh = -1
+var int brokenLow = -1
+
+bool newH4 = onM5 and fromRoll % 240 == 0
+if newH4 and not na(blockOpen)
+    array.push(hHigh, blockHigh)
+    array.push(hLow, blockLow)
+    array.push(hClose, blockClose)
+    int n = array.size(hHigh)
+    int p = n - 1 - pivotLen
+    if p >= pivotLen
+        float ph = array.get(hHigh, p)
+        float pl = array.get(hLow, p)
+        bool pivotHigh = true
+        bool pivotLow = true
+        for k = 1 to pivotLen
+            if ph <= array.get(hHigh, p - k) or ph <= array.get(hHigh, p + k)
+                pivotHigh := false
+            if pl >= array.get(hLow, p - k) or pl >= array.get(hLow, p + k)
+                pivotLow := false
+        if pivotHigh
+            array.push(shIndex, p)
+            array.push(shPrice, ph)
+            lastSwingHigh := ph
+            lastSwingHighIndex := p
+        if pivotLow
+            array.push(slIndex, p)
+            array.push(slPrice, pl)
+            lastSwingLow := pl
+            lastSwingLowIndex := p
+    float closed = array.get(hClose, n - 1)
+    if not na(lastSwingHigh) and n - 1 > lastSwingHighIndex and closed > lastSwingHigh and lastSwingHighIndex != brokenHigh
+        float origin = na
+        if array.size(slIndex) > 0
+            for i = array.size(slIndex) - 1 to 0
+                if array.get(slIndex, i) < lastSwingHighIndex
+                    origin := array.get(slPrice, i)
+                    break
+        if not na(origin) and origin < lastSwingHigh
+            bias := 1
+            brokenHigh := lastSwingHighIndex
+    if not na(lastSwingLow) and n - 1 > lastSwingLowIndex and closed < lastSwingLow and lastSwingLowIndex != brokenLow
+        float origin = na
+        if array.size(shIndex) > 0
+            for i = array.size(shIndex) - 1 to 0
+                if array.get(shIndex, i) < lastSwingLowIndex
+                    origin := array.get(shPrice, i)
+                    break
+        if not na(origin) and origin > lastSwingLow
+            bias := -1
+            brokenLow := lastSwingLowIndex
+
+if newH4 or na(blockOpen)
+    blockOpen := open
+    blockHigh := high
+    blockLow := low
+    blockClose := close
+else
+    blockHigh := math.max(blockHigh, high)
+    blockLow := math.min(blockLow, low)
+    blockClose := close
+
+// ── London 02:00–05:00 New York, locked once the session ends ─────────────
+var float londonHigh = na
+var float londonLow = na
+var bool londonReady = false
+var int londonDay = na
+// 17:00 New York starts the next forex date, so yesterday's London range is done.
+if fromRoll == 0
+    londonHigh := na
+    londonLow := na
+    londonReady := false
+    londonDay := na
+if (na(londonDay) or today != londonDay) and minuteOfDay < 17 * 60
+    londonDay := today
+    londonHigh := na
+    londonLow := na
+    londonReady := false
+if minuteOfDay >= 120 and minuteOfDay < 300
+    londonHigh := na(londonHigh) ? high : math.max(londonHigh, high)
+    londonLow := na(londonLow) ? low : math.min(londonLow, low)
+if minuteOfDay >= 300 and not londonReady and not na(londonHigh)
+    londonReady := true
+
+plot(londonReady ? londonHigh : na, "London high", color=color.new(#C6A15B, 0), style=plot.style_linebr, linewidth=1)
+plot(londonReady ? londonLow : na, "London low", color=color.new(#C6A15B, 0), style=plot.style_linebr, linewidth=1)
+
+// ── Sweep, then the CISD close ────────────────────────────────────────────
+// CISD is the open of the first candle in the final consecutive run into the sweep.
+cisdOpen(int direction) =>
+    float level = na
+    int start = (close - open) * direction < 0 ? 0 : 1
+    bool run = start == 0 or (close[1] - open[1]) * direction < 0
+    if run
+        int k = start
+        while k + 1 < 40 and (close[k + 1] - open[k + 1]) * direction < 0
+            k += 1
+        level := open[k]
+    level
+
+var int pendDir = 0
+var float pendExtreme = na
+var float pendCisd = na
+var int tradedDay = na
+bool flatNow = minuteOfDay >= flatMinute and minuteOfDay < 17 * 60
+
+if flatNow and strategy.position_size != 0
+    strategy.close_all(comment="Flat 16:55")
+
+if not onM5 or minuteOfDay >= 610
+    pendDir := 0
+
+bool entered = false
+if onM5 and barstate.isconfirmed and strategy.position_size == 0 and tradedDay != today and weekdayOk and londonReady and bias != 0
+    bool inWindow = minuteOfDay >= windowStart and minuteOfDay < windowEnd
+    bool sweepLong = low < londonLow and close > londonLow
+    bool sweepShort = high > londonHigh and close < londonHigh
+    if pendDir == 0 and inWindow
+        if bias == 1 and sweepLong
+            float level = cisdOpen(1)
+            if not na(level)
+                pendDir := 1
+                pendExtreme := low
+                pendCisd := level
+        else if bias == -1 and sweepShort
+            float level = cisdOpen(-1)
+            if not na(level)
+                pendDir := -1
+                pendExtreme := high
+                pendCisd := level
+    if pendDir == 1
+        if low < pendExtreme
+            pendDir := 0
+        else if close > pendCisd
+            float stop = pendExtreme - syminfo.mintick
+            float risk = close - stop
+            if risk > minRisk
+                float target = close + risk * rewardR
+                strategy.entry("Sweep", strategy.long, comment="CISD close")
+                strategy.exit("Sweep exit", from_entry="Sweep", stop=stop, limit=target)
+                tradedDay := today
+                entered := true
+            pendDir := 0
+    else if pendDir == -1
+        if high > pendExtreme
+            pendDir := 0
+        else if close < pendCisd
+            float stop = pendExtreme + syminfo.mintick
+            float risk = stop - close
+            if risk > minRisk
+                float target = close - risk * rewardR
+                strategy.entry("Sweep", strategy.short, comment="CISD close")
+                strategy.exit("Sweep exit", from_entry="Sweep", stop=stop, limit=target)
+                tradedDay := today
+                entered := true
+            pendDir := 0
+
+plotshape(entered and bias == 1, title="Long", style=shape.triangleup, location=location.belowbar, color=color.new(#1F8A70, 0), size=size.tiny)
+plotshape(entered and bias == -1, title="Short", style=shape.triangledown, location=location.abovebar, color=color.new(#B42318, 0), size=size.tiny)
+
+var table board = table.new(position.top_right, 2, 5, bgcolor=color.new(#12181F, 10), frame_color=color.new(#2C3A48, 0), frame_width=1)
+if barstate.islast and onM5
+    table.cell(board, 0, 0, "ICT Sweep", text_color=#E7EEF6, text_size=size.small)
+    table.cell(board, 1, 0, bias == 1 ? "H4 up" : bias == -1 ? "H4 down" : "H4 flat", text_color=#E7EEF6, text_size=size.small)
+    table.cell(board, 0, 1, "London", text_color=#9AA8B5, text_size=size.small)
+    table.cell(board, 1, 1, londonReady ? str.tostring(londonHigh, format.mintick) + " / " + str.tostring(londonLow, format.mintick) : "building", text_color=#E7EEF6, text_size=size.small)
+    table.cell(board, 0, 2, "Day", text_color=#9AA8B5, text_size=size.small)
+    table.cell(board, 1, 2, weekdayOk ? "allowed" : "skip", text_color=#E7EEF6, text_size=size.small)
+    table.cell(board, 0, 3, "Window", text_color=#9AA8B5, text_size=size.small)
+    table.cell(board, 1, 3, "08:30–09:30 NY", text_color=#E7EEF6, text_size=size.small)
+    table.cell(board, 0, 4, "Target", text_color=#9AA8B5, text_size=size.small)
+    table.cell(board, 1, 4, str.tostring(rewardR, "#.##") + "R", text_color=#E7EEF6, text_size=size.small)
+
+alertcondition(entered and bias == 1, "ICT Sweep long", "ICT Sweep long")
+alertcondition(entered and bias == -1, "ICT Sweep short", "ICT Sweep short")

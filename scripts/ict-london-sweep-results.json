@@ -1,0 +1,1814 @@
+{
+  "source": "Dukascopy Bank BID XAUUSD 1-minute candles",
+  "source_url": "http://datafeed.dukascopy.com/datafeed/XAUUSD/",
+  "playbook": "https://xauusd-ict-sweep-playbook.radiar.chatgpt.site",
+  "cost": "0.30 USD spread charged on entry against the bid series. Stop and target fill on the bid.",
+  "win_definition": "Win means net R > 0 after spread. A flat or losing time-exit counts as a loss. Same-minute stop and target counts as a stop.",
+  "selection": "strict gate (train n>=30 and validation n>=12) matched nothing. Second gate, still blind to 2026: train win>=70% n>=20 avgR>0, validation win>=70% n>=6 avgR>0, ranked by validation expectancy",
+  "splits": {
+    "train": "2023-01-01..2024-12-31",
+    "validation": "2025",
+    "holdout": "2026"
+  },
+  "bars": 1900800,
+  "first": "2023-01-01",
+  "last": "2026-11-30",
+  "published": {
+    "name": "published",
+    "key": "p2|w530-550|retest|pdh|rr3.0|h41|fvg1|disc1|flat660|wdall|sp0.3|strong0",
+    "deviations": 0,
+    "rules": {
+      "name": "published",
+      "pivot": 2,
+      "window": [
+        530,
+        550
+      ],
+      "entry": "retest",
+      "target": "pdh",
+      "min_rr": 3.0,
+      "require_h4": true,
+      "require_fvg": true,
+      "require_discount": true,
+      "flat_minute": 660,
+      "weekdays": null,
+      "spread": 0.3,
+      "strong_close": false
+    },
+    "train": {
+      "n": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "avg_r": 0.0,
+      "total_r": 0.0,
+      "pf": 0.0,
+      "max_dd_r": 0.0,
+      "avg_win_r": 0.0,
+      "avg_loss_r": 0.0
+    },
+    "validation_2025": {
+      "n": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "avg_r": 0.0,
+      "total_r": 0.0,
+      "pf": 0.0,
+      "max_dd_r": 0.0,
+      "avg_win_r": 0.0,
+      "avg_loss_r": 0.0
+    },
+    "reasons": {
+      "no_prev": 1,
+      "bias": 2,
+      "sweep": 1205,
+      "london": 52,
+      "fvg_touch": 77,
+      "fvg": 31
+    },
+    "holdout_2026": {
+      "n": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "avg_r": 0.0,
+      "total_r": 0.0,
+      "pf": 0.0,
+      "max_dd_r": 0.0,
+      "avg_win_r": 0.0,
+      "avg_loss_r": 0.0
+    },
+    "full": {
+      "n": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "avg_r": 0.0,
+      "total_r": 0.0,
+      "pf": 0.0,
+      "max_dd_r": 0.0,
+      "avg_win_r": 0.0,
+      "avg_loss_r": 0.0
+    },
+    "trades": [],
+    "monthly": [],
+    "wilson95": {
+      "train": [
+        0.0,
+        0.0
+      ],
+      "validation_2025": [
+        0.0,
+        0.0
+      ],
+      "holdout_2026": [
+        0.0,
+        0.0
+      ],
+      "full": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "chosen": {
+    "name": "no_fvg-r0.8",
+    "key": "p2|w510-570|close|r0.8|rr0.8|h41|fvg0|disc0|flat1015|wd23|sp0.3|strong0",
+    "deviations": 7,
+    "rules": {
+      "name": "no_fvg-r0.8",
+      "pivot": 2,
+      "window": [
+        510,
+        570
+      ],
+      "entry": "close",
+      "target": "r0.8",
+      "min_rr": 0.8,
+      "require_h4": true,
+      "require_fvg": false,
+      "require_discount": false,
+      "flat_minute": 1015,
+      "weekdays": [
+        2,
+        3
+      ],
+      "spread": 0.3,
+      "strong_close": false
+    },
+    "train": {
+      "n": 20,
+      "wins": 14,
+      "losses": 6,
+      "win_rate": 0.7,
+      "avg_r": 0.252,
+      "total_r": 5.04,
+      "pf": 1.84,
+      "max_dd_r": 2.0,
+      "avg_win_r": 0.789,
+      "avg_loss_r": -1.0
+    },
+    "validation_2025": {
+      "n": 6,
+      "wins": 5,
+      "losses": 1,
+      "win_rate": 0.8333,
+      "avg_r": 0.4002,
+      "total_r": 2.4,
+      "pf": 3.401,
+      "max_dd_r": 1.0,
+      "avg_win_r": 0.68,
+      "avg_loss_r": -1.0
+    },
+    "reasons": {
+      "weekday": 977,
+      "sweep": 262,
+      "rr": 17,
+      "filled": 33,
+      "cisd": 34,
+      "confirm": 24,
+      "extreme": 5,
+      "london": 16
+    },
+    "holdout_2026": {
+      "n": 7,
+      "wins": 5,
+      "losses": 2,
+      "win_rate": 0.7143,
+      "avg_r": 0.2857,
+      "total_r": 2.0,
+      "pf": 2.0,
+      "max_dd_r": 1.0,
+      "avg_win_r": 0.8,
+      "avg_loss_r": -1.0
+    },
+    "full": {
+      "n": 33,
+      "wins": 24,
+      "losses": 9,
+      "win_rate": 0.7273,
+      "avg_r": 0.2861,
+      "total_r": 9.44,
+      "pf": 2.049,
+      "max_dd_r": 2.0,
+      "avg_win_r": 0.768,
+      "avg_loss_r": -1.0
+    },
+    "trades": [
+      {
+        "day": "2023-01-25",
+        "ord": 738545,
+        "dir": "long",
+        "entry_ts": 1674656700,
+        "entry": 1927.685,
+        "stop": 1925.968,
+        "target": 1929.059,
+        "exit": 1929.059,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 1.717,
+        "when": {
+          "utc": "2023-01-25 14:25 UTC",
+          "ny": "2023-01-25 09:25 ET",
+          "tehran": "2023-01-25 17:55"
+        }
+      },
+      {
+        "day": "2023-01-26",
+        "ord": 738546,
+        "dir": "long",
+        "entry_ts": 1674741300,
+        "entry": 1938.048,
+        "stop": 1930.995,
+        "target": 1943.69,
+        "exit": 1930.995,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 7.053,
+        "when": {
+          "utc": "2023-01-26 13:55 UTC",
+          "ny": "2023-01-26 08:55 ET",
+          "tehran": "2023-01-26 17:25"
+        }
+      },
+      {
+        "day": "2023-03-30",
+        "ord": 738609,
+        "dir": "short",
+        "entry_ts": 1680180300,
+        "entry": 1968.195,
+        "stop": 1972.375,
+        "target": 1964.851,
+        "exit": 1964.851,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 4.18,
+        "when": {
+          "utc": "2023-03-30 12:45 UTC",
+          "ny": "2023-03-30 08:45 ET",
+          "tehran": "2023-03-30 16:15"
+        }
+      },
+      {
+        "day": "2023-04-27",
+        "ord": 738637,
+        "dir": "short",
+        "entry_ts": 1682598900,
+        "entry": 1991.065,
+        "stop": 2003.268,
+        "target": 1981.303,
+        "exit": 1981.303,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 12.203,
+        "when": {
+          "utc": "2023-04-27 12:35 UTC",
+          "ny": "2023-04-27 08:35 ET",
+          "tehran": "2023-04-27 16:05"
+        }
+      },
+      {
+        "day": "2023-05-03",
+        "ord": 738643,
+        "dir": "long",
+        "entry_ts": 1683117300,
+        "entry": 2013.368,
+        "stop": 2011.418,
+        "target": 2014.928,
+        "exit": 2011.418,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 1.95,
+        "when": {
+          "utc": "2023-05-03 12:35 UTC",
+          "ny": "2023-05-03 08:35 ET",
+          "tehran": "2023-05-03 16:05"
+        }
+      },
+      {
+        "day": "2023-05-24",
+        "ord": 738664,
+        "dir": "short",
+        "entry_ts": 1684933500,
+        "entry": 1978.915,
+        "stop": 1980.785,
+        "target": 1977.419,
+        "exit": 1977.419,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 1.87,
+        "when": {
+          "utc": "2023-05-24 13:05 UTC",
+          "ny": "2023-05-24 09:05 ET",
+          "tehran": "2023-05-24 16:35"
+        }
+      },
+      {
+        "day": "2023-07-13",
+        "ord": 738714,
+        "dir": "long",
+        "entry_ts": 1689253200,
+        "entry": 1957.718,
+        "stop": 1954.645,
+        "target": 1960.176,
+        "exit": 1960.176,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 3.073,
+        "when": {
+          "utc": "2023-07-13 13:00 UTC",
+          "ny": "2023-07-13 09:00 ET",
+          "tehran": "2023-07-13 16:30"
+        }
+      },
+      {
+        "day": "2023-09-07",
+        "ord": 738770,
+        "dir": "short",
+        "entry_ts": 1694090100,
+        "entry": 1916.035,
+        "stop": 1921.384,
+        "target": 1911.756,
+        "exit": 1921.384,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 5.349,
+        "when": {
+          "utc": "2023-09-07 12:35 UTC",
+          "ny": "2023-09-07 08:35 ET",
+          "tehran": "2023-09-07 16:05"
+        }
+      },
+      {
+        "day": "2023-09-13",
+        "ord": 738776,
+        "dir": "short",
+        "entry_ts": 1694608500,
+        "entry": 1907.505,
+        "stop": 1913.888,
+        "target": 1902.399,
+        "exit": 1913.888,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 6.383,
+        "when": {
+          "utc": "2023-09-13 12:35 UTC",
+          "ny": "2023-09-13 08:35 ET",
+          "tehran": "2023-09-13 16:05"
+        }
+      },
+      {
+        "day": "2023-11-02",
+        "ord": 738826,
+        "dir": "short",
+        "entry_ts": 1698931200,
+        "entry": 1987.325,
+        "stop": 1989.798,
+        "target": 1985.347,
+        "exit": 1985.347,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 2.473,
+        "when": {
+          "utc": "2023-11-02 13:20 UTC",
+          "ny": "2023-11-02 09:20 ET",
+          "tehran": "2023-11-02 16:50"
+        }
+      },
+      {
+        "day": "2023-11-22",
+        "ord": 738846,
+        "dir": "long",
+        "entry_ts": 1700662200,
+        "entry": 2000.195,
+        "stop": 1998.445,
+        "target": 2001.595,
+        "exit": 2001.595,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 1.75,
+        "when": {
+          "utc": "2023-11-22 14:10 UTC",
+          "ny": "2023-11-22 09:10 ET",
+          "tehran": "2023-11-22 17:40"
+        }
+      },
+      {
+        "day": "2023-12-14",
+        "ord": 738868,
+        "dir": "long",
+        "entry_ts": 1702561500,
+        "entry": 2033.785,
+        "stop": 2027.435,
+        "target": 2038.865,
+        "exit": 2038.865,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 6.35,
+        "when": {
+          "utc": "2023-12-14 13:45 UTC",
+          "ny": "2023-12-14 08:45 ET",
+          "tehran": "2023-12-14 17:15"
+        }
+      },
+      {
+        "day": "2023-12-21",
+        "ord": 738875,
+        "dir": "long",
+        "entry_ts": 1703165700,
+        "entry": 2040.398,
+        "stop": 2032.018,
+        "target": 2047.102,
+        "exit": 2045.758,
+        "r": 0.6396,
+        "reason": "time",
+        "risk": 8.38,
+        "when": {
+          "utc": "2023-12-21 13:35 UTC",
+          "ny": "2023-12-21 08:35 ET",
+          "tehran": "2023-12-21 17:05"
+        }
+      },
+      {
+        "day": "2024-02-14",
+        "ord": 738930,
+        "dir": "short",
+        "entry_ts": 1707918600,
+        "entry": 1989.305,
+        "stop": 1993.138,
+        "target": 1986.239,
+        "exit": 1986.239,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 3.833,
+        "when": {
+          "utc": "2024-02-14 13:50 UTC",
+          "ny": "2024-02-14 08:50 ET",
+          "tehran": "2024-02-14 17:20"
+        }
+      },
+      {
+        "day": "2024-04-25",
+        "ord": 739001,
+        "dir": "short",
+        "entry_ts": 1714048500,
+        "entry": 2324.935,
+        "stop": 2331.875,
+        "target": 2319.383,
+        "exit": 2331.875,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 6.94,
+        "when": {
+          "utc": "2024-04-25 12:35 UTC",
+          "ny": "2024-04-25 08:35 ET",
+          "tehran": "2024-04-25 16:05"
+        }
+      },
+      {
+        "day": "2024-05-23",
+        "ord": 739029,
+        "dir": "short",
+        "entry_ts": 1716467700,
+        "entry": 2362.908,
+        "stop": 2367.455,
+        "target": 2359.27,
+        "exit": 2367.455,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 4.547,
+        "when": {
+          "utc": "2024-05-23 12:35 UTC",
+          "ny": "2024-05-23 08:35 ET",
+          "tehran": "2024-05-23 16:05"
+        }
+      },
+      {
+        "day": "2024-06-19",
+        "ord": 739056,
+        "dir": "long",
+        "entry_ts": 1718802900,
+        "entry": 2329.305,
+        "stop": 2327.655,
+        "target": 2330.625,
+        "exit": 2330.625,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 1.65,
+        "when": {
+          "utc": "2024-06-19 13:15 UTC",
+          "ny": "2024-06-19 09:15 ET",
+          "tehran": "2024-06-19 16:45"
+        }
+      },
+      {
+        "day": "2024-07-11",
+        "ord": 739078,
+        "dir": "long",
+        "entry_ts": 1720701300,
+        "entry": 2399.795,
+        "stop": 2377.658,
+        "target": 2417.505,
+        "exit": 2417.505,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 22.137,
+        "when": {
+          "utc": "2024-07-11 12:35 UTC",
+          "ny": "2024-07-11 08:35 ET",
+          "tehran": "2024-07-11 16:05"
+        }
+      },
+      {
+        "day": "2024-10-02",
+        "ord": 739161,
+        "dir": "long",
+        "entry_ts": 1727872500,
+        "entry": 2651.465,
+        "stop": 2644.945,
+        "target": 2656.681,
+        "exit": 2656.681,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 6.52,
+        "when": {
+          "utc": "2024-10-02 12:35 UTC",
+          "ny": "2024-10-02 08:35 ET",
+          "tehran": "2024-10-02 16:05"
+        }
+      },
+      {
+        "day": "2024-10-09",
+        "ord": 739168,
+        "dir": "short",
+        "entry_ts": 1728479100,
+        "entry": 2617.318,
+        "stop": 2620.588,
+        "target": 2614.702,
+        "exit": 2614.702,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 3.27,
+        "when": {
+          "utc": "2024-10-09 13:05 UTC",
+          "ny": "2024-10-09 09:05 ET",
+          "tehran": "2024-10-09 16:35"
+        }
+      },
+      {
+        "day": "2025-02-12",
+        "ord": 739294,
+        "dir": "long",
+        "entry_ts": 1739369400,
+        "entry": 2886.715,
+        "stop": 2882.005,
+        "target": 2890.483,
+        "exit": 2890.483,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 4.71,
+        "when": {
+          "utc": "2025-02-12 14:10 UTC",
+          "ny": "2025-02-12 09:10 ET",
+          "tehran": "2025-02-12 17:40"
+        }
+      },
+      {
+        "day": "2025-03-12",
+        "ord": 739322,
+        "dir": "long",
+        "entry_ts": 1741787700,
+        "entry": 2917.025,
+        "stop": 2905.745,
+        "target": 2926.049,
+        "exit": 2926.049,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 11.28,
+        "when": {
+          "utc": "2025-03-12 13:55 UTC",
+          "ny": "2025-03-12 09:55 ET",
+          "tehran": "2025-03-12 17:25"
+        }
+      },
+      {
+        "day": "2025-07-10",
+        "ord": 739442,
+        "dir": "long",
+        "entry_ts": 1752151200,
+        "entry": 3323.535,
+        "stop": 3317.965,
+        "target": 3327.991,
+        "exit": 3327.991,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 5.57,
+        "when": {
+          "utc": "2025-07-10 12:40 UTC",
+          "ny": "2025-07-10 08:40 ET",
+          "tehran": "2025-07-10 16:10"
+        }
+      },
+      {
+        "day": "2025-09-25",
+        "ord": 739519,
+        "dir": "long",
+        "entry_ts": 1758806400,
+        "entry": 3742.285,
+        "stop": 3732.085,
+        "target": 3750.445,
+        "exit": 3732.085,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 10.2,
+        "when": {
+          "utc": "2025-09-25 13:20 UTC",
+          "ny": "2025-09-25 09:20 ET",
+          "tehran": "2025-09-25 16:50"
+        }
+      },
+      {
+        "day": "2025-10-15",
+        "ord": 739539,
+        "dir": "long",
+        "entry_ts": 1760537100,
+        "entry": 4201.585,
+        "stop": 4175.769,
+        "target": 4222.238,
+        "exit": 4206.785,
+        "r": 0.2014,
+        "reason": "time",
+        "risk": 25.816,
+        "when": {
+          "utc": "2025-10-15 14:05 UTC",
+          "ny": "2025-10-15 10:05 ET",
+          "tehran": "2025-10-15 17:35"
+        }
+      },
+      {
+        "day": "2025-12-11",
+        "ord": 739596,
+        "dir": "long",
+        "entry_ts": 1765460400,
+        "entry": 4216.745,
+        "stop": 4209.165,
+        "target": 4222.809,
+        "exit": 4222.809,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 7.58,
+        "when": {
+          "utc": "2025-12-11 13:40 UTC",
+          "ny": "2025-12-11 08:40 ET",
+          "tehran": "2025-12-11 17:10"
+        }
+      },
+      {
+        "day": "2026-01-07",
+        "ord": 739623,
+        "dir": "long",
+        "entry_ts": 1767792900,
+        "entry": 4443.525,
+        "stop": 4440.915,
+        "target": 4445.613,
+        "exit": 4440.915,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 2.61,
+        "when": {
+          "utc": "2026-01-07 13:35 UTC",
+          "ny": "2026-01-07 08:35 ET",
+          "tehran": "2026-01-07 17:05"
+        }
+      },
+      {
+        "day": "2026-01-08",
+        "ord": 739624,
+        "dir": "long",
+        "entry_ts": 1767882000,
+        "entry": 4427.435,
+        "stop": 4418.905,
+        "target": 4434.259,
+        "exit": 4434.259,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 8.53,
+        "when": {
+          "utc": "2026-01-08 14:20 UTC",
+          "ny": "2026-01-08 09:20 ET",
+          "tehran": "2026-01-08 17:50"
+        }
+      },
+      {
+        "day": "2026-01-22",
+        "ord": 739638,
+        "dir": "long",
+        "entry_ts": 1769092500,
+        "entry": 4842.425,
+        "stop": 4810.525,
+        "target": 4867.945,
+        "exit": 4867.945,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 31.9,
+        "when": {
+          "utc": "2026-01-22 14:35 UTC",
+          "ny": "2026-01-22 09:35 ET",
+          "tehran": "2026-01-22 18:05"
+        }
+      },
+      {
+        "day": "2026-02-05",
+        "ord": 739652,
+        "dir": "long",
+        "entry_ts": 1770298500,
+        "entry": 4862.308,
+        "stop": 4840.425,
+        "target": 4879.814,
+        "exit": 4840.425,
+        "r": -1.0,
+        "reason": "stop",
+        "risk": 21.883,
+        "when": {
+          "utc": "2026-02-05 13:35 UTC",
+          "ny": "2026-02-05 08:35 ET",
+          "tehran": "2026-02-05 17:05"
+        }
+      },
+      {
+        "day": "2026-03-04",
+        "ord": 739679,
+        "dir": "short",
+        "entry_ts": 1772632500,
+        "entry": 5181.635,
+        "stop": 5189.715,
+        "target": 5175.171,
+        "exit": 5175.171,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 8.08,
+        "when": {
+          "utc": "2026-03-04 13:55 UTC",
+          "ny": "2026-03-04 08:55 ET",
+          "tehran": "2026-03-04 17:25"
+        }
+      },
+      {
+        "day": "2026-11-05",
+        "ord": 739925,
+        "dir": "long",
+        "entry_ts": 1793886000,
+        "entry": 4120.305,
+        "stop": 4113.165,
+        "target": 4126.017,
+        "exit": 4126.017,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 7.14,
+        "when": {
+          "utc": "2026-11-05 13:40 UTC",
+          "ny": "2026-11-05 08:40 ET",
+          "tehran": "2026-11-05 17:10"
+        }
+      },
+      {
+        "day": "2026-11-18",
+        "ord": 739938,
+        "dir": "short",
+        "entry_ts": 1795012500,
+        "entry": 3769.848,
+        "stop": 3790.345,
+        "target": 3753.45,
+        "exit": 3753.45,
+        "r": 0.8,
+        "reason": "target",
+        "risk": 20.497,
+        "when": {
+          "utc": "2026-11-18 14:35 UTC",
+          "ny": "2026-11-18 09:35 ET",
+          "tehran": "2026-11-18 18:05"
+        }
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2023-01",
+        "n": 2,
+        "win_rate": 0.5,
+        "total_r": -0.2
+      },
+      {
+        "month": "2023-03",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2023-04",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2023-05",
+        "n": 2,
+        "win_rate": 0.5,
+        "total_r": -0.2
+      },
+      {
+        "month": "2023-07",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2023-09",
+        "n": 2,
+        "win_rate": 0.0,
+        "total_r": -2.0
+      },
+      {
+        "month": "2023-11",
+        "n": 2,
+        "win_rate": 1.0,
+        "total_r": 1.6
+      },
+      {
+        "month": "2023-12",
+        "n": 2,
+        "win_rate": 1.0,
+        "total_r": 1.44
+      },
+      {
+        "month": "2024-02",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2024-04",
+        "n": 1,
+        "win_rate": 0.0,
+        "total_r": -1.0
+      },
+      {
+        "month": "2024-05",
+        "n": 1,
+        "win_rate": 0.0,
+        "total_r": -1.0
+      },
+      {
+        "month": "2024-06",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2024-07",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2024-10",
+        "n": 2,
+        "win_rate": 1.0,
+        "total_r": 1.6
+      },
+      {
+        "month": "2025-02",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2025-03",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2025-07",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2025-09",
+        "n": 1,
+        "win_rate": 0.0,
+        "total_r": -1.0
+      },
+      {
+        "month": "2025-10",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.2
+      },
+      {
+        "month": "2025-12",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2026-01",
+        "n": 3,
+        "win_rate": 0.667,
+        "total_r": 0.6
+      },
+      {
+        "month": "2026-02",
+        "n": 1,
+        "win_rate": 0.0,
+        "total_r": -1.0
+      },
+      {
+        "month": "2026-03",
+        "n": 1,
+        "win_rate": 1.0,
+        "total_r": 0.8
+      },
+      {
+        "month": "2026-11",
+        "n": 2,
+        "win_rate": 1.0,
+        "total_r": 1.6
+      }
+    ],
+    "wilson95": {
+      "train": [
+        0.481,
+        0.8545
+      ],
+      "validation_2025": [
+        0.4365,
+        0.9699
+      ],
+      "holdout_2026": [
+        0.3589,
+        0.9178
+      ],
+      "full": [
+        0.5578,
+        0.8493
+      ]
+    }
+  },
+  "spread_sensitivity": [
+    {
+      "spread": 0.2,
+      "train": {
+        "n": 20,
+        "wins": 14,
+        "losses": 6,
+        "win_rate": 0.7,
+        "avg_r": 0.253,
+        "total_r": 5.06,
+        "pf": 1.843,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.79,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 5,
+        "wins": 4,
+        "losses": 1,
+        "win_rate": 0.8,
+        "avg_r": 0.3212,
+        "total_r": 1.61,
+        "pf": 2.606,
+        "max_dd_r": 1.0,
+        "avg_win_r": 0.652,
+        "avg_loss_r": -1.0
+      },
+      "holdout_2026": {
+        "n": 7,
+        "wins": 4,
+        "losses": 3,
+        "win_rate": 0.5714,
+        "avg_r": 0.1068,
+        "total_r": 0.75,
+        "pf": 1.305,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.8,
+        "avg_loss_r": -0.817
+      },
+      "full": {
+        "n": 32,
+        "wins": 22,
+        "losses": 10,
+        "win_rate": 0.6875,
+        "avg_r": 0.2317,
+        "total_r": 7.41,
+        "pf": 1.784,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.767,
+        "avg_loss_r": -0.945
+      }
+    },
+    {
+      "spread": 0.3,
+      "train": {
+        "n": 20,
+        "wins": 14,
+        "losses": 6,
+        "win_rate": 0.7,
+        "avg_r": 0.252,
+        "total_r": 5.04,
+        "pf": 1.84,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.789,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 6,
+        "wins": 5,
+        "losses": 1,
+        "win_rate": 0.8333,
+        "avg_r": 0.4002,
+        "total_r": 2.4,
+        "pf": 3.401,
+        "max_dd_r": 1.0,
+        "avg_win_r": 0.68,
+        "avg_loss_r": -1.0
+      },
+      "holdout_2026": {
+        "n": 7,
+        "wins": 5,
+        "losses": 2,
+        "win_rate": 0.7143,
+        "avg_r": 0.2857,
+        "total_r": 2.0,
+        "pf": 2.0,
+        "max_dd_r": 1.0,
+        "avg_win_r": 0.8,
+        "avg_loss_r": -1.0
+      },
+      "full": {
+        "n": 33,
+        "wins": 24,
+        "losses": 9,
+        "win_rate": 0.7273,
+        "avg_r": 0.2861,
+        "total_r": 9.44,
+        "pf": 2.049,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.768,
+        "avg_loss_r": -1.0
+      }
+    },
+    {
+      "spread": 0.5,
+      "train": {
+        "n": 18,
+        "wins": 12,
+        "losses": 6,
+        "win_rate": 0.6667,
+        "avg_r": 0.189,
+        "total_r": 3.4,
+        "pf": 1.567,
+        "max_dd_r": 2.2,
+        "avg_win_r": 0.783,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 6,
+        "wins": 5,
+        "losses": 1,
+        "win_rate": 0.8333,
+        "avg_r": 0.3987,
+        "total_r": 2.39,
+        "pf": 3.392,
+        "max_dd_r": 1.0,
+        "avg_win_r": 0.678,
+        "avg_loss_r": -1.0
+      },
+      "holdout_2026": {
+        "n": 7,
+        "wins": 5,
+        "losses": 2,
+        "win_rate": 0.7143,
+        "avg_r": 0.2857,
+        "total_r": 2.0,
+        "pf": 2.0,
+        "max_dd_r": 1.0,
+        "avg_win_r": 0.8,
+        "avg_loss_r": -1.0
+      },
+      "full": {
+        "n": 31,
+        "wins": 22,
+        "losses": 9,
+        "win_rate": 0.7097,
+        "avg_r": 0.2514,
+        "total_r": 7.79,
+        "pf": 1.866,
+        "max_dd_r": 2.2,
+        "avg_win_r": 0.763,
+        "avg_loss_r": -1.0
+      }
+    }
+  ],
+  "train_leaders": [
+    {
+      "name": "sweep-r0.75",
+      "key": "p2|w530-550|close|r0.75|rr0.75|h40|fvg0|disc0|flat660|wdall|sp0.3|strong0",
+      "deviations": 5,
+      "rules": {
+        "name": "sweep-r0.75",
+        "pivot": 2,
+        "window": [
+          530,
+          550
+        ],
+        "entry": "close",
+        "target": "r0.75",
+        "min_rr": 0.75,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 660,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 39,
+        "wins": 28,
+        "losses": 11,
+        "win_rate": 0.7179,
+        "avg_r": 0.2778,
+        "total_r": 10.83,
+        "pf": 2.066,
+        "max_dd_r": 2.25,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.924
+      },
+      "validation_2025": {
+        "n": 7,
+        "wins": 2,
+        "losses": 5,
+        "win_rate": 0.2857,
+        "avg_r": -0.3335,
+        "total_r": -2.33,
+        "pf": 0.391,
+        "max_dd_r": 3.0,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.767
+      },
+      "reasons": {
+        "no_prev": 1,
+        "sweep": 1078,
+        "confirm": 50,
+        "london": 52,
+        "filled": 57,
+        "cisd": 67,
+        "rr": 37,
+        "extreme": 26
+      }
+    },
+    {
+      "name": "sweep-r0.75",
+      "key": "p3|w530-550|close|r0.75|rr0.75|h40|fvg0|disc0|flat660|wdall|sp0.3|strong0",
+      "deviations": 6,
+      "rules": {
+        "name": "sweep-r0.75",
+        "pivot": 3,
+        "window": [
+          530,
+          550
+        ],
+        "entry": "close",
+        "target": "r0.75",
+        "min_rr": 0.75,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 660,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 39,
+        "wins": 28,
+        "losses": 11,
+        "win_rate": 0.7179,
+        "avg_r": 0.2778,
+        "total_r": 10.83,
+        "pf": 2.066,
+        "max_dd_r": 2.25,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.924
+      },
+      "validation_2025": {
+        "n": 7,
+        "wins": 2,
+        "losses": 5,
+        "win_rate": 0.2857,
+        "avg_r": -0.3335,
+        "total_r": -2.33,
+        "pf": 0.391,
+        "max_dd_r": 3.0,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.767
+      },
+      "reasons": {
+        "no_prev": 1,
+        "sweep": 1078,
+        "confirm": 50,
+        "london": 52,
+        "filled": 57,
+        "cisd": 67,
+        "rr": 37,
+        "extreme": 26
+      }
+    },
+    {
+      "name": "sweep-r0.75",
+      "key": "p2|w530-550|close|r0.75|rr0.75|h40|fvg0|disc0|flat1015|wdall|sp0.3|strong0",
+      "deviations": 6,
+      "rules": {
+        "name": "sweep-r0.75",
+        "pivot": 2,
+        "window": [
+          530,
+          550
+        ],
+        "entry": "close",
+        "target": "r0.75",
+        "min_rr": 0.75,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 39,
+        "wins": 28,
+        "losses": 11,
+        "win_rate": 0.7179,
+        "avg_r": 0.2564,
+        "total_r": 10.0,
+        "pf": 1.909,
+        "max_dd_r": 2.5,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 7,
+        "wins": 2,
+        "losses": 5,
+        "win_rate": 0.2857,
+        "avg_r": -0.3802,
+        "total_r": -2.66,
+        "pf": 0.36,
+        "max_dd_r": 3.25,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.832
+      },
+      "reasons": {
+        "no_prev": 1,
+        "sweep": 1078,
+        "confirm": 50,
+        "london": 52,
+        "filled": 57,
+        "cisd": 67,
+        "rr": 37,
+        "extreme": 26
+      }
+    },
+    {
+      "name": "sweep-r0.75",
+      "key": "p3|w530-550|close|r0.75|rr0.75|h40|fvg0|disc0|flat1015|wdall|sp0.3|strong0",
+      "deviations": 7,
+      "rules": {
+        "name": "sweep-r0.75",
+        "pivot": 3,
+        "window": [
+          530,
+          550
+        ],
+        "entry": "close",
+        "target": "r0.75",
+        "min_rr": 0.75,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 39,
+        "wins": 28,
+        "losses": 11,
+        "win_rate": 0.7179,
+        "avg_r": 0.2564,
+        "total_r": 10.0,
+        "pf": 1.909,
+        "max_dd_r": 2.5,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 7,
+        "wins": 2,
+        "losses": 5,
+        "win_rate": 0.2857,
+        "avg_r": -0.3802,
+        "total_r": -2.66,
+        "pf": 0.36,
+        "max_dd_r": 3.25,
+        "avg_win_r": 0.75,
+        "avg_loss_r": -0.832
+      },
+      "reasons": {
+        "no_prev": 1,
+        "sweep": 1078,
+        "confirm": 50,
+        "london": 52,
+        "filled": 57,
+        "cisd": 67,
+        "rr": 37,
+        "extreme": 26
+      }
+    },
+    {
+      "name": "focused",
+      "key": "p3|w510-570|close|r0.8|rr0.8|h41|fvg0|disc0|flat1015|wdall|sp0.3|strong1",
+      "deviations": 7,
+      "rules": {
+        "name": "focused",
+        "pivot": 3,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.8",
+        "min_rr": 0.8,
+        "require_h4": true,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": true
+      },
+      "train": {
+        "n": 38,
+        "wins": 27,
+        "losses": 11,
+        "win_rate": 0.7105,
+        "avg_r": 0.262,
+        "total_r": 9.95,
+        "pf": 1.905,
+        "max_dd_r": 4.2,
+        "avg_win_r": 0.776,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 9,
+        "wins": 5,
+        "losses": 4,
+        "win_rate": 0.5556,
+        "avg_r": -0.0665,
+        "total_r": -0.6,
+        "pf": 0.85,
+        "max_dd_r": 2.8,
+        "avg_win_r": 0.68,
+        "avg_loss_r": -1.0
+      },
+      "reasons": {
+        "no_prev": 1,
+        "bias": 2,
+        "sweep": 1051,
+        "rr": 38,
+        "london": 52,
+        "filled": 60,
+        "weak_close": 31,
+        "confirm": 51,
+        "cisd": 72,
+        "extreme": 10
+      }
+    },
+    {
+      "name": "focused",
+      "key": "p3|w510-570|close|r0.8|rr0.8|h41|fvg0|disc0|flat660|wdall|sp0.3|strong1",
+      "deviations": 6,
+      "rules": {
+        "name": "focused",
+        "pivot": 3,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.8",
+        "min_rr": 0.8,
+        "require_h4": true,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 660,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": true
+      },
+      "train": {
+        "n": 38,
+        "wins": 27,
+        "losses": 11,
+        "win_rate": 0.7105,
+        "avg_r": 0.2404,
+        "total_r": 9.13,
+        "pf": 1.83,
+        "max_dd_r": 4.2,
+        "avg_win_r": 0.746,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 9,
+        "wins": 4,
+        "losses": 5,
+        "win_rate": 0.4444,
+        "avg_r": -0.1242,
+        "total_r": -1.12,
+        "pf": 0.716,
+        "max_dd_r": 2.93,
+        "avg_win_r": 0.703,
+        "avg_loss_r": -0.786
+      },
+      "reasons": {
+        "no_prev": 1,
+        "bias": 2,
+        "sweep": 1051,
+        "rr": 38,
+        "london": 52,
+        "filled": 60,
+        "weak_close": 31,
+        "confirm": 51,
+        "cisd": 72,
+        "extreme": 10
+      }
+    },
+    {
+      "name": "no_fvg-r0.8",
+      "key": "p3|w510-570|close|r0.8|rr0.8|h41|fvg0|disc0|flat1015|wdall|sp0.3|strong0",
+      "deviations": 7,
+      "rules": {
+        "name": "no_fvg-r0.8",
+        "pivot": 3,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.8",
+        "min_rr": 0.8,
+        "require_h4": true,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 53,
+        "wins": 37,
+        "losses": 16,
+        "win_rate": 0.6981,
+        "avg_r": 0.2319,
+        "total_r": 12.29,
+        "pf": 1.768,
+        "max_dd_r": 2.6,
+        "avg_win_r": 0.765,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 12,
+        "wins": 7,
+        "losses": 5,
+        "win_rate": 0.5833,
+        "avg_r": 0.0001,
+        "total_r": 0.0,
+        "pf": 1.0,
+        "max_dd_r": 3.0,
+        "avg_win_r": 0.714,
+        "avg_loss_r": -1.0
+      },
+      "reasons": {
+        "no_prev": 1,
+        "bias": 2,
+        "sweep": 1051,
+        "rr": 46,
+        "london": 52,
+        "filled": 83,
+        "confirm": 51,
+        "cisd": 72,
+        "extreme": 10
+      }
+    },
+    {
+      "name": "no_fvg-r0.8",
+      "key": "p3|w510-570|close|r0.8|rr0.8|h41|fvg0|disc0|flat660|wdall|sp0.3|strong0",
+      "deviations": 6,
+      "rules": {
+        "name": "no_fvg-r0.8",
+        "pivot": 3,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.8",
+        "min_rr": 0.8,
+        "require_h4": true,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 660,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 53,
+        "wins": 37,
+        "losses": 16,
+        "win_rate": 0.6981,
+        "avg_r": 0.219,
+        "total_r": 11.61,
+        "pf": 1.725,
+        "max_dd_r": 2.6,
+        "avg_win_r": 0.746,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 12,
+        "wins": 6,
+        "losses": 6,
+        "win_rate": 0.5,
+        "avg_r": -0.0432,
+        "total_r": -0.52,
+        "pf": 0.895,
+        "max_dd_r": 3.13,
+        "avg_win_r": 0.735,
+        "avg_loss_r": -0.822
+      },
+      "reasons": {
+        "no_prev": 1,
+        "bias": 2,
+        "sweep": 1051,
+        "rr": 46,
+        "london": 52,
+        "filled": 83,
+        "confirm": 51,
+        "cisd": 72,
+        "extreme": 10
+      }
+    },
+    {
+      "name": "focused",
+      "key": "p2|w510-570|close|r0.75|rr0.75|h41|fvg0|disc0|flat1015|wdall|sp0.3|strong1",
+      "deviations": 6,
+      "rules": {
+        "name": "focused",
+        "pivot": 2,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.75",
+        "min_rr": 0.75,
+        "require_h4": true,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": true
+      },
+      "train": {
+        "n": 42,
+        "wins": 29,
+        "losses": 13,
+        "win_rate": 0.6905,
+        "avg_r": 0.1804,
+        "total_r": 7.57,
+        "pf": 1.611,
+        "max_dd_r": 3.0,
+        "avg_win_r": 0.688,
+        "avg_loss_r": -0.953
+      },
+      "validation_2025": {
+        "n": 8,
+        "wins": 3,
+        "losses": 5,
+        "win_rate": 0.375,
+        "avg_r": -0.4123,
+        "total_r": -3.3,
+        "pf": 0.34,
+        "max_dd_r": 4.05,
+        "avg_win_r": 0.567,
+        "avg_loss_r": -1.0
+      },
+      "reasons": {
+        "no_prev": 1,
+        "bias": 2,
+        "sweep": 1052,
+        "confirm": 54,
+        "filled": 64,
+        "london": 52,
+        "weak_close": 30,
+        "cisd": 69,
+        "extreme": 11,
+        "rr": 33
+      }
+    },
+    {
+      "name": "sweep-r0.6",
+      "key": "p2|w510-570|close|r0.6|rr0.6|h40|fvg0|disc0|flat1015|wd23|sp0.3|strong0",
+      "deviations": 8,
+      "rules": {
+        "name": "sweep-r0.6",
+        "pivot": 2,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.6",
+        "min_rr": 0.6,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": [
+          2,
+          3
+        ],
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 38,
+        "wins": 26,
+        "losses": 12,
+        "win_rate": 0.6842,
+        "avg_r": 0.079,
+        "total_r": 3.0,
+        "pf": 1.25,
+        "max_dd_r": 4.4,
+        "avg_win_r": 0.577,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 8,
+        "wins": 5,
+        "losses": 3,
+        "win_rate": 0.625,
+        "avg_r": -0.0498,
+        "total_r": -0.4,
+        "pf": 0.867,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.52,
+        "avg_loss_r": -1.0
+      },
+      "reasons": {
+        "weekday": 977,
+        "sweep": 178,
+        "filled": 62,
+        "confirm": 36,
+        "cisd": 52,
+        "rr": 38,
+        "extreme": 9,
+        "london": 16
+      }
+    },
+    {
+      "name": "sweep-r0.6",
+      "key": "p3|w510-570|close|r0.6|rr0.6|h40|fvg0|disc0|flat1015|wd23|sp0.3|strong0",
+      "deviations": 9,
+      "rules": {
+        "name": "sweep-r0.6",
+        "pivot": 3,
+        "window": [
+          510,
+          570
+        ],
+        "entry": "close",
+        "target": "r0.6",
+        "min_rr": 0.6,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 1015,
+        "weekdays": [
+          2,
+          3
+        ],
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 38,
+        "wins": 26,
+        "losses": 12,
+        "win_rate": 0.6842,
+        "avg_r": 0.079,
+        "total_r": 3.0,
+        "pf": 1.25,
+        "max_dd_r": 4.4,
+        "avg_win_r": 0.577,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 8,
+        "wins": 5,
+        "losses": 3,
+        "win_rate": 0.625,
+        "avg_r": -0.0498,
+        "total_r": -0.4,
+        "pf": 0.867,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.52,
+        "avg_loss_r": -1.0
+      },
+      "reasons": {
+        "weekday": 977,
+        "sweep": 178,
+        "filled": 62,
+        "confirm": 36,
+        "cisd": 52,
+        "rr": 38,
+        "extreme": 9,
+        "london": 16
+      }
+    },
+    {
+      "name": "sweep-r0.6",
+      "key": "p2|w530-550|close|r0.6|rr0.6|h40|fvg0|disc0|flat660|wdall|sp0.3|strong0",
+      "deviations": 5,
+      "rules": {
+        "name": "sweep-r0.6",
+        "pivot": 2,
+        "window": [
+          530,
+          550
+        ],
+        "entry": "close",
+        "target": "r0.6",
+        "min_rr": 0.6,
+        "require_h4": false,
+        "require_fvg": false,
+        "require_discount": false,
+        "flat_minute": 660,
+        "weekdays": null,
+        "spread": 0.3,
+        "strong_close": false
+      },
+      "train": {
+        "n": 34,
+        "wins": 23,
+        "losses": 11,
+        "win_rate": 0.6765,
+        "avg_r": 0.0824,
+        "total_r": 2.8,
+        "pf": 1.255,
+        "max_dd_r": 3.4,
+        "avg_win_r": 0.6,
+        "avg_loss_r": -1.0
+      },
+      "validation_2025": {
+        "n": 9,
+        "wins": 5,
+        "losses": 4,
+        "win_rate": 0.5556,
+        "avg_r": -0.0642,
+        "total_r": -0.58,
+        "pf": 0.838,
+        "max_dd_r": 2.0,
+        "avg_win_r": 0.6,
+        "avg_loss_r": -0.895
+      },
+      "reasons": {
+        "no_prev": 1,
+        "sweep": 1078,
+        "confirm": 50,
+        "london": 52,
+        "rr": 37,
+        "cisd": 67,
+        "extreme": 26,
+        "filled": 57
+      }
+    }
+  ]
+}
