@@ -205,6 +205,7 @@ export function AuthGate({ auth, onAuthenticated }: AuthGateProps) {
       onSubmit={(e) => void submitCredentials(e)}
       onGoogleCredential={(idToken) => void submitGoogle(idToken)}
     />
+  );
   if (invite === null) return login;
   return (
     <>
