@@ -222,6 +222,8 @@ export interface DrawCmd {
   vAlign?: "top" | "middle" | "bottom";
   /** Text drawings: font size in px. */
   fontSize?: number;
+  /** `line` only: which end carries the label (default left). */
+  hAlign?: "left" | "center" | "right";
 }
 
 function pivotHigh(bars: readonly OrcaBar[], i: number, left: number, right: number): number | null {
@@ -868,7 +870,7 @@ export async function paintOrcaOnChart(
               text: label,
               textcolor: stroke,
               fontsize: 11,
-              horzLabelsAlign: "left",
+              horzLabelsAlign: cmd.hAlign ?? "left",
               vertLabelsAlign: "middle",
             },
           },

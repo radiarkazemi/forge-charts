@@ -24,6 +24,7 @@ import { IRL_ERL_STUDY_ID } from "@/features/chart/irl-erl-indicator";
 import { REPLAY_MENTOR_STUDY_ID } from "@/features/chart/replay-mentor-indicator";
 import { SESSIONS_STUDY_ID } from "@/features/chart/sessions-indicator";
 import { FRACTAL_TIME_STUDY_ID } from "@/features/chart/fractal-time-indicator";
+import { SWEEP_SETUP_STUDY_ID } from "@/features/chart/sweep-setup-indicator";
 import { SI_STUDY_ID } from "@/features/chart/structure-intelligence-indicator";
 import { WATERMARK_STUDY_ID } from "@/features/chart/watermark-indicator";
 import { allowNativeIndicatorsOnce } from "@/features/chart/indicators-intercept";
@@ -812,6 +813,7 @@ export class ChartController {
     if (/forge\s*structure\s*intelligence|forge\s*si/i.test(name)) return SI_STUDY_ID;
     if (/forge\s*sessions|sessions\s*\[luxalgo\]/i.test(name)) return SESSIONS_STUDY_ID;
     if (/fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment/i.test(name)) return FRACTAL_TIME_STUDY_ID;
+    if (/ny\s*sweep\s*setup/i.test(name)) return SWEEP_SETUP_STUDY_ID;
     if (/forge\s*trading\s*assistant|forge\s*ta\b/i.test(name)) return FTA_STUDY_ID;
     if (/forge\s*certainty/i.test(name)) return CERTAINTY_STUDY_ID;
     if (/forge\s*replay\s*mentor|replay\s*mentor/i.test(name)) return REPLAY_MENTOR_STUDY_ID;
@@ -1034,6 +1036,8 @@ export class ChartController {
                 ? SESSIONS_STUDY_ID
               : /fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment/i.test(name)
                 ? FRACTAL_TIME_STUDY_ID
+              : /ny\s*sweep\s*setup/i.test(name)
+                ? SWEEP_SETUP_STUDY_ID
                 : /forge\s*trading\s*assistant|forge\s*ta\b/i.test(name)
                   ? FTA_STUDY_ID
                   : /forge\s*certainty/i.test(name)

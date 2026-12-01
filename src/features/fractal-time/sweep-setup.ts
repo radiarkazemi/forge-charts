@@ -59,13 +59,30 @@ export type SweepSetup = {
   tp1Hit: boolean;
   outcome: SweepOutcome;
   exitTime: number;
+  exitPrice: number;
   r: number;
 };
+
+export type SweepStage = "london" | "noBias" | "watch" | "armed" | "open" | "done" | "none";
 
 export type SweepDayStatus = {
   tradeDate: number;
   bias: 1 | -1 | 0;
   text: string;
+  stage: SweepStage;
+  londonHigh: number | null;
+  londonLow: number | null;
+  londonFrom: number;
+  londonTo: number;
+  windowFrom: number;
+  windowTo: number;
+  cancelAt: number;
+  flatAt: number;
+  sweepTime: number | null;
+  extreme: number | null;
+  cisdFrom: number | null;
+  cisdLevel: number | null;
+  setup: SweepSetup | null;
 };
 
 export type SweepScan = { setups: SweepSetup[]; today: SweepDayStatus | null };
@@ -183,10 +200,6 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
     const winTo = at(R.sweepEnd);
     const cancelTs = at(R.cancelAt);
     const flatTs = at(R.flatAt);
-    const status = (bias: 1 | -1 | 0, text: string) => {
-      if (date === lastDate) today = { tradeDate: date, bias, text };
-    };
-
     let lh = -Infinity;
     let ll = Infinity;
     let lonBars = 0;
@@ -198,23 +211,45 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
         lonBars += 1;
       }
     }
+    const day: SweepDayStatus = {
+      tradeDate: date,
+      bias: 0,
+      text: "",
+      stage: "none",
+      londonHigh: Number.isFinite(lh) ? lh : null,
+      londonLow: Number.isFinite(ll) ? ll : null,
+      londonFrom: lonFrom,
+      londonTo: lonTo,
+      windowFrom: winFrom,
+      windowTo: winTo,
+      cancelAt: cancelTs,
+      flatAt: flatTs,
+      sweepTime: null,
+      extreme: null,
+      cisdFrom: null,
+      cisdLevel: null,
+      setup: null,
+    };
+    const status = (bias: 1 | -1 | 0, text: string, stage: SweepStage, extra: Partial<SweepDayStatus> = {}) => {
+      if (date === lastDate) today = { ...day, ...extra, bias, text, stage };
+    };
     const bias = biasAt(events, winFrom);
     const biasText = bias === 1 ? "H4 bullish" : bias === -1 ? "H4 bearish" : "H4 no break yet";
     if (nowSec < lonTo) {
-      status(bias, `${biasText} · London building`);
+      status(bias, `${biasText} · London building`, "london");
       continue;
     }
     if (lonBars < 30) {
-      status(bias, `${biasText} · London range incomplete`);
+      status(bias, `${biasText} · London range incomplete`, "none");
       continue;
     }
     if (bias === 0) {
-      status(0, "No H4 structure break yet");
+      status(0, "No H4 structure break yet", "noBias");
       continue;
     }
     const watch = bias === 1 ? `London low ${fmtPrice(ll)}` : `London high ${fmtPrice(lh)}`;
     if (nowSec < winFrom) {
-      status(bias, `${biasText} · watch 08:50–09:10 sweep of ${watch}`);
+      status(bias, `${biasText} · watch 08:50–09:05 sweep of ${watch}`, "watch");
       continue;
     }
 
@@ -228,7 +263,8 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       }
     }
     if (sweepI < 0) {
-      status(bias, nowSec < winTo ? `${biasText} · waiting for sweep of ${watch}` : `No trade · ${watch} not swept and closed back inside 08:50–09:10`);
+      if (nowSec < winTo) status(bias, `${biasText} · waiting for sweep of ${watch}`, "watch");
+      else status(bias, `No trade · ${watch} not swept and closed back inside 08:50–09:05`, "none");
       continue;
     }
 
@@ -245,7 +281,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
     };
     let first = runStart(sweepI);
     if (first == null) {
-      status(bias, "No trade · no opposite run before the sweep");
+      status(bias, "No trade · no opposite run before the sweep", "none", { sweepTime: m5[sweepI]!.t });
       continue;
     }
     let level = m5[first]!.o;
@@ -267,8 +303,13 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
         break;
       }
     }
+    const armed = { sweepTime: m5[sweepI]!.t, extreme, cisdFrom: m5[first]!.t, cisdLevel: level };
     if (conf < 0) {
-      status(bias, nowSec < cancelTs ? `${bias === 1 ? "Long" : "Short"} armed · wait for M5 close through CISD ${fmtPrice(level)}` : "No trade · no CISD close by 10:10");
+      if (nowSec < cancelTs) {
+        status(bias, `${bias === 1 ? "Long" : "Short"} armed · wait for M5 close ${bias === 1 ? "above" : "below"} CISD ${fmtPrice(level)}`, "armed", armed);
+      } else {
+        status(bias, "No trade · no CISD close by 10:10", "none", armed);
+      }
       continue;
     }
 
@@ -276,7 +317,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
     const stop = bias === 1 ? extreme - R.tick : extreme + R.tick;
     const risk = Math.abs(entry - stop);
     if (risk < R.minRiskFrac * entry) {
-      status(bias, "No trade · stop too tight (< 0.05% of price)");
+      status(bias, "No trade · stop too tight (< 0.05% of price)", "none", armed);
       continue;
     }
     const tp1 = entry + bias * R.tp1R * risk;
@@ -301,6 +342,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       tp1Hit: false,
       outcome: "open",
       exitTime: flatTs,
+      exitPrice: entry,
       r: 0,
     };
     let curStop = stop;
@@ -312,6 +354,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
         const rest = ((px - entry) * bias) / risk;
         setup.outcome = "time";
         setup.exitTime = b.t;
+        setup.exitPrice = px;
         setup.r = setup.tp1Hit ? 0.5 * R.tp1R + 0.5 * rest : rest;
         resolved = true;
         break;
@@ -320,6 +363,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       if (hitStop) {
         setup.outcome = setup.tp1Hit ? "breakeven" : "stop";
         setup.exitTime = b.t;
+        setup.exitPrice = curStop;
         setup.r = setup.tp1Hit ? 0.5 * R.tp1R : -1;
         resolved = true;
         break;
@@ -331,12 +375,18 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       if (bias === 1 ? b.h >= tp2 : b.l <= tp2) {
         setup.outcome = "tp2";
         setup.exitTime = b.t;
+        setup.exitPrice = tp2;
         setup.r = 0.5 * R.tp1R + 0.5 * R.tp2R;
         resolved = true;
         break;
       }
     }
-    if (!resolved) setup.exitTime = Math.min(flatTs, Math.max(nowSec, setup.entryTime + M5));
+    if (!resolved) {
+      setup.exitTime = Math.min(flatTs, Math.max(nowSec, setup.entryTime + M5));
+      const lastBar = m5[m5.length - 1]!;
+      setup.exitPrice = lastBar.c;
+      setup.r = setup.tp1Hit ? 0.5 * R.tp1R + (0.5 * ((lastBar.c - entry) * bias)) / risk : ((lastBar.c - entry) * bias) / risk;
+    }
     setups.push(setup);
     const dir = bias === 1 ? "Long" : "Short";
     status(
@@ -344,6 +394,8 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       setup.outcome === "open"
         ? `${dir} @ ${fmtPrice(entry)} · SL ${fmtPrice(stop)} · TP1 ${fmtPrice(tp1)} · TP2 ${fmtPrice(tp2)}`
         : `${dir} done · ${setup.outcome} · ${setup.r >= 0 ? "+" : ""}${setup.r.toFixed(2)}R`,
+      setup.outcome === "open" ? "open" : "done",
+      { ...armed, setup },
     );
   }
   return { setups, today };

@@ -14,6 +14,7 @@ import { useChartAlertLines } from "./useChartAlertLines";
 import { useDealingRangesStudy } from "./useDealingRangesStudy";
 import { useSessionsStudy } from "./useSessionsStudy";
 import { useFractalTimeStudy } from "./useFractalTimeStudy";
+import { useSweepSetupStudy } from "./useSweepSetupStudy";
 import { useHtfCandlesStudy } from "./useHtfCandlesStudy";
 import { useStructureIntelligenceStudy } from "./useStructureIntelligenceStudy";
 import { useReplayMentorStudy } from "./useReplayMentorStudy";
@@ -27,6 +28,7 @@ import { useIfvgBprStudy } from "./useIfvgBprStudy";
 import { useIrlErlStudy } from "./useIrlErlStudy";
 import { SessionsDashboard } from "@/features/sessions/SessionsDashboard";
 import { FractalTimeDashboard } from "@/features/fractal-time/FractalTimeDashboard";
+import { SweepSetupPanel } from "@/features/fractal-time/SweepSetupPanel";
 import { WatermarkOverlay } from "@/features/watermark/WatermarkOverlay";
 import { useWatermarkStudy } from "./useWatermarkStudy";
 import { publishChartSurface, readChartSurface } from "./chart-surface";
@@ -292,6 +294,7 @@ export function TradingViewChart({
   useStructureIntelligenceStudy(controller);
   useSessionsStudy(controller);
   useFractalTimeStudy(controller);
+  useSweepSetupStudy(controller);
   useHtfCandlesStudy(controller);
   useReplayMentorStudy(controller);
   useForgeTradingAssistantStudy(controller);
@@ -327,6 +330,7 @@ export function TradingViewChart({
           Do NOT mount blue overlay / HTF remain strip — they duplicate & bleed into OHLC. */}
       <SessionsDashboard />
       <FractalTimeDashboard />
+      <SweepSetupPanel />
       <WatermarkOverlay />
 
       {!ready && !error ? (

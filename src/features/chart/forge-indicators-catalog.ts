@@ -16,6 +16,7 @@ import { REAL_SWINGS_STUDY_ID, REAL_SWINGS_STUDY_NAME } from "./real-swings-indi
 import { REPLAY_MENTOR_STUDY_ID, REPLAY_MENTOR_STUDY_NAME } from "./replay-mentor-indicator";
 import { SESSIONS_STUDY_ID, SESSIONS_STUDY_NAME } from "./sessions-indicator";
 import { FRACTAL_TIME_STUDY_ID, FRACTAL_TIME_STUDY_NAME } from "./fractal-time-indicator";
+import { SWEEP_SETUP_STUDY_ID, SWEEP_SETUP_STUDY_NAME } from "./sweep-setup-indicator";
 import { SI_STUDY_ID, SI_STUDY_NAME } from "./structure-intelligence-indicator";
 import { WATERMARK_STUDY_ID, WATERMARK_STUDY_NAME } from "./watermark-indicator";
 
@@ -458,8 +459,19 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     name: FRACTAL_TIME_STUDY_NAME,
     studyId: FRACTAL_TIME_STUDY_ID,
     author: "Forge VIP",
-    shortDescription: "NY 17:00 C1–C6 · Phase Match · macros",
+    shortDescription: "ICT Time & Fractals · C1–C6 · Phase Match · macros",
     tags: ["fractal", "time", "alignment", "phase", "match", "ny", "ict", "c1", "fta"],
+    favorite: true,
+    usesLabel: "Forge VIP",
+    section: "forge",
+  },
+  {
+    id: "forge-sweep-setup",
+    name: SWEEP_SETUP_STUDY_NAME,
+    studyId: SWEEP_SETUP_STUDY_ID,
+    author: "Forge VIP",
+    shortDescription: "Gold London sweep → CISD · entry, SL, TP1, TP2, exit",
+    tags: ["sweep", "setup", "london", "cisd", "gold", "xauusd", "ict", "entry", "ny"],
     favorite: true,
     usesLabel: "Forge VIP",
     section: "forge",
