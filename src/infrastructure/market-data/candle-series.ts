@@ -10,16 +10,36 @@ import { densifySessionBars, dropClosedSessionBars } from "./session-fill";
  * stays empty here; the price feed inserts the real candles. The New York
  * 17:00–18:00 break and the weekend stay empty.
  */
-/** A copied close (open = high = low = close) draws as a dash. The last bar may still be forming. */
+/** Runs at least this long of one copied close are the dashed line, not quiet trading. */
+const COPIED_RUN = 3;
+
+function isFlat(bar: Bar): boolean {
+  const scale = Math.max(Math.abs(bar.close), 1);
+  return bar.high - bar.low < Math.max(1e-8, scale * 1e-8) && Math.abs(bar.open - bar.close) <= scale * 1e-8;
+}
+
+/**
+ * A long run of copied closes (open = high = low = close) draws as a dash.
+ * One or two flat bars are a quiet print or a skipped slot; deleting them
+ * left a hole in the middle of 5m and 15m. The last bar may still be forming.
+ */
 export function dropCopiedFlats(bars: readonly Bar[]): Bar[] {
   if (bars.length < 2) return [...bars];
-  const last = bars[bars.length - 1]!.time;
-  return bars.filter((bar) => {
-    if (bar.time === last) return true;
-    const scale = Math.max(Math.abs(bar.close), 1);
-    const flat = bar.high - bar.low < Math.max(1e-8, scale * 1e-8) && Math.abs(bar.open - bar.close) <= scale * 1e-8;
-    return !flat;
-  });
+  const out: Bar[] = [];
+  let i = 0;
+  while (i < bars.length) {
+    const bar = bars[i]!;
+    if (!isFlat(bar) || i === bars.length - 1) {
+      out.push(bar);
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < bars.length - 1 && isFlat(bars[j]!) && bars[j]!.close === bar.close) j += 1;
+    if (j - i < COPIED_RUN) out.push(...bars.slice(i, j));
+    i = j;
+  }
+  return out;
 }
 
 export function presentCandleSeries(

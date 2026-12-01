@@ -24,8 +24,13 @@ const BASE = "/market-api";
 const REQUEST_TIMEOUT_MS = 15_000;
 const HEALTH_TTL_MS = 60_000;
 const TICK_POLL_MS = 120;
-/** Browser forex HTTP is fallback only — VPS /market-ticks owns the Germany budget. */
-const FOREX_POLL_MS = 400;
+/**
+ * Browser forex HTTP is fallback only — VPS /market-ticks owns the Germany budget.
+ * The API allows 120 requests a minute per visitor; 400ms polling went over it.
+ */
+const FOREX_POLL_MS = 600;
+/** One answer serves every pane that polls within this window. */
+const FOREX_SHARED_MS = 700;
 const BAR_RECONCILE_MS = 12_000;
 /** Germany `/ohlc/` hard ceiling (API truncates above this). Deep history uses Mongo. */
 const MAX_BARS = 1_000;
@@ -826,18 +831,33 @@ export class GermanyMarketProvider implements MarketDataProvider {
   private health: { ok: boolean; checkedAt: number } | null = null;
   /** Share the Germany forex 1 req/s budget across quotes + bar fallback. */
   private forexCache: { at: number; data: ForexXau } | null = null;
+  private forexInflight: Promise<ForexXau> | null = null;
 
+  /**
+   * Every pane polls this. Each one fetching on its own was several hundred
+   * requests a minute, the API answered 429, and history pages failed with it.
+   */
   private async fetchForexXau(force = false): Promise<ForexXau> {
     const now = Date.now();
-    if (!force && this.forexCache && now - this.forexCache.at < 400) return this.forexCache.data;
+    const fresh = force ? FOREX_SHARED_MS : FOREX_POLL_MS;
+    if (this.forexCache && now - this.forexCache.at < fresh) return this.forexCache.data;
+    if (this.forexInflight) return this.forexInflight;
+    const run = (async () => {
+      try {
+        const fx = await fetchJson<ForexXau>(`${BASE}/forex/xauusd/`, { timeoutMs: 1_500 });
+        this.forexCache = { at: Date.now(), data: fx };
+        return fx;
+      } catch (error) {
+        // Keep serving last good FOREXCOM tick through Germany 429 windows.
+        if (this.forexCache && now - this.forexCache.at < 15_000) return this.forexCache.data;
+        throw error;
+      }
+    })();
+    this.forexInflight = run;
     try {
-      const fx = await fetchJson<ForexXau>(`${BASE}/forex/xauusd/`, { timeoutMs: 1_500 });
-      this.forexCache = { at: now, data: fx };
-      return fx;
-    } catch (error) {
-      // Keep serving last good FOREXCOM tick through Germany 429 windows.
-      if (this.forexCache && now - this.forexCache.at < 15_000) return this.forexCache.data;
-      throw error;
+      return await run;
+    } finally {
+      this.forexInflight = null;
     }
   }
 
