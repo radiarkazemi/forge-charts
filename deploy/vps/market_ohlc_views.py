@@ -313,6 +313,12 @@ def _forexcom_page(before: int | None) -> list[dict]:
     hit = _FOREXCOM_PAGES.get(key)
     if hit and time.time() - hit[0] < (6 * 3600 if before else 20):
         return hit[1] if not before else archive_get("forexcom:1m", 0, int(before), 2000)
+    if before:
+        # Workers do not share memory; the disk archive already holds older pages.
+        stored = archive_get("forexcom:1m", 0, int(before), 2000)
+        if len(stored) == 2000 and int(before) - int(stored[-1]["time"]) <= 300:
+            _FOREXCOM_PAGES[key] = (time.time(), stored)
+            return stored
     base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
     bars: list[dict] = []
     if base:
@@ -336,8 +342,15 @@ def _forexcom_page(before: int | None) -> list[dict]:
     return bars
 
 
+# The FOREX.com feed keeps about ten days. Asking it for older minutes returns
+# nothing after ~6s, which made every older chart page time out.
+_FOREXCOM_DEPTH = 12 * 86400
+
+
 def fetch_forexcom_minutes(lo: int, hi: int) -> list[dict]:
     """FOREX.com one-minute prints with lo <= time < hi, newest 8000 at most."""
+    if hi <= time.time() - _FOREXCOM_DEPTH:
+        return archive_get("forexcom:1m", lo, hi, 8000)
     seen: dict[int, dict] = {}
     cursor: int | None = hi if hi < time.time() - 60 else None
     for _ in range(4):
@@ -350,6 +363,10 @@ def fetch_forexcom_minutes(lo: int, hi: int) -> list[dict]:
         if oldest <= lo or (cursor is not None and oldest >= cursor):
             break
         cursor = oldest
+        if cursor <= time.time() - _FOREXCOM_DEPTH:
+            for m in archive_get("forexcom:1m", lo, cursor, 8000):
+                seen.setdefault(int(m["time"]), m)
+            break
     return [seen[t] for t in sorted(seen) if lo <= t < hi]
 
 
