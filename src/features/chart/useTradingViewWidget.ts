@@ -30,6 +30,7 @@ import {
   purgeStickySymbolSearchFilters,
 } from "./symbol-search-defaults";
 import { mountIndicatorsIntercept } from "./indicators-intercept";
+import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
 import {
   DEFAULT_FAVORITE_INDICATORS,
@@ -227,6 +228,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     let unmountForgeLogo: (() => void) | null = null;
     let unmountFloatingPin: (() => void) | null = null;
     let unmountFavoriteToolbar: (() => void) | null = null;
+    let unmountGapReload: (() => void) | null = null;
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
 
@@ -293,6 +295,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         unmountFloatingPin = mountFloatingChromePin(container);
         unmountFavoriteToolbar?.();
         unmountFavoriteToolbar = isPrimary ? mountFavoriteToolbar(container) : null;
+        unmountGapReload?.();
+        unmountGapReload = watchHistoryGaps(datafeed, widget);
         // Always route Indicators button / insertIndicator → Forge TV-style dialog.
         unmountIndicatorsIntercept?.();
         unmountIndicatorsIntercept = mountIndicatorsIntercept(widget);
@@ -743,6 +747,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       unmountFloatingPin = null;
       unmountFavoriteToolbar?.();
       unmountFavoriteToolbar = null;
+      unmountGapReload?.();
+      unmountGapReload = null;
       try {
         (widget as unknown as { __forgePersistLeave?: () => void } | null)?.__forgePersistLeave?.();
       } catch {

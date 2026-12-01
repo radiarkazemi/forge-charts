@@ -66,6 +66,20 @@ function barStep(resolution: string): number {
   }
 }
 
+const MAX_COVER_PAGES = 6;
+const COVER_PAGE_BARS = 2_000;
+/** Traded candles the live stream may skip before the pane reloads history. */
+const GAP_RELOAD_SLOTS = 2;
+const GAP_RELOAD_COOLDOWN_MS = 120_000;
+/** Give the price API a moment to close the candles the stream skipped. */
+const GAP_RELOAD_DELAY_MS = 4_000;
+
+export interface HistoryGap {
+  /** `EXCHANGE:TICKER` */
+  readonly ticker: string;
+  readonly resolution: string;
+}
+
 const SECONDS_MULTIPLIERS = ["1", "5", "10", "15", "30", "45"];
 const INTRADAY_MULTIPLIERS = ["1", "2", "3", "5", "10", "15", "30", "45", "60", "120", "180", "240", "360", "480", "720"];
 
@@ -182,6 +196,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
    * not move candles already on the chart.
    */
   private readonly tsePacks = new Map<string, TsePackedSeries>();
+  private readonly gapListeners = new Set<(gap: HistoryGap) => void>();
+  private readonly gapReloadAt = new Map<string, number>();
 
   constructor(
     private readonly marketData: MarketDataService,
@@ -469,7 +485,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         }
       }
 
-      const { bars, providerId, isSynthetic } = await this.marketData.fetchHistory(symbol, resolution, {
+      const { bars, providerId, isSynthetic } = await this.fetchCovering(symbol, String(resolution), {
         from,
         to,
         countBack,
@@ -517,11 +533,61 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     }
   }
 
+  /**
+   * The live stream skipped traded candles (tab asleep, socket dropped). The
+   * library cannot insert bars behind the last one, so the pane must reload
+   * its history. The price API has the real candles for that stretch.
+   */
+  onHistoryGap(listener: (gap: HistoryGap) => void): Unsubscribe {
+    this.gapListeners.add(listener);
+    return () => {
+      this.gapListeners.delete(listener);
+    };
+  }
+
+  private reportGap(
+    symbol: SymbolInfo,
+    resolution: string,
+    fromSec: number,
+    toSec: number,
+    step: number,
+    resetCache: (() => void) | undefined,
+  ): void {
+    if (this.replayActive || this.gapListeners.size === 0) return;
+    let traded = 0;
+    for (let t = fromSec + step, guard = 0; t < toSec && guard < 4_000; t += step, guard += 1) {
+      if (isMarketSessionOpen(symbol, t * 1000)) traded += 1;
+      if (traded >= GAP_RELOAD_SLOTS) break;
+    }
+    if (traded < GAP_RELOAD_SLOTS) return;
+    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+    const now = Date.now();
+    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
+    this.gapReloadAt.set(key, now);
+    globalThis.setTimeout(() => {
+      if (this.replayActive) return;
+      try {
+        resetCache?.();
+      } catch {
+        /* ignore */
+      }
+      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
+      for (const listener of this.gapListeners) {
+        try {
+          listener(gap);
+        } catch {
+          /* ignore */
+        }
+      }
+    }, GAP_RELOAD_DELAY_MS);
+  }
+
   subscribeBars(
     symbolInfo: LibrarySymbolInfo,
     resolution: ResolutionString,
     onTick: SubscribeBarsCallback,
     listenerGuid: string,
+    onResetCacheNeeded?: () => void,
   ): void {
     this.unsubscribeBars(listenerGuid);
     const symbol = this.requireSymbol(symbolInfo);
@@ -585,6 +651,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (chartTime > 0 && target !== chartTime) {
         const delta = target - chartTime;
         if (delta < 0 || (delta > 0 && delta < step)) target = chartTime;
+        else if (!daily && step >= 60 && delta > step) {
+          this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+        }
       }
       if (!forming || forming.time !== target) {
         const open =
@@ -711,6 +780,42 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   }
 
   /* ── internals ─────────────────────────────────────────────────────── */
+
+  /**
+   * The library treats every request as covering [from, to) and asks for the
+   * next page before `from`. Providers return the newest `countBack` bars
+   * before `to`, so anything between `from` and that page was never loaded
+   * and stayed a hole until reload. Keep paging back until `from` is reached.
+   */
+  private async fetchCovering(
+    symbol: SymbolInfo,
+    resolution: string,
+    range: { from: number; to: number; countBack: number },
+  ) {
+    const first = await this.marketData.fetchHistory(symbol, resolution, range);
+    if (symbol.exchange.toUpperCase() === "TSE" || range.from <= 0 || first.bars.length === 0) return first;
+    const step = barStep(resolution);
+    let bars = [...first.bars].sort((a, b) => a.time - b.time);
+    for (let page = 0; page < MAX_COVER_PAGES; page += 1) {
+      const oldest = bars[0]!.time;
+      if (oldest - step < range.from) break;
+      const missing = Math.ceil((oldest - range.from) / step);
+      let older: readonly Bar[] = [];
+      try {
+        const result = await this.marketData.fetchHistory(symbol, resolution, {
+          from: range.from,
+          to: oldest,
+          countBack: Math.min(Math.max(missing, range.countBack || 300), COVER_PAGE_BARS),
+        });
+        older = result.bars.filter((bar) => bar.time < oldest);
+      } catch {
+        older = [];
+      }
+      if (older.length === 0) break;
+      bars = [...older, ...bars].sort((a, b) => a.time - b.time);
+    }
+    return { ...first, bars };
+  }
 
   /**
    * Real candles only. Duplicate timestamps collapse. Empty minutes are not filled.
