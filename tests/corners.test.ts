@@ -397,6 +397,8 @@ describe("provider chain and the chart", () => {
   it("rolls a cached 1-minute series into 5 minutes and keeps a second symbol separate", async () => {
     const start = 1_700_000_100;
     const minutes = Array.from({ length: 120 }, (_, i) => bar(start + i * 60, i, i + 2, i - 1, i + 1, 1));
+    // The cache only serves the newest page, so the clock sits at its end.
+    vi.spyOn(Date, "now").mockReturnValue((start + 12_000) * 1000);
     let fetches = 0;
     const provider: MarketDataProvider = {
       id: "fake",
