@@ -168,6 +168,8 @@ const DEFAULT_FAVORITE_INTERVALS = [
   "1W",
   "1M",
   "3M",
+  "6M",
+  "12M",
 ];
 
 export function seedFavoriteIntervals(storage: KeyValueStorage): void {

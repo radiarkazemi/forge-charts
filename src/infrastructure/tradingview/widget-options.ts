@@ -162,6 +162,8 @@ const FAVORITE_INTERVALS = [
   "1W",
   "1M",
   "3M",
+  "6M",
+  "12M",
 ] as ResolutionString[];
 
 /** Bump to re-seed TV `chart.favoriteIntervals` when the default strip changes. */
@@ -188,8 +190,13 @@ export function seedFavoriteIntervals(
         if (!Array.isArray(parsed)) return payload;
         const asStr = parsed.map((x) => String(x));
         const deduped = [...new Set(asStr)];
+        for (const extra of ["3M", "6M", "12M"]) {
+          if (!deduped.includes(extra)) deduped.push(extra);
+        }
         // Always strip duplicate "1" / "1m" entries; keep user order otherwise.
-        if (deduped.length !== asStr.length) return JSON.stringify(deduped);
+        if (deduped.length !== asStr.length || deduped.some((item, index) => item !== asStr[index])) {
+          return JSON.stringify(deduped);
+        }
         return raw;
       } catch {
         return payload;

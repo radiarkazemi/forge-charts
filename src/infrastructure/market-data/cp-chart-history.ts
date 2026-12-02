@@ -1,5 +1,6 @@
 import { intervalSeconds, parseInterval, type Bar, type BarRange, type Interval } from "@/domain";
 import { buildUrl, fetchJson } from "../http/fetch-json";
+import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateSessionBars, onSessionGrid } from "./broker-session";
 import { historyFetchLimit, historyTimeoutMs } from "./history-page";
 
@@ -35,6 +36,8 @@ export function mongoHistoryPlan(interval: Interval): { timeframe: "1m" | "1h" |
   if (unit === "days" && count === 1) return { timeframe: "1d", group: 1 };
   if (unit === "weeks" && count === 1) return { timeframe: "1d", group: 7 };
   if (unit === "months" && count === 1) return { timeframe: "1d", group: 30 };
+  // 3M / 6M / 12M are rolled onto calendar quarters here, not 90-day epoch buckets.
+  if (unit === "months") return { timeframe: "1d", group: 1 };
   if (unit === "days" || unit === "weeks" || unit === "months") {
     const step = intervalSeconds(interval);
     const group = Math.max(1, Math.round(step / 86_400));
@@ -142,6 +145,21 @@ export async function fetchCpChartHistory(
 ): Promise<Bar[]> {
   const plan = mongoHistoryPlan(interval);
   if (!plan) throw new Error(`cp-chart-history: unsupported interval ${interval}`);
+
+  const parsed = parseInterval(interval);
+  if (parsed.unit === "months" && parsed.count > 1) {
+    const dailyNeed = Math.min(8_000, Math.max(500, parsed.count * 31 * Math.max(range.countBack, 16)));
+    const daily = await fetchCpChartHistory(
+      apiSymbol,
+      "1D",
+      { ...range, countBack: dailyNeed },
+      options,
+    );
+    const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+    const rolled = aggregateMonthBars(daily, parsed.count).filter((bar) => bar.time < before);
+    if (!rolled.length) return [];
+    return rolled.slice(-Math.max(range.countBack, 1));
+  }
 
   const target = targetHistoryDepth(interval);
   const limit = Math.min(target, historyFetchLimit(range.countBack, intervalSeconds(interval)));

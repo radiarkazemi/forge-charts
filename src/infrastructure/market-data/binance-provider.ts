@@ -2,6 +2,7 @@ import { intervalSeconds, parseInterval, type Bar, type BarRange, type Interval,
 import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson, HttpError } from "../http/fetch-json";
 import { startPolling } from "./polling";
+import { aggregateMonthBars } from "./calendar-bars";
 import { synthesizeFromMinuteBars, SYNTH_SECONDS_INTERVALS } from "./synthesize-seconds";
 
 const REST_BASE = "/api/binance/api/v3";
@@ -63,6 +64,7 @@ export class BinanceProvider implements MarketDataProvider {
     if (this.geoBlocked || !(symbol.ticker in PAIR_BY_TICKER)) return false;
     const { unit, count } = parseInterval(interval);
     if (unit === "seconds") return count >= 1 && count <= 45;
+    if (unit === "months" && [1, 3, 6, 12].includes(count)) return true;
     return this.klineInterval(interval) !== null;
   }
 
@@ -84,6 +86,18 @@ export class BinanceProvider implements MarketDataProvider {
       const now = Math.floor(Date.now() / 1000);
       const before = range.to > 0 ? Math.min(range.to, now + 1) : now + 1;
       return synthesizeFromMinuteBars(parents, step)
+        .filter((bar) => bar.time < before)
+        .slice(-Math.max(range.countBack, 1));
+    }
+
+    const { count } = parseInterval(interval);
+    if (unit === "months" && count > 1) {
+      const parents = await this.fetchBars(symbol, "1M", {
+        ...range,
+        countBack: Math.min(MAX_LIMIT, Math.max(range.countBack * count, count * 8)),
+      });
+      const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+      return aggregateMonthBars(parents, count)
         .filter((bar) => bar.time < before)
         .slice(-Math.max(range.countBack, 1));
     }
