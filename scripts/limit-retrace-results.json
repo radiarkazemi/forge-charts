@@ -1,0 +1,427 @@
+{
+  "target": "70 percent wins at 2R, at least 3 signals per active day, no session gate",
+  "reached": false,
+  "best_stable_result": "On gold from 2023 through November 2026, a limit halfway back to a 1-ATR stretch wins 37.1 percent at 2R (train 35.9, validation 36.9, test 37.8) with about +0.12R. Fills per active day are 2.9 in 2023-2024, 9.4 on the 2025 days in the cache, and 14.6 in 2026. A limit 70 percent of the way back wins 40.4 percent with about +0.24R, but only 0.68 fills per active day in 2023-2024. The 2025 cache is missing most of July, August, and September. Deeper limits print higher win rates only on samples too small to pass the train gate. Silver, Dow, and Nasdaq on the latest 60 days of 5-minute futures sit between 33 and 53 percent. Silver at the 70 percent limit does not print multiple fills a day.",
+  "books": [
+    {
+      "symbol": "XAUUSD",
+      "feed": "dukascopy-1m",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.5,
+      "train": {
+        "trades": 2085,
+        "wins": 749,
+        "win_rate": 0.3592,
+        "avg_r": 0.0832,
+        "fills_per_day_with_a_fill": 4.484,
+        "active_days": 725,
+        "fills_per_active_day": 2.876
+      },
+      "validation": {
+        "trades": 2471,
+        "wins": 912,
+        "win_rate": 0.3691,
+        "avg_r": 0.1172,
+        "fills_per_day_with_a_fill": 12.294,
+        "active_days": 262,
+        "fills_per_active_day": 9.431
+      },
+      "test": {
+        "trades": 4859,
+        "wins": 1835,
+        "win_rate": 0.3776,
+        "avg_r": 0.1455,
+        "fills_per_day_with_a_fill": 17.416,
+        "active_days": 333,
+        "fills_per_active_day": 14.592
+      },
+      "all": {
+        "trades": 9415,
+        "wins": 3496,
+        "win_rate": 0.3713,
+        "avg_r": 0.1243,
+        "fills_per_day_with_a_fill": 9.963,
+        "active_days": 1320,
+        "fills_per_active_day": 7.133
+      }
+    },
+    {
+      "symbol": "XAUUSD",
+      "feed": "dukascopy-1m",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.7,
+      "train": {
+        "trades": 491,
+        "wins": 195,
+        "win_rate": 0.3971,
+        "avg_r": 0.1918,
+        "fills_per_day_with_a_fill": 2.144,
+        "active_days": 725,
+        "fills_per_active_day": 0.677
+      },
+      "validation": {
+        "trades": 1072,
+        "wins": 416,
+        "win_rate": 0.3881,
+        "avg_r": 0.178,
+        "fills_per_day_with_a_fill": 6.233,
+        "active_days": 262,
+        "fills_per_active_day": 4.092
+      },
+      "test": {
+        "trades": 2687,
+        "wins": 1105,
+        "win_rate": 0.4112,
+        "avg_r": 0.2657,
+        "fills_per_day_with_a_fill": 9.842,
+        "active_days": 333,
+        "fills_per_active_day": 8.069
+      },
+      "all": {
+        "trades": 4250,
+        "wins": 1716,
+        "win_rate": 0.4038,
+        "avg_r": 0.2351,
+        "fills_per_day_with_a_fill": 6.306,
+        "active_days": 1320,
+        "fills_per_active_day": 3.22
+      }
+    },
+    {
+      "symbol": "XAUUSD",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.5,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 621,
+        "wins": 302,
+        "win_rate": 0.4863,
+        "avg_r": 0.5656,
+        "fills_per_day_with_a_fill": 11.089,
+        "active_days": 61,
+        "fills_per_active_day": 10.18
+      },
+      "all": {
+        "trades": 621,
+        "wins": 302,
+        "win_rate": 0.4863,
+        "avg_r": 0.5656,
+        "fills_per_day_with_a_fill": 11.089,
+        "active_days": 61,
+        "fills_per_active_day": 10.18
+      }
+    },
+    {
+      "symbol": "XAUUSD",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.7,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 293,
+        "wins": 152,
+        "win_rate": 0.5188,
+        "avg_r": 0.7519,
+        "fills_per_day_with_a_fill": 5.528,
+        "active_days": 61,
+        "fills_per_active_day": 4.803
+      },
+      "all": {
+        "trades": 293,
+        "wins": 152,
+        "win_rate": 0.5188,
+        "avg_r": 0.7519,
+        "fills_per_day_with_a_fill": 5.528,
+        "active_days": 61,
+        "fills_per_active_day": 4.803
+      }
+    },
+    {
+      "symbol": "XAGUSD",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.5,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 79,
+        "wins": 31,
+        "win_rate": 0.3924,
+        "avg_r": 0.171,
+        "fills_per_day_with_a_fill": 2.324,
+        "active_days": 61,
+        "fills_per_active_day": 1.295
+      },
+      "all": {
+        "trades": 79,
+        "wins": 31,
+        "win_rate": 0.3924,
+        "avg_r": 0.171,
+        "fills_per_day_with_a_fill": 2.324,
+        "active_days": 61,
+        "fills_per_active_day": 1.295
+      }
+    },
+    {
+      "symbol": "XAGUSD",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.7,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 15,
+        "wins": 5,
+        "win_rate": 0.3333,
+        "avg_r": 0.156,
+        "fills_per_day_with_a_fill": 1.364,
+        "active_days": 61,
+        "fills_per_active_day": 0.246
+      },
+      "all": {
+        "trades": 15,
+        "wins": 5,
+        "win_rate": 0.3333,
+        "avg_r": 0.156,
+        "fills_per_day_with_a_fill": 1.364,
+        "active_days": 61,
+        "fills_per_active_day": 0.246
+      }
+    },
+    {
+      "symbol": "DJI",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.5,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 694,
+        "wins": 318,
+        "win_rate": 0.4582,
+        "avg_r": 0.5094,
+        "fills_per_day_with_a_fill": 11.966,
+        "active_days": 61,
+        "fills_per_active_day": 11.377
+      },
+      "all": {
+        "trades": 694,
+        "wins": 318,
+        "win_rate": 0.4582,
+        "avg_r": 0.5094,
+        "fills_per_day_with_a_fill": 11.966,
+        "active_days": 61,
+        "fills_per_active_day": 11.377
+      }
+    },
+    {
+      "symbol": "DJI",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.7,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 370,
+        "wins": 181,
+        "win_rate": 0.4892,
+        "avg_r": 0.719,
+        "fills_per_day_with_a_fill": 6.981,
+        "active_days": 61,
+        "fills_per_active_day": 6.066
+      },
+      "all": {
+        "trades": 370,
+        "wins": 181,
+        "win_rate": 0.4892,
+        "avg_r": 0.719,
+        "fills_per_day_with_a_fill": 6.981,
+        "active_days": 61,
+        "fills_per_active_day": 6.066
+      }
+    },
+    {
+      "symbol": "NAS100",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.5,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 702,
+        "wins": 343,
+        "win_rate": 0.4886,
+        "avg_r": 0.6709,
+        "fills_per_day_with_a_fill": 11.898,
+        "active_days": 61,
+        "fills_per_active_day": 11.508
+      },
+      "all": {
+        "trades": 702,
+        "wins": 343,
+        "win_rate": 0.4886,
+        "avg_r": 0.6709,
+        "fills_per_day_with_a_fill": 11.898,
+        "active_days": 61,
+        "fills_per_active_day": 11.508
+      }
+    },
+    {
+      "symbol": "NAS100",
+      "feed": "yahoo-5m-60d",
+      "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+      "limit_fraction": 0.7,
+      "train": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "validation": {
+        "trades": 0,
+        "wins": 0,
+        "win_rate": null,
+        "avg_r": null,
+        "fills_per_day_with_a_fill": null,
+        "active_days": 0,
+        "fills_per_active_day": null
+      },
+      "test": {
+        "trades": 404,
+        "wins": 213,
+        "win_rate": 0.5272,
+        "avg_r": 1.0395,
+        "fills_per_day_with_a_fill": 7.345,
+        "active_days": 61,
+        "fills_per_active_day": 6.623
+      },
+      "all": {
+        "trades": 404,
+        "wins": 213,
+        "win_rate": 0.5272,
+        "avg_r": 1.0395,
+        "fills_per_day_with_a_fill": 7.345,
+        "active_days": 61,
+        "fills_per_active_day": 6.623
+      }
+    }
+  ]
+}

@@ -16,6 +16,7 @@ import { REAL_SWINGS_STUDY_ID, REAL_SWINGS_STUDY_NAME } from "./real-swings-indi
 import { REPLAY_MENTOR_STUDY_ID, REPLAY_MENTOR_STUDY_NAME } from "./replay-mentor-indicator";
 import { SESSIONS_STUDY_ID, SESSIONS_STUDY_NAME } from "./sessions-indicator";
 import { SI_STUDY_ID, SI_STUDY_NAME } from "./structure-intelligence-indicator";
+import { SWEEP_2R_STUDY_ID, SWEEP_2R_STUDY_NAME } from "./sweep-2r-indicator";
 import { WATERMARK_STUDY_ID, WATERMARK_STUDY_NAME } from "./watermark-indicator";
 
 export type IndicatorNavId =
@@ -133,6 +134,17 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
 ] as const;
 
 export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
+  {
+    id: "forge-sweep-2r",
+    name: SWEEP_2R_STUDY_NAME,
+    studyId: SWEEP_2R_STUDY_ID,
+    author: "Forge",
+    shortDescription: "Stretch limit · 2R · best measured book",
+    tags: ["sweep", "limit", "2r", "stretch", "signal"],
+    favorite: true,
+    usesLabel: "Forge",
+    section: "forge",
+  },
   {
     id: "forge-ifvg-bpr",
     name: IFVG_BPR_STUDY_NAME,

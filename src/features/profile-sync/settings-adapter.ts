@@ -24,6 +24,7 @@ export const DEFAULT_FAVORITE_INDICATORS = [
   "ICT HTF Candles",
   "Forge Sessions",
   "Watermark",
+  "Forge Sweep 2R",
 ] as const;
 
 type SettingsMap = Record<string, string>;

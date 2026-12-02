@@ -1,0 +1,34 @@
+{
+  "source": "https://forgechart.ir/crypto-chart/history and /tv-history",
+  "window": "2025-01-01 through 2026-12-02",
+  "reached_70pct_at_2R_with_multiple_signals_per_day": false,
+  "reconstructed_minutes": {
+    "what": "When 1-minute gold is missing, chart history expands the hourly bar along a fixed open-low-high-close path for a bullish hour, and the opposite path for a bearish hour.",
+    "share_of_gold_minutes_from_2025-01-16": 0.854,
+    "real_minutes_begin": "2026-08-20, and every hour from 2026-09-01",
+    "false_win_rate": "A wide-range continuation with a 0.4 ATR stop and a 2R target won 72.0% in 2025 and 82.1% in 2026 on the mixed series. The same rule won about 30% on hours that do not follow that path."
+  },
+  "real_bars": {
+    "hourly_gold_is_not_reconstructed": true,
+    "hourly_limit_70pct_back_stretch_1_atr": {
+      "2025": {"trades": 205, "win_rate_at_2R": 0.541, "avg_r": 0.97, "fills_per_active_day": 0.83},
+      "2026": {"trades": 210, "win_rate_at_2R": 0.500, "avg_r": 1.11, "fills_per_active_day": 0.88}
+    },
+    "hourly_wide_bar_continuation": {
+      "2025_win_rate": 0.32,
+      "2026_win_rate": 0.32,
+      "null_win_rate": "0.306 in 2025 and 0.287 in 2026"
+    },
+    "real_5m_gold_from_2026-08-20": {
+      "limit_50pct": {"trades": 925, "win_rate_at_2R": 0.493, "avg_r": 0.61},
+      "limit_70pct": {"trades": 430, "win_rate_at_2R": 0.512, "avg_r": 0.84},
+      "wide_bar_continuation": "about 0.29 to 0.31, matching a no-setup entry at 0.28"
+    },
+    "other_markets_on_this_feed": {
+      "silver_5m_from_2026-08-20_wide_bar": {"trades": 323, "win_rate_at_2R": 0.084},
+      "nasdaq_5m_from_2026-11-01_wide_bar": {"trades": 90, "win_rate_at_2R": 0.178},
+      "dow_5m_from_2026-11-01_wide_bar": {"trades": 75, "win_rate_at_2R": 0.213},
+      "nasdaq_and_dow_hourly_2026": "full year of hourly bars, wide-bar win rate 0.21 and 0.29"
+    }
+  }
+}
