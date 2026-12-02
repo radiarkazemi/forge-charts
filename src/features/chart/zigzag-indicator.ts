@@ -28,7 +28,7 @@ const STYLE_SPECS = [
     color: ZIGZAG_DEFAULTS.lineColor,
     visible: true,
     transparency: 0,
-    linewidth: 2,
+    linewidth: 1,
     legendHidden: false,
   },
 ] as const;
@@ -46,7 +46,7 @@ export function createZigzagIndicator(PineJS: {
       id: ZIGZAG_STUDY_ID as never,
       name: ZIGZAG_STUDY_NAME,
       description: ZIGZAG_STUDY_NAME,
-      shortDescription: "Zigzag · deviation · projected pivots",
+      shortDescription: "Zigzag",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,

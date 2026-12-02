@@ -13,14 +13,14 @@ export const WILLIAMS_STYLE_UP = "plot_fractal_up";
 export const WILLIAMS_STYLE_DOWN = "plot_fractal_down";
 
 export const WILLIAMS_FRACTALS_DEFAULTS = {
-  periods: 2,
+  periods: 7,
 } as const;
 
 const STYLE_SPECS = [
   {
     id: WILLIAMS_STYLE_UP,
     title: "Up fractal",
-    color: "#F23645",
+    color: "#089981",
     visible: true,
     transparency: 0,
     linewidth: 2,
@@ -29,7 +29,7 @@ const STYLE_SPECS = [
   {
     id: WILLIAMS_STYLE_DOWN,
     title: "Down fractal",
-    color: "#089981",
+    color: "#F23645",
     visible: true,
     transparency: 0,
     linewidth: 2,
@@ -50,7 +50,7 @@ export function createWilliamsFractalsIndicator(PineJS: {
       id: WILLIAMS_FRACTALS_STUDY_ID as never,
       name: WILLIAMS_FRACTALS_STUDY_NAME,
       description: WILLIAMS_FRACTALS_STUDY_NAME,
-      shortDescription: "Williams Fractals",
+      shortDescription: "Fractal",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -64,10 +64,10 @@ export function createWilliamsFractalsIndicator(PineJS: {
       inputs: [
         {
           id: "periods",
-          name: "Periods (bars each side)",
+          name: "Periods",
           defval: WILLIAMS_FRACTALS_DEFAULTS.periods,
           type: "integer",
-          min: 1,
+          min: 2,
           max: 20,
         },
       ],

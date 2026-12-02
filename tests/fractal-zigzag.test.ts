@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { barStepSeconds, candleCenterTime } from "@/features/chart/candle-anchor";
-import { arrowTriangle, computeFractal, detectFractalsAtScale, FRACTAL_DEFAULTS, markerOffsetAtr } from "@/features/fractal/runtime";
-import { buildZigzagPoints, pivotLeg, ZIGZAG_DEFAULTS } from "@/features/zigzag/runtime";
+import { computeFractal, detectFractalsAtScale, FRACTAL_DEFAULTS, markerOffsetAtr } from "@/features/fractal/runtime";
+import { buildZigzagPoints, pivotLeg, zigzagDrawCmds, zigzagLabel, ZIGZAG_DEFAULTS } from "@/features/zigzag/runtime";
 
 function bar(time: number, high: number, low: number, volume = 1) {
   return { time, open: (high + low) / 2, high, low, close: (high + low) / 2, volume };
@@ -55,19 +55,12 @@ describe("fractal marks on the candle", () => {
       offsetAtr: 0,
       displayMode: 3,
     });
-    const triangles = cmds.filter((cmd) => cmd.kind === "triangle");
-    expect(triangles).toHaveLength(2);
-    for (const cmd of triangles) {
-      if (cmd.kind !== "triangle") continue;
-      const time = cmd.points.reduce((sum, point) => sum + point.time, 0) / 3;
-      const price = cmd.points.reduce((sum, point) => sum + point.price, 0) / 3;
-      expect(time).toBe(150);
-      expect(price === 14 || price === 7).toBe(true);
-    }
-    const down = arrowTriangle(150, 14, 60, 1, -1);
-    expect(down.reduce((sum, point) => sum + point.price, 0) / 3).toBeCloseTo(14);
-    expect(down.reduce((sum, point) => sum + point.time, 0) / 3).toBe(150);
-    expect(down[2]!.price).toBeLessThan(14);
+    const arrows = cmds.filter((cmd) => cmd.kind === "label");
+    expect(arrows).toHaveLength(2);
+    const high = arrows.find((cmd) => cmd.kind === "label" && cmd.text === "▲");
+    const low = arrows.find((cmd) => cmd.kind === "label" && cmd.text === "▼");
+    expect(high).toMatchObject({ t1: 150, p1: 14, align: "above", text: "▲" });
+    expect(low).toMatchObject({ t1: 150, p1: 7, align: "below", text: "▼" });
   });
 });
 
@@ -97,5 +90,18 @@ describe("zigzag", () => {
       [10, 114, true],
       [13, 106, false],
     ]);
+  });
+
+  it("prints price and change on one line and volume under it", () => {
+    const prev = { index: 0, time: 0, price: 3615.95, isHigh: false, volume: 0, projected: false };
+    const point = { index: 4, time: 240, price: 3704.61, isHigh: true, volume: 185063, projected: false };
+    expect(zigzagLabel(point, prev, ZIGZAG_DEFAULTS)).toBe("3704.61 (+88.66)\n185.063K");
+    expect(ZIGZAG_DEFAULTS.deviationPct).toBe(1.5);
+    expect(ZIGZAG_DEFAULTS.depth).toBe(5);
+    const bars = [bar(0, 100, 90, 1000), bar(60, 120, 100, 2000), bar(120, 110, 95, 500)];
+    const label = zigzagDrawCmds(bars, { ...ZIGZAG_DEFAULTS, depth: 2, deviationPct: 5, project: false }).find(
+      (cmd) => cmd.kind === "label",
+    );
+    expect(label?.kind === "label" ? label.p1 : 0).toBeGreaterThan(120);
   });
 });

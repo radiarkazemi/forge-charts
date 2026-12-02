@@ -27,17 +27,19 @@ export interface ZigzagInputs {
   readonly showChange: boolean;
   readonly changeMode: "Absolute" | "Percent";
   readonly lineColor: string;
+  readonly lineWidth: number;
 }
 
 export const ZIGZAG_DEFAULTS: ZigzagInputs = {
-  deviationPct: 5,
-  depth: 10,
+  deviationPct: 1.5,
+  depth: 5,
   project: true,
   showPrice: true,
   showVolume: true,
   showChange: true,
   changeMode: "Absolute",
   lineColor: "#2962FF",
+  lineWidth: 1,
 };
 
 export interface ZigzagPoint {
@@ -57,6 +59,7 @@ export type ZigzagDrawCmd =
       readonly t2: number;
       readonly p2: number;
       readonly color: string;
+      readonly width: number;
       readonly dashed: boolean;
     }
   | {
@@ -219,35 +222,55 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
   return points.length > cap ? points.slice(-cap) : points;
 }
 
-function formatPrice(value: number): string {
+function priceDigits(value: number): number {
   const abs = Math.abs(value);
-  const digits = abs >= 1000 ? 2 : abs >= 1 ? 4 : 6;
-  const text = value.toFixed(digits);
-  return text.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  if (abs >= 100) return 2;
+  if (abs >= 1) return 4;
+  return 6;
+}
+
+function formatPrice(value: number, digits = priceDigits(value)): string {
+  return value.toFixed(digits);
 }
 
 function formatVolume(value: number): string {
   const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (abs >= 1_000) return `${(value / 1_000).toFixed(2)}K`;
-  return formatPrice(value);
+  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(3)}B`;
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(3)}M`;
+  if (abs >= 1_000) return `${(value / 1_000).toFixed(3)}K`;
+  return Math.round(value).toString();
 }
 
-function pointLabel(point: ZigzagPoint, prev: ZigzagPoint | null, inputs: ZigzagInputs): string {
-  const lines: string[] = [];
-  if (inputs.showPrice) lines.push(formatPrice(point.price));
-  if (inputs.showVolume) lines.push(formatVolume(point.volume));
-  if (inputs.showChange && prev) {
-    const diff = point.price - prev.price;
-    if (inputs.changeMode === "Percent") {
-      const pct = prev.price !== 0 ? (diff / Math.abs(prev.price)) * 100 : 0;
-      lines.push(`${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`);
-    } else {
-      lines.push(`${diff >= 0 ? "+" : ""}${formatPrice(diff)}`);
-    }
+function changeText(point: ZigzagPoint, prev: ZigzagPoint, inputs: ZigzagInputs): string {
+  const diff = point.price - prev.price;
+  if (inputs.changeMode === "Percent") {
+    const pct = prev.price !== 0 ? (diff / Math.abs(prev.price)) * 100 : 0;
+    return `(${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`;
   }
+  const digits = Math.max(priceDigits(point.price), priceDigits(prev.price));
+  return `(${diff >= 0 ? "+" : ""}${diff.toFixed(digits)})`;
+}
+
+/** `3704.61 (+88.66)` on the first line, volume such as `185.063K` on the second. */
+export function zigzagLabel(point: ZigzagPoint, prev: ZigzagPoint | null, inputs: ZigzagInputs): string {
+  const head: string[] = [];
+  if (inputs.showPrice) head.push(formatPrice(point.price));
+  if (inputs.showChange && prev) head.push(changeText(point, prev, inputs));
+  const lines: string[] = [];
+  if (head.length > 0) lines.push(head.join(" "));
+  if (inputs.showVolume) lines.push(formatVolume(point.volume));
   return lines.join("\n");
+}
+
+function labelGap(bars: readonly ZigzagBar[], price: number): number {
+  const ranges: number[] = [];
+  for (const bar of bars) {
+    const range = bar.high - bar.low;
+    if (range > 0) ranges.push(range);
+  }
+  ranges.sort((a, b) => a - b);
+  const median = ranges.length > 0 ? ranges[Math.floor((ranges.length - 1) / 2)]! : 0;
+  return Math.max(median * 0.75, Math.abs(price) * 0.0015);
 }
 
 export function zigzagDrawCmds(
@@ -268,15 +291,17 @@ export function zigzagDrawCmds(
         t2: candleCenterTime(bars, point.index, step),
         p2: point.price,
         color: inputs.lineColor,
+        width: Math.max(1, Math.min(4, Math.round(inputs.lineWidth || 1))),
         dashed: point.projected,
       });
     }
-    const text = pointLabel(point, prev, inputs);
+    const text = zigzagLabel(point, prev, inputs);
     if (text) {
+      const gap = labelGap(bars, point.price);
       cmds.push({
         kind: "label",
         t1: candleCenterTime(bars, point.index, step),
-        p1: point.price,
+        p1: point.isHigh ? point.price + gap : point.price - gap,
         text,
         color: point.isHigh ? "#089981" : "#F23645",
         above: point.isHigh,
@@ -315,7 +340,7 @@ export async function paintZigzag(
             shape: "trend_line" as never,
             overrides: {
               linecolor: cmd.color,
-              linewidth: 2,
+              linewidth: cmd.width,
               linestyle: cmd.dashed ? 2 : 0,
             },
           },
@@ -330,8 +355,8 @@ export async function paintZigzag(
             text: cmd.text,
             overrides: {
               color: cmd.color,
-              fontsize: 11,
-              bold: true,
+              fontsize: 12,
+              bold: false,
               fillBackground: false,
               drawBorder: false,
               horzLabelsAlign: "center",

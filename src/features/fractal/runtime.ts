@@ -100,6 +100,7 @@ export type FractalDrawCmd =
       readonly fill?: string;
       readonly fontSize: number;
       readonly badge: boolean;
+      readonly align?: "above" | "below" | "middle";
     }
   | {
       readonly kind: "dot";
@@ -286,7 +287,16 @@ export function fractalDrawCmds(
       });
     }
     if (mode === 3) {
-      cmds.push({ kind: "triangle", points: arrowTriangle(time, price, step, arrowHeight(bars), dir), color });
+      cmds.push({
+        kind: "label",
+        t1: time,
+        p1: price,
+        text: m.kind === "high" ? "▲" : "▼",
+        color,
+        fontSize: Math.max(10, Math.min(14, fontSize)),
+        badge: false,
+        align: m.kind === "high" ? "above" : "below",
+      });
     }
     if (mode === 4) {
       cmds.push({ kind: "dot", t1: time, p1: price, color, fontSize });
@@ -351,6 +361,7 @@ export async function paintFractal(
         if (id) ids.push(id);
       } else if (cmd.kind === "label") {
         const text = cmd.badge ? ` ${cmd.text} ` : cmd.text;
+        const align = cmd.align === "above" ? "bottom" : cmd.align === "below" ? "top" : "middle";
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
           {
@@ -360,17 +371,17 @@ export async function paintFractal(
             overrides: {
               color: cmd.color,
               fontsize: cmd.fontSize,
-              bold: true,
+              bold: cmd.align == null,
               fillBackground: cmd.badge,
               backgroundColor: cmd.fill ?? "rgba(0,0,0,0)",
               drawBorder: false,
               horzLabelsAlign: "center",
-              vertLabelsAlign: "middle",
+              vertLabelsAlign: align,
             },
           },
         );
         if (id) {
-          pinTextOnPoint(chart, id);
+          pinTextOnPoint(chart, id, align);
           ids.push(id);
         }
       } else if (cmd.kind === "dot") {
