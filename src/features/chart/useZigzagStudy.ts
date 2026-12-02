@@ -53,6 +53,7 @@ export function useZigzagStudy(chart: ChartController | null): void {
         showChange: readBool(map.get("showChange"), ZIGZAG_DEFAULTS.showChange),
         changeMode: /percent/i.test(mode) ? "Percent" : "Absolute",
         lineColor: applyTransparency(line.color, line.transparency),
+        lineWidth: line.linewidth > 0 ? line.linewidth : ZIGZAG_DEFAULTS.lineWidth,
       };
     },
     minBars: (inputs) => Math.max(5, inputs.depth + 1),

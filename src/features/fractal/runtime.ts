@@ -100,6 +100,7 @@ export type FractalDrawCmd =
       readonly fill?: string;
       readonly fontSize: number;
       readonly badge: boolean;
+      readonly align?: "above" | "below" | "middle";
     }
   | {
       readonly kind: "dot";
@@ -107,6 +108,11 @@ export type FractalDrawCmd =
       readonly p1: number;
       readonly color: string;
       readonly fontSize: number;
+    }
+  | {
+      readonly kind: "triangle";
+      readonly points: readonly { readonly time: number; readonly price: number }[];
+      readonly color: string;
     };
 
 function atrAt(bars: readonly FractalBar[], i: number, len: number): number {
@@ -129,7 +135,70 @@ function atrAt(bars: readonly FractalBar[], i: number, len: number): number {
   return count > 0 ? sum / count : Math.max(1e-8, bars[i]!.high - bars[i]!.low);
 }
 
-/** Strict Williams fractal at one period width. */
+/**
+ * TradingView’s built-in Williams Fractals.
+ * A high is confirmed when the `n` newer bars are strictly lower, and one of
+ * the five older-side patterns holds (a run of up to four equal highs, then
+ * `n` strictly lower highs). Lows are the mirror. The mark is drawn on that
+ * candle, `n` bars back.
+ */
+export function detectWilliamsFractals(
+  bars: readonly FractalBar[],
+  periods: number,
+): FractalMarker[] {
+  const n = Math.max(2, Math.min(50, Math.floor(periods)));
+  const out: FractalMarker[] = [];
+  if (bars.length < n * 2 + 1) return out;
+
+  const sideOk = (index: number, newerStrict: (price: number, other: number) => boolean, olderLoose: (price: number, other: number) => boolean, olderStrict: (price: number, other: number) => boolean, priceOf: (bar: FractalBar) => number): boolean => {
+    const price = priceOf(bars[index]!);
+    for (let i = 1; i <= n; i += 1) {
+      if (!newerStrict(price, priceOf(bars[index + i]!))) return false;
+    }
+    for (let equalBars = 0; equalBars <= 4; equalBars += 1) {
+      if (index - (n + equalBars) < 0) continue;
+      let ok = true;
+      for (let j = 1; j <= equalBars; j += 1) {
+        if (!olderLoose(price, priceOf(bars[index - j]!))) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      for (let i = 1; i <= n; i += 1) {
+        if (!olderStrict(price, priceOf(bars[index - equalBars - i]!))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  };
+
+  for (let index = n; index < bars.length - n; index += 1) {
+    const bar = bars[index]!;
+    const high = sideOk(
+      index,
+      (price, other) => other < price,
+      (price, other) => other <= price,
+      (price, other) => other < price,
+      (item) => item.high,
+    );
+    const low = sideOk(
+      index,
+      (price, other) => other > price,
+      (price, other) => other >= price,
+      (price, other) => other > price,
+      (item) => item.low,
+    );
+    if (high) out.push({ kind: "high", index, time: bar.time, price: bar.high, scale: n });
+    if (low) out.push({ kind: "low", index, time: bar.time, price: bar.low, scale: n });
+  }
+  return out;
+}
+
+/** Strict swing fractal at one period width. Used by the Forge fractal study. */
 export function detectFractalsAtScale(
   bars: readonly FractalBar[],
   periods: number,
@@ -190,6 +259,43 @@ export function markerOffsetAtr(raw: number): number {
   return Math.min(5, raw);
 }
 
+function arrowHeight(bars: readonly FractalBar[]): number {
+  const ranges: number[] = [];
+  for (const bar of bars) {
+    const range = bar.high - bar.low;
+    if (range > 0) ranges.push(range);
+  }
+  if (ranges.length === 0) {
+    const price = Math.abs(bars[bars.length - 1]?.close ?? 1);
+    return Math.max(price * 0.0008, 1e-8);
+  }
+  ranges.sort((a, b) => a - b);
+  return ranges[Math.floor((ranges.length - 1) / 2)]! * 0.22;
+}
+
+/**
+ * Three corners of an arrow whose center sits on `price`.
+ * `dir` 1 points up (a low). `dir` -1 points down (a high).
+ * The centroid of the triangle is exactly (`time`, `price`).
+ */
+export function arrowTriangle(
+  time: number,
+  price: number,
+  step: number,
+  height: number,
+  dir: 1 | -1,
+): { time: number; price: number }[] {
+  const halfWidth = Math.max(1, Math.floor(step * 0.16));
+  const rise = Math.max(height, Math.abs(price) * 1e-6);
+  const base = price - dir * rise;
+  const tip = price + dir * rise * 2;
+  return [
+    { time: time - halfWidth, price: base },
+    { time: time + halfWidth, price: base },
+    { time, price: tip },
+  ];
+}
+
 function markerPrice(bars: readonly FractalBar[], marker: FractalMarker, inputs: FractalInputs): number {
   const gap = markerOffsetAtr(inputs.offsetAtr);
   if (gap <= 0) return marker.price;
@@ -248,10 +354,11 @@ export function fractalDrawCmds(
         kind: "label",
         t1: time,
         p1: price,
-        text: m.kind === "high" ? "▼" : "▲",
+        text: m.kind === "high" ? "▲" : "▼",
         color,
-        fontSize: fontSize + 2,
+        fontSize: Math.max(10, Math.min(14, fontSize)),
         badge: false,
+        align: m.kind === "high" ? "above" : "below",
       });
     }
     if (mode === 4) {
@@ -288,7 +395,23 @@ export async function paintFractal(
   for (let i = 0; i < cmds.length; i += 1) {
     const cmd = cmds[i]!;
     try {
-      if (cmd.kind === "arrow") {
+      if (cmd.kind === "triangle" && cmd.points.length === 3) {
+        const id = await chart.createMultipointShape(
+          cmd.points.map((point) => ({ time: point.time as never, price: point.price })),
+          {
+            ...common,
+            shape: "triangle" as never,
+            overrides: {
+              color: cmd.color,
+              backgroundColor: cmd.color,
+              fillBackground: true,
+              linewidth: 1,
+              transparency: 0,
+            },
+          },
+        );
+        if (id) ids.push(id);
+      } else if (cmd.kind === "arrow") {
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
           {
@@ -301,6 +424,7 @@ export async function paintFractal(
         if (id) ids.push(id);
       } else if (cmd.kind === "label") {
         const text = cmd.badge ? ` ${cmd.text} ` : cmd.text;
+        const align = cmd.align === "above" ? "bottom" : cmd.align === "below" ? "top" : "middle";
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
           {
@@ -310,17 +434,17 @@ export async function paintFractal(
             overrides: {
               color: cmd.color,
               fontsize: cmd.fontSize,
-              bold: true,
+              bold: cmd.align == null,
               fillBackground: cmd.badge,
               backgroundColor: cmd.fill ?? "rgba(0,0,0,0)",
               drawBorder: false,
               horzLabelsAlign: "center",
-              vertLabelsAlign: "middle",
+              vertLabelsAlign: align,
             },
           },
         );
         if (id) {
-          pinTextOnPoint(chart, id);
+          pinTextOnPoint(chart, id, align);
           ids.push(id);
         }
       } else if (cmd.kind === "dot") {

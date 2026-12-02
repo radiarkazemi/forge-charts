@@ -1,8 +1,9 @@
 import type { ChartController } from "./chart-controller";
 import { usePaintedStudy } from "./usePaintedStudy";
 import {
-  computeFractal,
+  detectWilliamsFractals,
   FRACTAL_DEFAULTS,
+  fractalDrawCmds,
   paintFractal,
   type FractalInputs,
 } from "@/features/fractal/runtime";
@@ -11,7 +12,7 @@ import {
   WILLIAMS_STYLE_DOWN,
   WILLIAMS_STYLE_UP,
 } from "./williams-fractals-indicator";
-import { applyTransparency, linewidthToFontSize, readStylePlot } from "./study-style-plots";
+import { applyTransparency, readStylePlot } from "./study-style-plots";
 
 function inputMap(api: { getInputValues?: () => ReadonlyArray<{ id?: string; value?: unknown }> }): Map<string, unknown> {
   const map = new Map<string, unknown>();
@@ -27,17 +28,17 @@ export function useWilliamsFractalsStudy(chart: ChartController | null): void {
       const map = inputMap(api);
       const raw = Number(map.get("periods"));
       const periods = Number.isFinite(raw)
-        ? Math.max(1, Math.min(20, Math.floor(raw)))
+        ? Math.max(2, Math.min(20, Math.floor(raw)))
         : WILLIAMS_FRACTALS_DEFAULTS.periods;
       const up = readStylePlot(api, WILLIAMS_STYLE_UP, {
-        color: "#F23645",
+        color: "#009688",
         visible: true,
         transparency: 0,
         linewidth: 2,
         linestyle: 0,
       });
       const down = readStylePlot(api, WILLIAMS_STYLE_DOWN, {
-        color: "#089981",
+        color: "#F44336",
         visible: true,
         transparency: 0,
         linewidth: 2,
@@ -54,13 +55,13 @@ export function useWilliamsFractalsStudy(chart: ChartController | null): void {
         showLows: down.visible,
         highColor: applyTransparency(up.color, up.transparency),
         lowColor: applyTransparency(down.color, down.transparency),
-        fontSize: linewidthToFontSize(Math.max(up.linewidth, down.linewidth), 14),
+        fontSize: 11,
         maxMarkers: 500,
       };
     },
     minBars: (inputs) => inputs.periods * 2 + 1,
     compute: (bars, inputs) => {
-      const cmds = computeFractal(bars, inputs);
+      const cmds = fractalDrawCmds(bars, detectWilliamsFractals(bars, inputs.periods), inputs);
       const tail = cmds.slice(-3).map((cmd) => `${cmd.kind}:${cmd.t1}:${cmd.p1}`).join(";");
       return { cmds, fingerprint: `${cmds.length}|${tail}` };
     },
