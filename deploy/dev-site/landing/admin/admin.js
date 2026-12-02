@@ -1,17 +1,20 @@
+import { isPersonAccount, personLabel } from "./accounts.js";
+
 const sections = [
-  ['Platform', [
-    ['overview','Overview','◈'],
-    ['users','Admins & access','♙'],
-    ['markets','Market feeds','⌁'],
-    ['charts','Charts & workspaces','▤'],
-    ['alerts','Alerts & delivery','◷'],
+  ["Home", [
+    ["overview", "Overview"],
   ]],
-  ['Operations', [
-    ['billing','Plans & billing','◇'],
-    ['support','Support','⊙'],
-    ['content','Content & announcements','▧'],
-    ['security','Security & audit','◎'],
-    ['system','System health','▥'],
+  ["People", [
+    ["users", "Users"],
+  ]],
+  ["Charts", [
+    ["charts", "Layouts"],
+    ["alerts", "Alerts"],
+  ]],
+  ["Site", [
+    ["markets", "Markets"],
+    ["system", "System"],
+    ["content", "Pages"],
   ]],
 ];
 const nav = document.querySelector('#nav');
@@ -50,8 +53,8 @@ const freshness = unix => {
   return 'Healthy';
 };
 
-nav.innerHTML = sections.map(([group, links]) => `<label>${group}</label>${links.map(([key, title, icon]) =>
-  `<a href="#${key}"><span class="nav-icon" aria-hidden="true">${icon}</span>${title}</a>`).join('')}`).join('');
+nav.innerHTML = sections.map(([group, links]) => `<p class="nav-label">${group}</p>${links.map(([key, title]) =>
+  `<a href="#${key}">${title}</a>`).join("")}`).join("");
 function setMenu(open) {
   document.querySelector('#sidebar').classList.toggle('open', open);
   document.body.classList.toggle('menu-open', open);
@@ -59,8 +62,8 @@ function setMenu(open) {
 }
 menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') setMenu(false); });
-function heading(title, sub, control = '') {
-  return `<div class="page-head"><div><h1>${title}</h1><p>${sub}</p></div><div class="controls"><span class="badge">LIVE</span>${control}</div></div>`;
+function heading(title, sub, control = "") {
+  return `<div class="page-head"><div><h1>${title}</h1><p>${sub}</p></div>${control ? `<div class="controls">${control}</div>` : ""}</div>`;
 }
 
 function readJson(key) {
@@ -119,6 +122,8 @@ function ownKeys(name) {
   return [`forge.dev.forge.u.${id}.${name}`];
 }
 let directoryProfiles = [];
+let accessUsers = [];
+let accessError = "";
 
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -174,10 +179,13 @@ async function loadDirectory() {
   }
   const names = new Map();
   for (const account of browserAccounts()) names.set(account.username, account.displayName || '');
+  accessUsers = [];
+  accessError = "";
   try {
-    for (const user of (await access('GET', '/users')).users || []) names.set(user.username, user.displayName || '');
-  } catch {
-    /* owner call already failed above */
+    accessUsers = (await access("GET", "/users")).users || [];
+    for (const user of accessUsers) names.set(user.username, user.displayName || "");
+  } catch (error) {
+    accessError = error.message || "unavailable";
   }
   const hashes = new Map();
   for (const username of names.keys()) hashes.set(await sha256Hex(username), username);
@@ -235,61 +243,35 @@ async function loadSeries() {
   return timed(spec.label, `/tv-history?symbol=${encodeURIComponent(spec.symbol)}&resolution=${spec.resolution}&count=40`);
 }
 
-function showOverview(seriesProbe) {
+function showOverview() {
   const quote = cache.quote?.data;
   const catalog = cache.catalog?.data;
-  const prices = quote?.prices || {};
-  const bars = Array.isArray(seriesProbe?.data?.bars) ? seriesProbe.data.bars : [];
-  const closes = bars.map(bar => Number(bar[4])).filter(Number.isFinite);
+  const peopleRows = collectPeople();
+  const layouts = directoryProfiles.reduce((sum, profile) => sum + (profile.charts || []).length, 0);
   const latencies = cache.probes.filter(probe => probe.ms).map(probe => probe.ms);
-  const latency = latencies.length ? Math.round(latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length) : '—';
+  const latency = latencies.length ? Math.round(latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length) : "—";
   const cards = [
-    ['18k gold', num(prices.price_18k_per_gram), quote?.source || 'quote'],
-    ['Tehran names', num(catalog?.total || 0), 'cleaned board'],
-    ['Feed latency', latency === '—' ? '—' : `${latency} ms`, 'browser round trip'],
-    ['EURUSD', closes.length ? closes.at(-1).toFixed(5) : '—', seriesProbe?.ok ? 'last close' : 'unavailable'],
-  ].map(([label, value, note]) => `<div class="card"><label>${label}</label><strong>${esc(value)}</strong><small>${esc(note)}</small></div>`).join('');
-  const min = Math.min(...closes);
-  const max = Math.max(...closes);
-  const span = max - min || 1;
-  const path = closes.map((close, index) => {
-    const x = closes.length < 2 ? 12 : 12 + index * (550 / (closes.length - 1));
-    const y = 160 - ((close - min) / span) * 130;
-    return `${index ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-  const labels = bars.length
-    ? [bars[0], bars[Math.floor(bars.length / 2)], bars.at(-1)].map(bar => tehran(bar[0]).split(',')[0])
-    : ['—'];
+    ["People", String(peopleRows.length), "Signed-in accounts"],
+    ["Layouts", String(layouts), "Saved chart layouts"],
+    ["Tehran names", num(catalog?.total || 0), "Board symbols"],
+    ["Feed check", latency === "—" ? "—" : `${latency} ms`, "This browser"],
+  ].map(([label, value, note]) => `<article class="card"><p>${label}</p><strong>${esc(value)}</strong><small>${esc(note)}</small></article>`).join("");
   const health = [
-    ['Gold quote', cache.quote?.ok ? freshness(quote?.ts) : 'Down'],
-    ['Tehran board', catalog?.total > 0 ? 'Healthy' : 'Down'],
-    ['EURUSD history', seriesProbe?.ok && closes.length ? 'Healthy' : 'Down'],
+    ["Gold quote", cache.quote?.ok ? freshness(quote?.ts) : "Down"],
+    ["Tehran board", catalog?.total > 0 ? "Healthy" : "Down"],
+    ["Product profiles", directoryProfiles.some(profile => profile.site === "product") ? "Healthy" : "Empty"],
   ];
-  const attention = [];
-  if (!cache.quote?.ok) attention.push(['#markets', 'Gold quote is not answering', 'Down']);
-  else if (freshness(quote?.ts) !== 'Healthy') attention.push(['#markets', `Gold quote is ${freshness(quote.ts).toLowerCase()}`, freshness(quote.ts)]);
-  if (!catalog?.total) attention.push(['#markets', 'Tehran board is empty', 'Down']);
-  if (!seriesProbe?.ok) attention.push(['#system', 'EURUSD history is not answering', 'Down']);
-  const triggered = storedList(ownKeys('forge.alerts.v1')).filter(alert => alert.status === 'triggered');
-  if (triggered.length) attention.push(['#alerts', `${triggered.length} alert${triggered.length === 1 ? '' : 's'} triggered in this browser`, 'Triggered']);
-  const options = Object.keys(periods).map(period => `<option ${period === activePeriod ? 'selected' : ''}>${period}</option>`).join('');
-  main.innerHTML = heading('Platform overview', 'Live gold, Tehran, and broker prints.', `<select id="period" aria-label="Overview period">${options}</select>`) +
-    `<div class="cards">${cards}</div><div class="split"><section class="panel"><div class="panel-head"><h2>${esc(periods[activePeriod].label)}</h2><span class="subtle">${esc(seriesProbe?.ok ? `${closes.length} bars` : 'No bars')}</span></div>
-    <svg class="chart" viewBox="0 0 575 175" role="img" aria-label="Live EURUSD closes">
-      <defs><linearGradient id="fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#dcaa5d" stop-opacity=".35"/><stop offset="1" stop-color="#dcaa5d" stop-opacity="0"/></linearGradient></defs>
-      <path d="M0 32H575 M0 72H575 M0 112H575 M0 152H575" stroke="#393129"/>
-      ${path ? `<path d="${path} L562,174 L12,174 Z" fill="url(#fill)"/><path d="${path}" fill="none" stroke="#edbf76" stroke-width="2.5" stroke-linejoin="round"/>` : ''}
-    </svg><div class="axis">${labels.map(label => `<span>${esc(label)}</span>`).join('')}</div></section>
-    <section class="panel"><div class="panel-head"><h2>Service health</h2><a href="#system">All services →</a></div><div class="feed-links">${health.map(([title, status]) => `<a href="#system">${esc(title)}${chip(status)}</a>`).join('')}</div></section></div>
-    <section class="panel"><div class="panel-head"><h2>Needs attention</h2></div><div class="feed-links">${
-      attention.length
-        ? attention.map(([href, text, status]) => `<a href="${href}">${esc(text)} ${chip(status)}</a>`).join('')
-        : `<a href="#markets">Watched feeds are current ${chip('Healthy')}</a>`
-    }</div></section>`;
-  document.querySelector('#period').addEventListener('change', event => {
-    activePeriod = event.target.value;
-    render();
-  });
+  const recent = peopleRows.slice(0, 6);
+  main.innerHTML = heading("Overview", "Accounts, layouts, and whether the feeds are answering.") +
+    `<div class="cards">${cards}</div>
+    <div class="split">
+      <section class="panel"><div class="panel-head"><h2>People</h2><a href="#users">All users</a></div>
+        ${recent.length ? `<ul class="people">${recent.map(person => `<li><span><strong>${esc(person.label)}</strong><small>${esc(person.username)}</small></span><span class="status ${userStatus[person.status]?.[1] || ""}">${esc(userStatus[person.status]?.[0] || person.status)}</span></li>`).join("")}</ul>` : `<p class="empty">No accounts yet.</p>`}
+      </section>
+      <section class="panel"><div class="panel-head"><h2>Services</h2><a href="#system">System</a></div>
+        <div class="feed-links">${health.map(([title, status]) => `<a href="#system"><span>${esc(title)}</span>${chip(status)}</a>`).join("")}</div>
+      </section>
+    </div>`;
 }
 
 function showTable(key, description, headers, rows, note) {
@@ -371,7 +353,7 @@ async function pageRows(key) {
   if (key === 'charts') {
     const rows = [];
     for (const profile of directoryProfiles) {
-      const who = profile.username || 'Unnamed account';
+      const who = isPersonAccount(profile.username) ? profile.username : "Unnamed account";
       const site = profile.site === 'product' ? 'Product' : 'Development';
       for (const chart of profile.charts || []) {
         rows.push([
@@ -453,13 +435,88 @@ async function pageRows(key) {
 }
 
 const userStatus = {
-  owner: ['Owner', 'ok'],
-  admin: ['Admin', 'ok'],
-  invite: ['Invite pending', 'warn'],
-  requested: ['Asked for access', 'warn'],
-  user: ['User', ''],
-  browser: ['On this browser', ''],
+  owner: ["Owner", "ok"],
+  admin: ["Admin", "ok"],
+  invite: ["Invite pending", "warn"],
+  requested: ["Asked for access", "warn"],
+  user: ["User", ""],
+  browser: ["This browser", ""],
 };
+const statusRank = { owner: 0, admin: 1, invite: 2, requested: 3, user: 4, browser: 5 };
+
+function asMillis(value) {
+  const n = Number(value) || 0;
+  if (!n) return 0;
+  return n > 1e12 ? n : n * 1000;
+}
+
+function siteName(site) {
+  if (site === "product") return "Product";
+  if (site === "browser") return "This browser";
+  return "Development";
+}
+
+/** One row per real account. Chart symbols and unnamed profiles stay out. */
+function collectPeople() {
+  const byName = new Map();
+  const touch = (username, patch) => {
+    const name = String(username || "").trim().toLowerCase();
+    if (!isPersonAccount(name)) return;
+    const prev = byName.get(name) || {
+      username: name,
+      displayName: "",
+      status: "user",
+      sites: new Set(),
+      charts: 0,
+      seenAt: 0,
+      attempts: 0,
+      sessions: 0,
+    };
+    if ((statusRank[patch.status] ?? 9) < (statusRank[prev.status] ?? 9)) prev.status = patch.status;
+    const label = String(patch.displayName || "").trim();
+    if (label && personLabel(name, label) === label) prev.displayName = label;
+    if (patch.site) prev.sites.add(patch.site);
+    prev.charts += Number(patch.charts) || 0;
+    prev.seenAt = Math.max(prev.seenAt, asMillis(patch.seenAt));
+    prev.attempts = Math.max(prev.attempts, Number(patch.attempts) || 0);
+    prev.sessions = Math.max(prev.sessions, Number(patch.sessions) || 0);
+    byName.set(name, prev);
+  };
+  for (const user of accessUsers) {
+    touch(user.username, {
+      displayName: user.displayName,
+      status: user.status || "user",
+      site: user.site === "product" ? "product" : "development",
+      seenAt: user.seenAt,
+      attempts: user.attempts,
+      sessions: user.sessions,
+    });
+  }
+  for (const account of browserAccounts()) {
+    touch(account.username, {
+      displayName: account.displayName,
+      status: "browser",
+      site: "browser",
+      seenAt: account.createdAt,
+    });
+  }
+  for (const profile of directoryProfiles) {
+    touch(profile.username, {
+      displayName: profile.displayName,
+      status: "user",
+      site: profile.site === "product" ? "product" : "development",
+      charts: (profile.charts || []).length,
+      seenAt: profile.updatedAt,
+    });
+  }
+  return [...byName.values()]
+    .map(person => ({
+      ...person,
+      label: personLabel(person.username, person.displayName),
+      sitesLabel: ["product", "development", "browser"].filter(site => person.sites.has(site)).map(siteName).join(", ") || "—",
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, "en"));
+}
 
 // Site accounts created in this browser, on forgechart.ir/chart/ or the dev chart.
 // They are kept only in the browser, so the access service has never seen them.
@@ -483,86 +540,76 @@ function grantNote(granted) {
     : `Granted ${esc(granted.username)}. They sign in with the password they already have here.`;
 }
 
-// Everyone the access service knows: dev accounts, plus anyone who tried to sign in on /dev/ or /team/.
-async function appendUserDirectory(rerender) {
-  let users = [];
-  try {
-    users = (await access('GET', '/users')).users || [];
-  } catch (error) {
-    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">Could not load users (${esc(error.message)}).</p></section>`);
-    return;
+function personAction(person) {
+  if (person.status === "owner") return "";
+  if (person.status === "admin" || person.status === "invite") {
+    return `<button type="button" data-revoke="${esc(person.username)}">Remove admin</button>`;
   }
-  const known = new Set(users.map(u => u.username));
-  for (const account of browserAccounts()) {
-    if (known.has(account.username)) continue;
-    users.push({ username: account.username, displayName: account.displayName, status: 'browser', site: 'browser', seenAt: account.createdAt || null, attempts: 0, sessions: 0, charts: 0 });
-  }
-  const seen = new Set(users.map(user => `${user.site || 'development'}:${user.username}`));
-  for (const profile of directoryProfiles) {
-    const username = profile.username || '';
-    const key = `${profile.site}:${username || profile.accountKey}`;
-    if (seen.has(key)) {
-      const existing = users.find(user => user.username === username && (user.site || 'development') === profile.site);
-      if (existing) existing.charts = (profile.charts || []).length;
-      continue;
-    }
-    seen.add(key);
-    users.push({
-      username: username || 'unnamed product account',
-      displayName: profile.displayName || profile.lastSymbol || 'Product charts',
-      status: 'user',
-      site: profile.site,
-      seenAt: profile.updatedAt || null,
-      attempts: 0,
-      sessions: 0,
-      charts: (profile.charts || []).length,
-    });
-  }
-  const rowHtml = row => {
-    const [label, tone] = userStatus[row.status] || [row.status, ''];
-    const site = row.site === 'product' ? 'Product' : row.site === 'browser' ? 'This browser' : 'Development';
-    const action = row.status === 'owner' ? ''
-      : row.status === 'admin' || row.status === 'invite'
-        ? `<button data-revoke="${esc(row.username)}">Remove admin</button>`
-        : row.username.includes('@')
-          ? `<button data-grant="${esc(row.username)}">Grant admin</button>`
-          : '';
-    return `<tr><td>${esc(row.displayName || String(row.username).split('@')[0])}</td><td>${esc(row.username)}</td>
-      <td>${esc(site)}</td>
-      <td><span class="status ${tone}">${esc(label)}</span></td>
-      <td>${esc(row.charts ?? '—')}</td>
-      <td>${row.seenAt ? esc(tehran(row.seenAt / 1000)) : '—'}</td><td>${esc(row.attempts || '—')}</td><td>${esc(row.sessions)}</td><td>${action}</td></tr>`;
+  if (person.username.includes("@")) return `<button type="button" data-grant="${esc(person.username)}">Grant admin</button>`;
+  return "";
+}
+
+function renderPeople(rerender) {
+  const people = collectPeople();
+  const product = people.filter(person => person.sites.has("product")).length;
+  const development = people.filter(person => person.sites.has("development")).length;
+  const admins = people.filter(person => person.status === "owner" || person.status === "admin" || person.status === "invite").length;
+  const stats = [
+    ["People", people.length],
+    ["Product", product],
+    ["Development", development],
+    ["Admins", admins],
+  ].map(([label, value]) => `<article class="card"><p>${label}</p><strong>${esc(value)}</strong></article>`).join("");
+  const counts = Object.fromEntries(Object.keys(userStatus).map(key => [key, people.filter(person => person.status === key).length]));
+  main.insertAdjacentHTML("beforeend", `<div class="cards">${stats}</div>
+    <section class="panel" id="user-directory"><div class="panel-head"><h2>Directory</h2>
+    <div class="table-controls"><input type="search" id="user-search" placeholder="Search name or account" aria-label="Search users">
+    <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).filter(([key]) => counts[key]).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join("")}</select></div></div>
+    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Role</th><th>Layouts</th><th>Last seen</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
+    <p class="section-note" id="directory-result">${accessError ? `The access list did not load (${esc(accessError)}). ` : ""}Chart symbols are not accounts. Each person is listed once. Safety answers are not shown.</p></section>`);
+  const body = document.querySelector("#user-rows");
+  const search = document.querySelector("#user-search");
+  const filter = document.querySelector("#user-filter");
+  const result = document.querySelector("#directory-result");
+  const rowHtml = person => {
+    const [label, tone] = userStatus[person.status] || [person.status, ""];
+    return `<tr><td>${esc(person.label)}</td><td>${esc(person.username)}</td><td>${esc(person.sitesLabel)}</td>
+      <td><span class="status ${tone}">${esc(label)}</span></td><td>${esc(person.charts)}</td>
+      <td>${person.seenAt ? esc(tehran(person.seenAt / 1000)) : "—"}</td>
+      <td class="actions">${personAction(person)}<button type="button" data-detail="${esc(person.username)}">Details</button></td></tr>`;
   };
-  const counts = Object.fromEntries(Object.keys(userStatus).map(key => [key, users.filter(u => u.status === key).length]));
-  main.insertAdjacentHTML('beforeend', `<section class="panel" id="user-directory"><div class="panel-head"><h2>All users (${users.length})</h2>
-    <div class="table-controls"><input type="search" id="user-search" placeholder="Search users" aria-label="Search users">
-    <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join('')}</select></div></div>
-    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Status</th><th>Charts</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
-    <p class="section-note" id="directory-result">Product rows are chart accounts synced from forgechart.ir. Development rows are /dev/ and /team/. "On this browser" rows exist only in this browser. Safety answers are not shown.</p></section>`);
-  const body = document.querySelector('#user-rows');
-  const search = document.querySelector('#user-search');
-  const filter = document.querySelector('#user-filter');
-  const result = document.querySelector('#directory-result');
   const update = () => {
     const query = search.value.trim().toLowerCase();
-    const shown = users.filter(u => (!filter.value || u.status === filter.value)
-      && `${u.username} ${u.displayName}`.toLowerCase().includes(query));
-    body.innerHTML = shown.map(rowHtml).join('') || '<tr><td colspan="9">No matching users</td></tr>';
+    const shown = people.filter(person => (!filter.value || person.status === filter.value)
+      && `${person.username} ${person.label}`.toLowerCase().includes(query));
+    body.innerHTML = shown.map(rowHtml).join("") || `<tr><td colspan="7">No matching people</td></tr>`;
   };
-  search.addEventListener('input', update);
-  filter.addEventListener('change', update);
+  search.addEventListener("input", update);
+  filter.addEventListener("change", update);
   update();
-  body.addEventListener('click', async event => {
-    const button = event.target.closest('button');
+  body.addEventListener("click", async event => {
+    const button = event.target.closest("button");
     if (!button) return;
+    const person = people.find(row => row.username === (button.dataset.grant || button.dataset.revoke || button.dataset.detail));
+    if (button.dataset.detail && person) {
+      document.querySelector("#detail-body").innerHTML = `<h2 id="detail-title">${esc(person.label)}</h2><p class="subtle">${esc(person.username)}</p>
+        <dl class="detail-list"><dt>Site</dt><dd>${esc(person.sitesLabel)}</dd><dt>Role</dt><dd>${esc((userStatus[person.status] || [person.status])[0])}</dd>
+        <dt>Layouts</dt><dd>${esc(person.charts)}</dd><dt>Last seen</dt><dd>${person.seenAt ? esc(tehran(person.seenAt / 1000)) : "—"}</dd>
+        <dt>Sign-in tries</dt><dd>${esc(person.attempts || 0)}</dd><dt>Signed-in devices</dt><dd>${esc(person.sessions || 0)}</dd></dl>`;
+      dialog.setAttribute("aria-labelledby", "detail-title");
+      dialog.showModal();
+      return;
+    }
     try {
       if (button.dataset.grant) {
-        const granted = await access('POST', '/admins', { username: button.dataset.grant });
+        const granted = await access("POST", "/admins", { username: button.dataset.grant });
+        await loadDirectory();
         await rerender();
-        document.querySelector('#directory-result').innerHTML = grantNote(granted);
+        document.querySelector("#directory-result").innerHTML = grantNote(granted);
       } else if (button.dataset.revoke) {
         if (!confirm(`Remove development access for ${button.dataset.revoke}?`)) return;
-        await access('DELETE', `/admins?username=${encodeURIComponent(button.dataset.revoke)}`);
+        await access("DELETE", `/admins?username=${encodeURIComponent(button.dataset.revoke)}`);
+        await loadDirectory();
         await rerender();
       }
     } catch (error) {
@@ -572,62 +619,65 @@ async function appendUserDirectory(rerender) {
 }
 
 async function showAccess() {
-  const owner = me.role === 'owner';
-  main.innerHTML = heading(routes.users, owner
-    ? 'Owners and admins can open /dev/ and /team/. This list is product accounts and development accounts.'
-    : 'Only the owner changes who can open /dev/ and /team/.');
+  const owner = me.role === "owner";
+  main.innerHTML = heading("Users", owner
+    ? "People who can sign in. One row per account, on product and development."
+    : "Only the owner changes who can open /dev/ and /team/.");
   if (!owner) {
-    main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">You are signed in as ${esc(me.username)} (admin).</p></section>`);
+    main.insertAdjacentHTML("beforeend", `<section class="panel"><p class="section-note">You are signed in as ${esc(me.username)}.</p></section>`);
     return;
   }
-  main.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-head"><h2>Grant admin by account</h2><button id="signout-all">Sign out everyone</button></div>
-    <form id="grant" class="table-controls"><input type="text" id="grant-email" required placeholder="name@example.com" aria-label="Account to grant" autocomplete="off">
-    <button type="submit">Grant admin</button></form><p class="section-note" id="grant-result">For someone not in the list below. A new admin signs in once with the invite code shown here. Removing an admin signs them out everywhere.</p></section>`);
-  const result = document.querySelector('#grant-result');
-  document.querySelector('#grant').addEventListener('submit', async event => {
+  main.insertAdjacentHTML("beforeend", `<section class="panel"><div class="panel-head"><h2>Grant access</h2></div>
+    <form id="grant" class="grant"><label for="grant-email">Account</label><input type="text" id="grant-email" required placeholder="name@example.com" autocomplete="off">
+    <button type="submit">Grant admin</button></form>
+    <p class="section-note" id="grant-result">Use this for someone who is not in the directory yet. A new admin signs in once with the invite code shown here.</p>
+    <p class="section-actions"><button type="button" id="signout-all" class="quiet">Sign out every other device</button></p></section>`);
+  const result = document.querySelector("#grant-result");
+  document.querySelector("#grant").addEventListener("submit", async event => {
     event.preventDefault();
     try {
-      const granted = await access('POST', '/admins', { username: document.querySelector('#grant-email').value.trim() });
+      const granted = await access("POST", "/admins", { username: document.querySelector("#grant-email").value.trim() });
+      await loadDirectory();
       await showAccess();
-      document.querySelector('#grant-result').innerHTML = grantNote(granted);
+      document.querySelector("#grant-result").innerHTML = grantNote(granted);
     } catch (error) {
       result.textContent = `Could not grant: ${error.message}`;
     }
   });
-  document.querySelector('#signout-all').addEventListener('click', async () => {
-    if (!confirm('Sign out every device on /dev/ and /team/, except this one?')) return;
+  document.querySelector("#signout-all").addEventListener("click", async () => {
+    if (!confirm("Sign out every device on /dev/ and /team/, except this one?")) return;
     try {
-      const done = await access('POST', '/signout-all');
+      const done = await access("POST", "/signout-all");
+      await loadDirectory();
       await showAccess();
-      document.querySelector('#grant-result').textContent = `Signed out ${done.signedOut} session${done.signedOut === 1 ? '' : 's'}.`;
+      document.querySelector("#grant-result").textContent = `Signed out ${done.signedOut} session${done.signedOut === 1 ? "" : "s"}.`;
     } catch (error) {
       result.textContent = `Could not sign everyone out: ${error.message}`;
     }
   });
-  await appendUserDirectory(showAccess);
+  renderPeople(showAccess);
 }
 
 async function render() {
   const requested = location.hash.slice(1);
-  const key = Object.hasOwn(routes, requested) ? requested : 'overview';
-  nav.querySelectorAll('a').forEach(link => {
-    if (link.hash === '#' + key) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
+  const key = Object.hasOwn(routes, requested) ? requested : "overview";
+  nav.querySelectorAll("a").forEach(link => {
+    if (link.hash === "#" + key) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   });
+  const crumb = document.querySelector("#crumb");
+  if (crumb) crumb.textContent = routes[key];
   setMenu(false);
-  main.innerHTML = heading(routes[key], 'Loading live data…');
-  if (key === 'overview' || key === 'users' || key === 'charts') await loadDirectory();
-  if (key === 'overview' || key === 'markets' || key === 'system') await loadCore();
-  if (key === 'overview') {
-    showOverview(await loadSeries());
-    if (me.role === 'owner') await appendUserDirectory(render);
-  }
-  else if (key === 'users') await showAccess();
+  main.innerHTML = heading(routes[key], "Loading…");
+  if (key === "overview" || key === "users" || key === "charts") await loadDirectory();
+  if (key === "overview" || key === "markets" || key === "system") await loadCore();
+  if (key === "overview") showOverview();
+  else if (key === "users") await showAccess();
   else {
     const [description, headers, rows, note] = await pageRows(key);
     showTable(key, description, headers, rows, note);
   }
-  document.title = routes[key] + ' | Forge Admin';
+  document.title = `${routes[key]} · Forge Admin`;
 }
 window.addEventListener('hashchange', () => {
   if (!me) return;
@@ -638,8 +688,14 @@ window.addEventListener('hashchange', () => {
 access('GET', '/me')
   .then(account => {
     me = account;
-    document.querySelector('.avatar').textContent = (account.displayName || account.username).slice(0, 2).toUpperCase();
-    document.querySelector('.avatar').title = account.username;
+    const label = personLabel(account.username, account.displayName);
+    const avatar = document.querySelector("#avatar");
+    const who = document.querySelector("#who-name");
+    if (avatar) {
+      avatar.textContent = label.slice(0, 2).toUpperCase();
+      avatar.title = account.username;
+    }
+    if (who) who.textContent = label;
     render();
   })
   .catch(() => location.replace(chartRoot()));
