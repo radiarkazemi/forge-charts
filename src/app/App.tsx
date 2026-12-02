@@ -25,6 +25,7 @@ import {
 import { AppThemeProvider } from "./AppThemeProvider";
 import { createServices, type Services } from "./container";
 import { devAdminUrl, devLandingUrl, isDevSite } from "../dev-site";
+import { reportAccountPresence } from "@/features/auth/account-presence";
 import { devSignOut, devWhoAmI, readAccessToken } from "@/features/auth/dev-access";
 import { isPlaceholderAccountName } from "@/features/profile/account-label";
 import { AppShell } from "@/features/layout/AppShell";
@@ -138,6 +139,13 @@ export function App() {
     let cancelled = false;
     let built: Services | null = null;
     const existing = auth.getSession();
+    if (existing && !auth.needsSafety(existing.userId)) {
+      reportAccountPresence({
+        username: existing.username,
+        displayName: existing.displayName,
+        event: "login",
+      });
+    }
     if (!existing || auth.needsSafety(existing.userId)) {
       setBootDone(true);
       return;

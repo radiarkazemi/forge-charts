@@ -48,6 +48,7 @@ _FULL_MIN_SEC = 15.0
 _last_full: dict[str, float] = {}
 _GET_IP: dict[str, list[float]] = {}
 _PUT_IP: dict[str, list[float]] = {}
+_PRESENCE_IP: dict[str, list[float]] = {}
 
 
 def _client_ip(request: web.Request) -> str:
@@ -66,11 +67,19 @@ def _ip_burst_ok(bucket: dict[str, list[float]], ip: str, window: float, burst: 
     return True
 
 
-def coll():
+def mongo():
     global _client
     if _client is None:
         _client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=4_000)
-    return _client[MONGO_DB][MONGO_COLL]
+    return _client[MONGO_DB]
+
+
+def coll():
+    return mongo()[MONGO_COLL]
+
+
+def people_coll():
+    return mongo()["people"]
 
 
 def bearer(request: web.Request) -> str | None:
@@ -227,6 +236,58 @@ async def caller_role(request: web.Request) -> str | None:
     return role if isinstance(role, str) else None
 
 
+async def presence(request: web.Request) -> web.Response:
+    """Record a sign-up or a sign-in. No password and no safety answers."""
+    if not _ip_burst_ok(_PRESENCE_IP, _client_ip(request), 600.0, 40):
+        return web.json_response({"error": "too_many_requests"}, status=429)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_body"}, status=400)
+    username = "".join(str(body.get("username") or "").split()).lower()[:64]
+    if not USERNAME_RE.match(username):
+        return web.json_response({"error": "bad_username"}, status=400)
+    event = body.get("event")
+    if event not in ("signup", "login"):
+        return web.json_response({"error": "bad_event"}, status=400)
+    site = "development" if body.get("site") == "development" else "product"
+    display = str(body.get("displayName") or "").replace("\n", " ").strip()[:48]
+    now = int(time.time() * 1000)
+    update: dict = {
+        "$set": {"lastSeen": now, "site": site},
+        "$setOnInsert": {"createdAt": now, "username": username},
+        "$inc": {"signups": 1 if event == "signup" else 0, "logins": 1 if event == "login" else 0},
+    }
+    if display:
+        update["$set"]["displayName"] = display
+    people_coll().update_one({"_id": username}, update, upsert=True)
+    account_key = hashlib.sha256(username.encode("utf-8")).hexdigest()
+    coll().update_one({"_id": account_key}, {"$set": {"username": username}})
+    return web.json_response({"ok": True})
+
+
+async def list_people(request: web.Request) -> web.Response:
+    """Accounts that signed up or signed in. Chart titles are not accounts."""
+    if await caller_role(request) != "owner":
+        return web.json_response({"error": "owner_only"}, status=403)
+    people = []
+    for doc in people_coll().find({}).sort("lastSeen", -1).limit(500):
+        people.append(
+            {
+                "username": str(doc.get("_id") or ""),
+                "displayName": str(doc.get("displayName") or ""),
+                "site": str(doc.get("site") or "product"),
+                "createdAt": int(doc.get("createdAt") or 0),
+                "lastSeen": int(doc.get("lastSeen") or 0),
+                "signups": int(doc.get("signups") or 0),
+                "logins": int(doc.get("logins") or 0),
+            }
+        )
+    return web.json_response({"people": people})
+
+
 async def directory(request: web.Request) -> web.Response:
     """Product profiles for the owner. Chart bodies and safety answers are omitted."""
     if await caller_role(request) != "owner":
@@ -250,6 +311,8 @@ def main() -> None:
     app = web.Application(client_max_size=MAX_PAYLOAD_BYTES + 64_000)
     app.router.add_get("/health", health)
     app.router.add_get("/v1/directory", directory)
+    app.router.add_get("/v1/people", list_people)
+    app.router.add_post("/v1/presence", presence)
     app.router.add_get("/v1/profile", get_profile)
     app.router.add_put("/v1/profile", put_profile)
     LOG.info("Forge profile sync on %s:%s", HOST, PORT)

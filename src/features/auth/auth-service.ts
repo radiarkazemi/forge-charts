@@ -4,6 +4,7 @@ import {
   isSafetyProfileComplete,
   type SafetyAuthorizationProfile,
 } from "./safety-profile";
+import { reportAccountPresence } from "./account-presence";
 import { safetyProfileStorageKey } from "./user-isolation";
 
 const USERS_KEY = "forge.auth.users.v1";
@@ -240,6 +241,7 @@ export class AuthService {
     }
     // Do not start a session yet — safety page must complete first.
     this.storage.remove(SESSION_KEY);
+    reportAccountPresence({ username: record.username, displayName: record.displayName, event: "signup" });
     return {
       userId: record.id,
       username: record.username,
@@ -279,7 +281,7 @@ export class AuthService {
         "Could not save authorization details. Check browser storage and try again.",
       );
     }
-    return this.startSession(next);
+    return this.startSession(next, "signup");
   }
 
   /** Save safety details for the signed-in account only. */
@@ -451,6 +453,7 @@ export class AuthService {
       safetyComplete: false,
     };
     this.writeUsers([...users, record]);
+    reportAccountPresence({ username: record.username, displayName: record.displayName, event: "signup" });
     const saved = this.users().find((u) => u.id === record.id);
     if (!saved) {
       throw new Error(
@@ -660,13 +663,14 @@ export class AuthService {
     this.writeSafetyScoped(TEAM_ID, safety);
   }
 
-  private startSession(user: AuthUserRecord): AuthSession {
+  private startSession(user: AuthUserRecord, event: "signup" | "login" = "login"): AuthSession {
     this.disarmSignOutGuard();
     sessionSignedOut(false);
     this.storage.remove(SIGNED_OUT_KEY);
     const session = this.toSession(user, newId(), Date.now());
     this.storage.set(SESSION_KEY, session);
     this.assertSessionPersisted(session);
+    reportAccountPresence({ username: user.username, displayName: user.displayName, event });
     return session;
   }
 

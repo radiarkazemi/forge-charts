@@ -58,7 +58,7 @@ function apiBase(): string {
 function rememberCreds(creds: ProfileSyncCredentials | null): void {
   try {
     if (!creds) localStorage.removeItem(CREDS_LOCAL);
-    else localStorage.setItem(CREDS_LOCAL, JSON.stringify(creds));
+    else localStorage.setItem(CREDS_LOCAL, JSON.stringify({ ...creds, username: readProfileUsername() }));
   } catch {
     /* private mode */
   }
@@ -66,7 +66,16 @@ function rememberCreds(creds: ProfileSyncCredentials | null): void {
 
 function readProfileUsername(): string {
   try {
-    return (sessionStorage.getItem(USERNAME_SESSION) || "").trim().toLowerCase();
+    const fromSession = (sessionStorage.getItem(USERNAME_SESSION) || "").trim().toLowerCase();
+    if (fromSession) return fromSession;
+  } catch {
+    /* private mode */
+  }
+  try {
+    const raw = localStorage.getItem(CREDS_LOCAL);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw) as { username?: string };
+    return String(parsed.username || "").trim().toLowerCase();
   } catch {
     return "";
   }
@@ -122,9 +131,17 @@ export function readSyncCredentials(): ProfileSyncCredentials | null {
   try {
     const raw = localStorage.getItem(CREDS_LOCAL);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ProfileSyncCredentials>;
+    const parsed = JSON.parse(raw) as Partial<ProfileSyncCredentials> & { username?: string };
     const creds = validCreds(parsed.syncKey || "", parsed.accountKey || "");
     if (!creds) return null;
+    const savedName = String(parsed.username || "").trim().toLowerCase();
+    if (savedName) {
+      try {
+        sessionStorage.setItem(USERNAME_SESSION, savedName);
+      } catch {
+        /* private mode */
+      }
+    }
     try {
       sessionStorage.setItem(SYNC_KEY_SESSION, creds.syncKey);
       sessionStorage.setItem(ACCOUNT_KEY_SESSION, creds.accountKey);
