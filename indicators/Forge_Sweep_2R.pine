@@ -1,33 +1,38 @@
 // This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
-// Forge Sweep 2R — session-free liquidity sweep for gold, silver, Dow, and Nasdaq.
+// Forge Sweep 2R — session-free stretch fade for gold, silver, Dow, and Nasdaq.
 //
 // Same rules on every symbol. Nothing here is priced in gold dollars.
-// There is no hour filter and no weekday filter. A sweep can print whenever
+// There is no hour filter and no weekday filter. A setup can print whenever
 // the chart has bars. Run it on a 5-minute chart.
 //
-// The trade: the bar takes out the prior lookback low (or high) and closes
-// back through that level. Stop is the sweep wick. A winner must reach at
-// least 2R. If that bar trades back through 2R, the stop is the 2R price.
-// If the bar holds beyond 2R, the stop locks 2R and then trails one ATR,
-// so the gain has a floor and no cap.
+// The trade: price is at least one ATR away from the 20-bar average and the
+// bar reverses. A limit sits part-way back toward that bar's extreme. If the
+// extreme prints before the limit, or the limit is still open after the fill
+// window, the order is cancelled. Stop is the extreme. A winner must reach
+// at least 2R. If that bar trades back through 2R, the exit is the 2R price.
+// If the bar holds beyond 2R, the stop locks 2R and then trails one ATR.
 //
-// What the real-data test found (scripts/backtest-multi-symbol-sweep.py):
+// What the real-data test found (scripts/backtest-multi-symbol-sweep.py --probe limit):
 //   * Gold, Dukascopy BID 1-minute, 2023-01-01 through 2026-11-30.
-//     Reaching 2R before the stop won about 29% of signals. A no-edge
-//     baseline won about the same. The 95% interval on 6,457 signals is
-//     roughly 28% to 30%.
-//   * Silver (SI), Dow (YM), and Nasdaq-100 (NQ) futures, Yahoo 5-minute
-//     bars over the last 60 days and Yahoo 60-minute bars over two years,
-//     landed in the same place: about 26% to 35% at 2R.
-//   * The rules do print at least three signals on a typical active day.
-//   * No tested variant cleared 70% at a 2R minimum on train and on
-//     validation across these markets. 70% at 2R is not a property of this
-//     sweep. The earlier London script (ICT_London_Sweep.pine) only
-//     approached 70% by aiming at 0.8R inside two weekdays.
+//     A market entry at the close of a sweep won about 29% at 2R, the same
+//     as a no-edge baseline. A limit halfway back to a 1-ATR stretch won
+//     37.1% (train 35.9%, the 2025 days on file 36.9%, 2026 37.8%) with
+//     about +0.12R. Fills per active day were 2.9 in 2023-2024 and higher
+//     once gold's range grew. A limit 70% of the way back won 40.4% with
+//     about +0.24R, and only 0.68 fills per active day in 2023-2024.
+//   * The 2025 cache is missing most of July, August, and September.
+//   * Silver, Dow, and Nasdaq-100 futures, Yahoo 5-minute bars over the
+//     last 60 days, landed between about 33% and 53% at the same 2R rule.
+//     Silver at the 70% limit did not print multiple fills a day.
+//   * Deeper limits printed higher win rates only on samples too small to
+//     trust. No tested structure cleared 70% at a 2R minimum with several
+//     signals a day on train and on validation. The earlier London script
+//     (ICT_London_Sweep.pine) only approached 70% by aiming at 0.8R inside
+//     two weekdays.
 //
 // Set the spread input to the market you chart: gold 0.30, silver 0.03,
 // Dow 2 points, Nasdaq-100 1.5 points. The Python test charges that spread
-// on the entry. This strategy stores it on the fill the same way.
+// on the limit. This strategy stores it on the order the same way.
 
 //@version=6
 strategy("Forge Sweep 2R", shorttitle="Sweep 2R", overlay=true,
@@ -35,18 +40,22 @@ strategy("Forge Sweep 2R", shorttitle="Sweep 2R", overlay=true,
      default_qty_type=strategy.percent_of_equity, default_qty_value=1,
      initial_capital=100000, max_labels_count=500, max_lines_count=200)
 
-string grp = "Sweep"
-int lookback = input.int(12, "Lookback bars", minval=2, maxval=200, group=grp,
-     tooltip="Prior bars that form the liquidity level. The signal bar is not included.")
+string grp = "Stretch fade"
+float stretchMin = input.float(1.0, "Minimum stretch (ATR)", minval=0.5, maxval=3, step=0.1, group=grp,
+     tooltip="Close must be at least this many ATRs beyond the 20-bar average, on the fade side.")
+float limitFrac = input.float(0.50, "Limit retrace", minval=0.3, maxval=0.9, step=0.05, group=grp,
+     tooltip="0.50 places the order halfway from the close back to the bar extreme. That is the book with several fills a day. 0.70 won about 40% and filled less than once a day in 2023-2024.")
+int fillBars = input.int(24, "Cancel unfilled limit after bars", minval=1, maxval=100, group=grp,
+     tooltip="24 five-minute bars is two hours, the fill window used in the test.")
 float minReward = input.float(2.0, "Minimum reward (R)", minval=2.0, maxval=10, step=0.25, group=grp,
      tooltip="The stop moves to this multiple once price trades there. It never aims closer than 2R.")
 float trailAtr = input.float(1.0, "Trail (ATR) after the lock", minval=0.25, maxval=5, step=0.25, group=grp)
 int holdBars = input.int(96, "Flatten after this many bars", minval=4, maxval=500, group=grp,
      tooltip="96 five-minute bars is eight hours, the hold used in the test.")
-float minRiskAtr = input.float(0.12, "Minimum risk (ATR)", minval=0.02, step=0.02, group=grp)
+float minRiskAtr = input.float(0.08, "Minimum risk (ATR)", minval=0.02, step=0.02, group=grp)
 float maxRiskAtr = input.float(1.5, "Maximum risk (ATR)", minval=0.2, step=0.1, group=grp)
 float spreadOverride = input.float(0.0, "Spread override (0 = automatic)", minval=0, step=0.01, group=grp,
-     tooltip="Price charged against the fill. Automatic: gold 0.30, silver 0.03, Dow 2, Nasdaq-100 1.5, otherwise 0.30.")
+     tooltip="Price charged against the limit. Automatic: gold 0.30, silver 0.03, Dow 2, Nasdaq-100 1.5, otherwise 0.30.")
 string ticker = syminfo.ticker
 bool isSilver = str.contains(ticker, "XAG") or str.contains(ticker, "SI")
 bool isNasdaq = str.contains(ticker, "NAS") or str.contains(ticker, "NQ") or str.contains(ticker, "US100") or str.contains(ticker, "USTEC")
@@ -55,26 +64,29 @@ float autoSpread = isSilver ? 0.03 : isNasdaq ? 1.5 : isDow ? 2.0 : 0.30
 float spread = spreadOverride > 0 ? spreadOverride : autoSpread
 
 float atr = ta.atr(14)
-float priorLow = ta.lowest(low, lookback)[1]
-float priorHigh = ta.highest(high, lookback)[1]
-float longPierce = priorLow - low
-float shortPierce = high - priorHigh
-bool longSweep = low < priorLow and close > priorLow and longPierce >= 0.02 * atr
-bool shortSweep = high > priorHigh and close < priorHigh and shortPierce >= 0.02 * atr
-float longRiskMkt = close - low
-float shortRiskMkt = high - close
-bool longOk = longSweep and longRiskMkt >= minRiskAtr * atr and longRiskMkt <= maxRiskAtr * atr and longRiskMkt > spread * 4
-bool shortOk = shortSweep and shortRiskMkt >= minRiskAtr * atr and shortRiskMkt <= maxRiskAtr * atr and shortRiskMkt > spread * 4
-// Both sides on one bar is not a signal.
+float ema = ta.ema(close, 20)
+float stretch = (ema - close) / atr
+bool longStretch = stretch >= stretchMin and close > open
+bool shortStretch = -stretch >= stretchMin and close < open
+float longLimit = close - limitFrac * (close - low) + spread
+float shortLimit = close + limitFrac * (high - close) - spread
+float longRisk = longLimit - low
+float shortRisk = high - shortLimit
+bool longOk = longStretch and longRisk >= math.max(minRiskAtr * atr, spread * 4) and longRisk <= maxRiskAtr * atr
+bool shortOk = shortStretch and shortRisk >= math.max(minRiskAtr * atr, spread * 4) and shortRisk <= maxRiskAtr * atr
 bool both = longOk and shortOk
 longOk := longOk and not both
 shortOk := shortOk and not both
 
-plotshape(longOk, title="Long sweep", style=shape.triangleup, location=location.belowbar,
+plotshape(longOk, title="Long stretch", style=shape.triangleup, location=location.belowbar,
      color=color.new(color.teal, 0), size=size.tiny, text="L")
-plotshape(shortOk, title="Short sweep", style=shape.triangledown, location=location.abovebar,
+plotshape(shortOk, title="Short stretch", style=shape.triangledown, location=location.abovebar,
      color=color.new(color.red, 0), size=size.tiny, text="S")
 
+var int pendDir = 0
+var float pendStop = na
+var float pendLimit = na
+var int pendBar = na
 var float entryPx = na
 var float stopPx = na
 var float riskPx = na
@@ -84,28 +96,41 @@ var int held = 0
 var int entryBar = na
 
 bool flat = strategy.position_size == 0
-if barstate.isconfirmed and flat
-    if longOk
-        entryPx := close + spread
-        stopPx := low
-        riskPx := entryPx - stopPx
-        extremePx := high
-        locked := false
-        held := 0
-        entryBar := bar_index
-        strategy.entry("Long", strategy.long)
-    else if shortOk
-        entryPx := close - spread
-        stopPx := high
-        riskPx := stopPx - entryPx
-        extremePx := low
-        locked := false
-        held := 0
-        entryBar := bar_index
-        strategy.entry("Short", strategy.short)
+// The signal bar already contains its extreme. Watching starts on the next bar,
+// which is where the Python book starts the fill search.
+if flat and pendDir != 0 and bar_index > pendBar
+    bool expired = bar_index - pendBar >= fillBars
+    bool extremeHit = pendDir == 1 ? low <= pendStop : high >= pendStop
+    if expired or extremeHit
+        strategy.cancel_all()
+        pendDir := 0
 
-// The signal bar's wick is the stop. It has already printed, so management
-// starts on the next bar. Otherwise every entry would stop out on itself.
+if barstate.isconfirmed and flat and pendDir == 0
+    if longOk
+        pendDir := 1
+        pendStop := low
+        pendLimit := longLimit
+        pendBar := bar_index
+        strategy.entry("Long", strategy.long, limit=pendLimit)
+    else if shortOk
+        pendDir := -1
+        pendStop := high
+        pendLimit := shortLimit
+        pendBar := bar_index
+        strategy.entry("Short", strategy.short, limit=pendLimit)
+
+if strategy.position_size != 0 and pendDir != 0
+    entryPx := strategy.position_avg_price
+    stopPx := pendStop
+    riskPx := math.abs(entryPx - stopPx)
+    extremePx := entryPx
+    locked := false
+    held := 0
+    entryBar := bar_index
+    pendDir := 0
+
+// The fill bar can trade the stop in the same bar. Management starts on the
+// next bar, matching the one-minute book, which starts the bar after the fill.
 bool manage = strategy.position_size != 0 and not na(riskPx) and riskPx > 0 and bar_index > entryBar
 if manage
     held += 1
@@ -117,7 +142,6 @@ if manage
         if hitStop and not reached
             strategy.close_all(comment="Stop")
         else if reached and hitStop
-            // The minute path is unknown. The test counts this as a stop.
             strategy.close_all(comment="Stop")
         else if reached
             bool gaveBack = dir == 1 ? low < lockPx : high > lockPx
@@ -138,5 +162,6 @@ if manage
             extremePx := dir == 1 ? math.max(extremePx, high) : math.min(extremePx, low)
             stopPx := trailStop
 
+plot(pendDir != 0 ? pendLimit : na, "Limit", color=color.new(color.teal, 0), style=plot.style_linebr)
 plot(strategy.position_size != 0 ? stopPx : na, "Stop", color=color.new(color.orange, 0), style=plot.style_linebr)
 bgcolor(longOk ? color.new(color.teal, 92) : shortOk ? color.new(color.red, 92) : na)

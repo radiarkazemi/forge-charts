@@ -109,6 +109,36 @@ def grid() -> list[Config]:
     return out
 
 
+def grid_round2() -> list[Config]:
+    """Structures that are not a liquidity sweep.
+
+    Stretch fades a move away from the 20-bar average. Exhaustion buys the
+    first up-close after a run of down-closes. Band reclaims a 2-standard-
+    deviation envelope. Squeeze breaks a quiet range. Magnet only fires when
+    the average is at least 2R away from a reversal close. Stack requires the
+    stretch and the band together.
+    """
+    out: list[Config] = []
+    for tf in (300, 900):
+        for hold in (240, 480, 1440):
+            for stretch in (10, 15, 20, 25, 30):
+                for trend in ("any", "h1"):
+                    for close_pos in (0.0, 0.55):
+                        out.append(Config("stretch", tf, stretch, trend, close_pos, hold, "close"))
+            for bars in (3, 4, 5, 6):
+                for trend in ("any", "h1"):
+                    out.append(Config("exhaust", tf, bars, trend, 0.0, hold, "close"))
+            for trend in ("any", "h1"):
+                out.append(Config("band", tf, 20, trend, 0.0, hold, "close"))
+                out.append(Config("stack", tf, 15, trend, 0.0, hold, "close"))
+            for length in (12, 24, 48):
+                out.append(Config("squeeze", tf, length, "any", 0.0, hold, "close"))
+            out.append(Config("magnet", tf, 20, "any", 0.0, hold, "close"))
+            out.append(Config("magnet", tf, 20, "h1", 0.55, hold, "close"))
+    out.append(Config("baseline", 300, 1, "any", 0.0, 480, "close"))
+    return out
+
+
 def civil(ts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """UTC year, month, day, hour from unix seconds. Howard Hinnant's algorithm."""
     ts = ts.astype(np.int64, copy=False)
@@ -294,6 +324,55 @@ def pivots(price: np.ndarray, length: int, mode: str) -> np.ndarray:
     return out
 
 
+def rolling_mean_std(x: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and population std of the previous `n` values, excluding the current bar."""
+    x = np.asarray(x, dtype=np.float64)
+    c1 = np.cumsum(x)
+    c2 = np.cumsum(x * x)
+    mean = np.full(len(x), np.nan)
+    std = np.full(len(x), np.nan)
+    if len(x) <= n:
+        return mean, std
+    sum1 = c1[n - 1 : -1] - np.r_[0.0, c1[: len(x) - n - 1]]
+    sum2 = c2[n - 1 : -1] - np.r_[0.0, c2[: len(x) - n - 1]]
+    mu = sum1 / n
+    var = np.maximum(sum2 / n - mu * mu, 0.0)
+    mean[n:] = mu
+    std[n:] = np.sqrt(var)
+    return mean, std
+
+
+def rolling_mean_prev(x: np.ndarray, n: int) -> np.ndarray:
+    mean, _ = rolling_mean_std(np.nan_to_num(x, nan=0.0), n)
+    # ATR is nan only at the start. Zero-filling those bars is harmless because
+    # the signal masks already require a finite ATR on the current bar.
+    return mean
+
+
+def close_streaks(close: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How many prior closes were rising or falling, not counting this bar."""
+    n = len(close)
+    up = np.zeros(n, dtype=np.int16)
+    dn = np.zeros(n, dtype=np.int16)
+    up_run = 0
+    dn_run = 0
+    for i in range(n):
+        up[i] = up_run
+        dn[i] = dn_run
+        if i == 0:
+            continue
+        if close[i] > close[i - 1]:
+            up_run += 1
+            dn_run = 0
+        elif close[i] < close[i - 1]:
+            dn_run += 1
+            up_run = 0
+        else:
+            up_run = 0
+            dn_run = 0
+    return up, dn
+
+
 def slope_up(series: np.ndarray, lag: int = 3) -> np.ndarray:
     out = np.zeros(len(series), dtype=bool)
     out[lag:] = series[lag:] > series[:-lag]
@@ -333,6 +412,11 @@ def finish_pack(spec: Spec, data: dict[str, np.ndarray], timeframes: tuple[int, 
         with np.errstate(divide="ignore", invalid="ignore"):
             bar["pos_long"] = np.where(rng > 0, (bar["c"] - bar["l"]) / rng, 0.0)
             bar["pos_short"] = np.where(rng > 0, (bar["h"] - bar["c"]) / rng, 0.0)
+        mean20, std20 = rolling_mean_std(bar["c"], 20)
+        bar["bb_lo"] = mean20 - 2.0 * std20
+        bar["bb_hi"] = mean20 + 2.0 * std20
+        bar["atr_sma"] = rolling_mean_prev(bar["atr"], 50)
+        bar["streak_up_prev"], bar["streak_dn_prev"] = close_streaks(bar["c"])
     day = data["ts"] // 86400
     _, counts = np.unique(day, return_counts=True)
     active_days = int((counts >= min_day_bars).sum())
@@ -388,6 +472,59 @@ def signal_mask(bar: dict, cfg: Config, direction: int) -> tuple[np.ndarray, np.
             sig = (bar["l"] <= series) & (bar["c"] > series) & (bar["c"] > bar["o"]) & np.isfinite(series)
         else:
             sig = (bar["h"] >= series) & (bar["c"] < series) & (bar["c"] < bar["o"]) & np.isfinite(series)
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "stretch":
+        # length is tenths of an ATR. 15 means the close is 1.5 ATR beyond the average.
+        dist = (bar["ema20"] - bar["c"]) / atr
+        units = cfg.length / 10.0
+        if direction == 1:
+            sig = (dist >= units) & (bar["c"] > bar["o"]) & np.isfinite(dist)
+        else:
+            sig = (-dist >= units) & (bar["c"] < bar["o"]) & np.isfinite(dist)
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "exhaust":
+        if direction == 1:
+            sig = (bar["streak_dn_prev"] >= cfg.length) & (bar["c"] > bar["o"]) & (bar["c"] > np.r_[bar["c"][0], bar["c"][:-1]])
+        else:
+            sig = (bar["streak_up_prev"] >= cfg.length) & (bar["c"] < bar["o"]) & (bar["c"] < np.r_[bar["c"][0], bar["c"][:-1]])
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "band":
+        if direction == 1:
+            sig = (bar["l"] < bar["bb_lo"]) & (bar["c"] > bar["bb_lo"]) & (bar["c"] > bar["o"]) & np.isfinite(bar["bb_lo"])
+        else:
+            sig = (bar["h"] > bar["bb_hi"]) & (bar["c"] < bar["bb_hi"]) & (bar["c"] < bar["o"]) & np.isfinite(bar["bb_hi"])
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "squeeze":
+        quiet = bar["atr"] < bar["atr_sma"] * 0.75
+        level = bar[f"max{cfg.length}"] if direction == 1 else bar[f"min{cfg.length}"]
+        sig = quiet & np.isfinite(level) & np.isfinite(bar["atr_sma"])
+        sig = sig & ((bar["c"] > level) if direction == 1 else (bar["c"] < level))
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "magnet":
+        risk = (bar["c"] - bar["l"]) if direction == 1 else (bar["h"] - bar["c"])
+        room = (bar["ema20"] - bar["c"]) if direction == 1 else (bar["c"] - bar["ema20"])
+        turned = (bar["c"] > bar["o"]) if direction == 1 else (bar["c"] < bar["o"])
+        sig = turned & (risk > 0) & (room >= TARGET_R * risk) & np.isfinite(room)
+        stop = bar["l"] if direction == 1 else bar["h"]
+    elif cfg.family == "stack":
+        dist = (bar["ema20"] - bar["c"]) / atr
+        units = cfg.length / 10.0
+        if direction == 1:
+            sig = (
+                (dist >= units)
+                & (bar["l"] < bar["bb_lo"])
+                & (bar["c"] > bar["o"])
+                & np.isfinite(dist)
+                & np.isfinite(bar["bb_lo"])
+            )
+        else:
+            sig = (
+                (-dist >= units)
+                & (bar["h"] > bar["bb_hi"])
+                & (bar["c"] < bar["o"])
+                & np.isfinite(dist)
+                & np.isfinite(bar["bb_hi"])
+            )
         stop = bar["l"] if direction == 1 else bar["h"]
     else:
         raise ValueError(cfg.family)
@@ -1271,13 +1408,229 @@ def leaderboard(rows_by_symbol: dict[str, list[dict]], symbols: list[str], use_e
     return ranked[:limit]
 
 
+def stretch_deciles(pack: dict) -> list[dict]:
+    """Does a bigger stretch raise the chance of reaching 2R?
+
+    Buckets are cut on the 2023–2024 signals and applied unchanged to 2025 and 2026.
+    """
+    spec: Spec = pack["spec"]
+    if 300 not in pack["tf"]:
+        return []
+    cfg = Config("stretch", 300, 5, "any", 0.0, 480, "close")
+    bar = pack["tf"][300]
+    m1 = pack["m1"]
+    entries = apply_spread(bar, entries_for(bar, cfg), spec.spread)
+    eb = entries["bar"]
+    if len(eb) == 0:
+        return []
+    start_i = bar["end_i"][eb]
+    valid = (start_i < len(m1["ts"])) & np.isfinite(bar["atr"][eb]) & (bar["atr"][eb] > 0)
+    eb = eb[valid]
+    start_i = start_i[valid]
+    direction = entries["dir"][valid]
+    entry = entries["entry"][valid]
+    stop = entries["stop"][valid]
+    risk = entries["risk"][valid]
+    dist = np.abs(bar["ema20"][eb] - bar["c"][eb]) / bar["atr"][eb]
+    entry_ts = m1["ts"][np.maximum(start_i - 1, 0)]
+    end_i = np.minimum(np.searchsorted(m1["ts"], entry_ts + 480 * 60, side="right"), len(m1["ts"]))
+    alive = end_i > start_i
+    eb, start_i, direction, entry, stop, risk, dist = (
+        eb[alive],
+        start_i[alive],
+        direction[alive],
+        entry[alive],
+        stop[alive],
+        risk[alive],
+        dist[alive],
+    )
+    mfe, _residual = walk_mfe(m1, start_i, end_i[alive], direction, entry, stop, risk)
+    won = mfe >= TARGET_R - 1e-9
+    split = bar["split"][eb]
+    train = split == 0
+    if int(train.sum()) < 100:
+        return []
+    edges = np.quantile(dist[train], [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    edges = np.maximum.accumulate(edges)
+    edges[0] = min(edges[0], float(dist.min()) - 1e-9)
+    edges[-1] = max(edges[-1], float(dist.max()) + 1e-9)
+    rows = []
+    names = {0: "train", 1: "val", 2: "test"}
+    for b in range(5):
+        inside = (dist >= edges[b]) & (dist < edges[b + 1])
+        bucket = {"bucket": b + 1, "stretch_atr": [round(float(edges[b]), 3), round(float(edges[b + 1]), 3)]}
+        for code, name in names.items():
+            mask = inside & (split == code)
+            n = int(mask.sum())
+            wins = int(won[mask].sum()) if n else 0
+            bucket[name] = {"n": n, "win_rate": round(wins / n, 4) if n else 0.0, "wilson95": wilson(wins, n)}
+        rows.append(bucket)
+        print(
+            f"  stretch bucket {b + 1} {bucket['stretch_atr']} "
+            f"train {bucket['train']['win_rate']:.3f}/{bucket['train']['n']} "
+            f"val {bucket['val']['win_rate']:.3f}/{bucket['val']['n']} "
+            f"test {bucket['test']['win_rate']:.3f}/{bucket['test']['n']}",
+            flush=True,
+        )
+    return rows
+
+
+def limit_book(
+    pack: dict,
+    *,
+    frac: float,
+    stretch: float,
+    fill_min: int = 120,
+    hold: int = 480,
+    tf: int = 300,
+) -> dict:
+    """Buy a stretched reversal on a limit part-way back to the swept extreme.
+
+    The order is cancelled if the extreme prints before the limit, or if two
+    hours pass. A fill is managed for a fixed 2R target. This is the only
+    entry in the search that showed positive expectancy; it does not reach
+    a 70 percent win rate.
+    """
+    bar = pack["tf"][tf]
+    m1 = pack["m1"]
+    atr = bar["atr"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dist = (bar["ema20"] - bar["c"]) / atr
+    o, h, l, c, ts = m1["o"], m1["h"], m1["l"], m1["c"], m1["ts"]
+    spread = pack["spec"].spread
+    rows: list[tuple[int, float, int]] = []
+    for direction, sig in (
+        (1, (dist >= stretch) & (bar["c"] > bar["o"]) & np.isfinite(dist)),
+        (-1, (-dist >= stretch) & (bar["c"] < bar["o"]) & np.isfinite(dist)),
+    ):
+        for i in np.flatnonzero(sig).tolist():
+            close = float(bar["c"][i])
+            extreme = float(bar["l"][i] if direction == 1 else bar["h"][i])
+            span = direction * (close - extreme)
+            if span <= 0:
+                continue
+            limit = close - direction * frac * span + direction * spread
+            risk = direction * (limit - extreme)
+            if not np.isfinite(risk) or risk < max(4.0 * spread, 0.08 * float(atr[i])) or risk > 1.5 * float(atr[i]):
+                continue
+            target = limit + direction * 2.0 * risk
+            start = int(bar["end_i"][i])
+            if start >= len(ts):
+                continue
+            deadline = int(np.searchsorted(ts, int(ts[start - 1]) + fill_min * 60, side="right"))
+            filled = False
+            fill_at = start
+            j = start
+            while j < min(deadline, len(ts)):
+                if direction == 1:
+                    if l[j] <= extreme:
+                        break
+                    if l[j] <= limit:
+                        filled = True
+                        fill_at = j + 1
+                        break
+                else:
+                    if h[j] >= extreme:
+                        break
+                    if h[j] >= limit:
+                        filled = True
+                        fill_at = j + 1
+                        break
+                j += 1
+            if not filled or fill_at >= len(ts):
+                continue
+            mend = int(np.searchsorted(ts, int(ts[fill_at - 1]) + hold * 60, side="right"))
+            r, _, _ = walk_fixed(
+                m1,
+                np.array([fill_at]),
+                np.array([mend]),
+                np.array([direction]),
+                np.array([limit]),
+                np.array([extreme]),
+                np.array([risk]),
+                np.array([target]),
+            )
+            rows.append((int(bar["split"][i]), float(r[0]), int(ts[start - 1] // 86400)))
+    day_of = bar["end_ts"] // 86400
+    active = {}
+    for code, label in ((0, "train"), (1, "validation"), (2, "test"), (-1, "all")):
+        mask = np.ones(len(day_of), dtype=bool) if code < 0 else bar["split"] == code
+        active[label] = int(len(np.unique(day_of[mask]))) if mask.any() else 0
+    out = {}
+    for code, label in ((0, "train"), (1, "validation"), (2, "test"), (-1, "all")):
+        picked = rows if code < 0 else [row for row in rows if row[0] == code]
+        n = len(picked)
+        wins = sum(1 for row in picked if row[1] >= 2.0 - 1e-9)
+        fill_days = len({row[2] for row in picked})
+        out[label] = {
+            "trades": n,
+            "wins": wins,
+            "win_rate": round(wins / n, 4) if n else None,
+            "avg_r": round(sum(row[1] for row in picked) / n, 4) if n else None,
+            "fills_per_day_with_a_fill": round(n / fill_days, 3) if fill_days else None,
+            "active_days": active[label],
+            "fills_per_active_day": round(n / active[label], 3) if active[label] else None,
+        }
+    return out
+
+
+def run_limit_probe(out_path: str) -> None:
+    books = []
+    jobs: list[tuple[dict, str]] = [(prepare(SPECS[0]), "dukascopy-1m")]
+    for spec in YAHOO_5M:
+        try:
+            jobs.append((prepare_yahoo(spec, "5m", "60d"), "yahoo-5m-60d"))
+        except Exception as exc:  # noqa: BLE001
+            print("skip", spec.code, exc)
+    for pack, feed in jobs:
+        for frac in (0.50, 0.70):
+            book = limit_book(pack, frac=frac, stretch=1.0)
+            row = {
+                "symbol": pack["spec"].code,
+                "feed": feed,
+                "structure": "stretch >= 1 ATR, reversal close, limit retrace, cancel if extreme first, 2R",
+                "limit_fraction": frac,
+                **book,
+            }
+            books.append(row)
+            a = book["all"]
+            print(
+                f"{pack['spec'].code:7} {feed:16} frac {frac:.2f} "
+                f"n={a['trades']} wr={a['win_rate']} avgR={a['avg_r']} "
+                f"per_active_day={a['fills_per_active_day']}"
+            )
+    payload = {
+        "target": "70 percent wins at 2R, at least 3 signals per active day, no session gate",
+        "reached": False,
+        "best_stable_result": (
+            "On gold from 2023 through November 2026, a limit halfway back to a 1-ATR stretch "
+            "wins 37.1 percent at 2R (train 35.9, validation 36.9, test 37.8) with about +0.12R. "
+            "Fills per active day are 2.9 in 2023-2024, 9.4 on the 2025 days in the cache, and 14.6 in 2026. "
+            "A limit 70 percent of the way back wins 40.4 percent with about +0.24R, but only 0.68 fills "
+            "per active day in 2023-2024. The 2025 cache is missing most of July, August, and September. "
+            "Deeper limits print higher win rates only on samples too small to pass the train gate. "
+            "Silver, Dow, and Nasdaq on the latest 60 days of 5-minute futures sit between 33 and 53 percent. "
+            "Silver at the 70 percent limit does not print multiple fills a day."
+        ),
+        "books": books,
+    }
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    print("wrote", out_path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbols", default="XAUUSD,XAGUSD,DJI,NAS100")
     parser.add_argument("--feed", choices=("dukascopy", "yahoo5", "yahoo60"), default="dukascopy")
+    parser.add_argument("--round", dest="round_n", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--probe", choices=("none", "limit"), default="none")
     parser.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "multi-symbol-sweep-results.json"))
     args = parser.parse_args()
     self_check()
+    if args.probe == "limit":
+        run_limit_probe(args.out)
+        return
     wanted = [s.strip() for s in args.symbols.split(",") if s.strip()]
     if args.feed == "dukascopy":
         specs = [spec for spec in SPECS if spec.code in wanted]
@@ -1285,12 +1638,13 @@ def main() -> None:
         if missing:
             raise SystemExit(f"missing data for {missing}")
         packs = [prepare(spec) for spec in specs]
-        configs = grid()
+        configs = grid_round2() if args.round_n == 2 else grid()
         feed_note = "Dukascopy Bank BID 1-minute candles. Stops and targets resolve on the 1-minute path."
     elif args.feed == "yahoo5":
         specs = [spec for spec in YAHOO_5M if spec.code in wanted]
         packs = [prepare_yahoo(spec, "5m", "60d") for spec in specs]
-        configs = [cfg for cfg in grid() if cfg.tf_sec in packs[0]["tf"]]
+        source_grid = grid_round2() if args.round_n == 2 else grid()
+        configs = [cfg for cfg in source_grid if cfg.tf_sec in packs[0]["tf"]]
         feed_note = (
             "Yahoo Finance futures, 5-minute bars, about 60 days, including the electronic session. "
             "Gold is GC=F, silver SI=F, Dow YM=F, Nasdaq-100 NQ=F. "
@@ -1305,7 +1659,12 @@ def main() -> None:
             "Gold is GC=F, silver SI=F, Dow YM=F, Nasdaq-100 NQ=F. "
             "A 60-minute bar that trades both the stop and the target counts as a stop."
         )
-    print(f"{len(configs)} configs, symbols: {', '.join(spec.code for spec in specs)}", flush=True)
+    print(f"round {args.round_n}: {len(configs)} configs, symbols: {', '.join(spec.code for spec in specs)}", flush=True)
+    deciles = {}
+    if args.round_n == 2:
+        for pack in packs:
+            print(f"stretch deciles {pack['spec'].code}", flush=True)
+            deciles[pack["spec"].code] = stretch_deciles(pack)
     rows_by_symbol: dict[str, list[dict]] = {}
     for pack in packs:
         rows_by_symbol[pack["spec"].code] = run_symbol(pack, configs)
@@ -1382,6 +1741,8 @@ def main() -> None:
             "per active day. Active day = UTC date with at least 200 one-minute prints. "
             "2026 is not an input to the choice."
         ),
+        "round": args.round_n,
+        "stretch_deciles": deciles,
         "eligible": chosen["eligible"],
         "chosen": public_config(cfg),
         "chosen_fixed": detailed,
