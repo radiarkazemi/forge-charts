@@ -198,7 +198,7 @@ export function App() {
   }, [services, auth]);
 
   const enter = useCallback(async (next: AuthSession, syncCreds: ProfileSyncCredentials) => {
-    storeSyncCredentials(syncCreds);
+    storeSyncCredentials(syncCreds, next.username);
     servicesRef.current?.dispose();
     // Paint the chart immediately (TV ~3s). Cloud profile applies after.
     let built = buildSessionServices(next);

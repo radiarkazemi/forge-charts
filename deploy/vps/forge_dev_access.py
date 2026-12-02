@@ -13,6 +13,7 @@ HTTP on FORGE_ACCESS_PORT (default 8020), behind nginx:
   POST   /v1/logout           Bearer <token>
   GET    /v1/admins           owner                               -> {admins: [...]}
   GET    /v1/users            owner                               -> {users: [...]}  accounts + sign-in requests
+  GET    /v1/directory        owner                               -> {profiles: [...]}  dev chart summaries, no safety data
   POST   /v1/admins           owner {username, displayName?}      -> {username, invite?}
   DELETE /v1/admins?username= owner
   POST   /v1/signout-all      owner                               -> {signedOut}
@@ -40,6 +41,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from profile_summary import summarize_profile  # noqa: E402
 
 LOG = logging.getLogger("forge.dev_access")
 
@@ -289,6 +295,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.list_admins(conn)
             if path == "/v1/users":
                 return self.list_users(conn)
+            if path == "/v1/directory":
+                return self.directory(conn)
             if path == "/v1/profile":
                 return self.get_profile(conn, query)
         self.send(404, {"error": "not_found"})
@@ -448,6 +456,30 @@ class Handler(BaseHTTPRequestHandler):
         order = {"owner": 0, "admin": 1, "invite": 2, "requested": 3, "user": 4}
         users.sort(key=lambda u: (order.get(u["status"], 9), -(u["seenAt"] or 0)))
         self.send(200, {"users": users})
+
+    def directory(self, conn: sqlite3.Connection) -> None:
+        """Development profiles the owner can review. Safety answers stay out."""
+        if not self.owner(conn):
+            return self.send(403, {"error": "owner_only"})
+        profiles = []
+        rows = conn.execute(
+            "SELECT account_key, username, updated_at, payload FROM profiles ORDER BY updated_at DESC LIMIT 500"
+        ).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+            except (TypeError, ValueError):
+                payload = {}
+            profiles.append(
+                {
+                    "site": "development",
+                    "username": row["username"],
+                    "accountKey": row["account_key"],
+                    "updatedAt": row["updated_at"],
+                    **summarize_profile(payload),
+                }
+            )
+        self.send(200, {"profiles": profiles})
 
     def grant(self, conn: sqlite3.Connection) -> None:
         me = self.owner(conn)

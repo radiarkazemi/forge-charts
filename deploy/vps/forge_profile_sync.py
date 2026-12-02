@@ -15,11 +15,19 @@ Stored in Mongo db `forge` collection `profiles`.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 import time
 
+import aiohttp
 from aiohttp import web
+
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from profile_summary import summarize_profile  # noqa: E402
 from pymongo import MongoClient, ReturnDocument
 
 LOG = logging.getLogger("forge.profile_sync")
@@ -30,6 +38,8 @@ MONGO_COLL = os.environ.get("FORGE_PROFILE_COLL", "profiles")
 HOST = os.environ.get("FORGE_PROFILE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FORGE_PROFILE_PORT", "8010"))
 MAX_PAYLOAD_BYTES = int(os.environ.get("FORGE_PROFILE_MAX_BYTES", str(8 * 1024 * 1024)))
+ACCESS_ME = os.environ.get("FORGE_ACCESS_ME_URL", "https://forgechart.ir/api/forge-access/v1/me")
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._%+\-@]{2,63}$")
 
 _client: MongoClient | None = None
 # An open chart used to download the whole layout every 1.5s. Serve the blob
@@ -154,6 +164,8 @@ async def put_profile(request: web.Request) -> web.Response:
     if len(encoded) > MAX_PAYLOAD_BYTES:
         return web.json_response({"error": "payload_too_large"}, status=413)
 
+    username = str(body.get("username") or "").strip().lower()
+    named = bool(USERNAME_RE.match(username)) and hashlib.sha256(username.encode("utf-8")).hexdigest() == account_key
     client_updated = int(body.get("updatedAt") or 0)
     now = int(time.time() * 1000)
     if client_updated <= 0:
@@ -175,26 +187,69 @@ async def put_profile(request: web.Request) -> web.Response:
             status=409,
         )
 
+    fields = {
+        "syncKey": sync_key,
+        "updatedAt": max(client_updated, now),
+        "payload": payload,
+        "bytes": len(encoded),
+    }
+    # Only the account whose name hashes to this id may attach it. A later sync
+    # that omits the name leaves the stored one in place.
+    if named:
+        fields["username"] = username
     doc = coll().find_one_and_update(
         {"_id": account_key},
-        {
-            "$set": {
-                "syncKey": sync_key,
-                "updatedAt": max(client_updated, now),
-                "payload": payload,
-                "bytes": len(encoded),
-            }
-        },
+        {"$set": fields},
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
     return web.json_response({"ok": True, "updatedAt": int(doc.get("updatedAt") or now)})
 
 
+async def caller_role(request: web.Request) -> str | None:
+    token = bearer(request)
+    if not token or len(token) > 200:
+        return None
+    timeout = aiohttp.ClientTimeout(total=4)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                ACCESS_ME,
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+    except Exception:  # noqa: BLE001
+        LOG.warning("access check failed")
+        return None
+    role = data.get("role") if isinstance(data, dict) else None
+    return role if isinstance(role, str) else None
+
+
+async def directory(request: web.Request) -> web.Response:
+    """Product profiles for the owner. Chart bodies and safety answers are omitted."""
+    if await caller_role(request) != "owner":
+        return web.json_response({"error": "owner_only"}, status=403)
+    profiles = []
+    for doc in coll().find({}, {"syncKey": 0}).sort("updatedAt", -1).limit(500):
+        profiles.append(
+            {
+                "site": "product",
+                "username": str(doc.get("username") or ""),
+                "accountKey": str(doc.get("_id") or ""),
+                "updatedAt": int(doc.get("updatedAt") or 0),
+                **summarize_profile(doc.get("payload")),
+            }
+        )
+    return web.json_response({"profiles": profiles})
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     app = web.Application(client_max_size=MAX_PAYLOAD_BYTES + 64_000)
     app.router.add_get("/health", health)
+    app.router.add_get("/v1/directory", directory)
     app.router.add_get("/v1/profile", get_profile)
     app.router.add_put("/v1/profile", put_profile)
     LOG.info("Forge profile sync on %s:%s", HOST, PORT)

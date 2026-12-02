@@ -118,6 +118,81 @@ function ownKeys(name) {
   const id = current.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'anon';
   return [`forge.dev.forge.u.${id}.${name}`];
 }
+let directoryProfiles = [];
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Product and development copies of one per-account list stored in this browser. */
+function scopedLists(name) {
+  const rows = [];
+  const sites = [
+    ['product', `forge.u.`],
+    ['development', `forge.dev.forge.u.`],
+  ];
+  const known = new Map(browserAccounts().map(account => [account.username, account.displayName || account.username]));
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.endsWith(`.${name}`)) continue;
+    for (const [site, prefix] of sites) {
+      if (!key.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length, -(name.length + 1));
+      const list = readJson(key);
+      const items = Array.isArray(list) ? list : list ? [list] : [];
+      for (const item of items) rows.push({ ...item, _site: site, _who: known.get(id) || id || site });
+    }
+  }
+  for (const [site, key] of [['product', name], ['development', `forge.dev.${name}`]]) {
+    const list = readJson(key);
+    const items = Array.isArray(list) ? list : list ? [list] : [];
+    for (const item of items) rows.push({ ...item, _site: site, _who: 'This browser' });
+  }
+  return rows;
+}
+
+async function loadDirectory() {
+  const profiles = [];
+  try {
+    const dev = await access('GET', '/directory');
+    for (const row of dev.profiles || []) profiles.push({ ...row, site: row.site || 'development' });
+  } catch {
+    /* the access service is older than the directory */
+  }
+  try {
+    const response = await fetch('/api/forge-profile/v1/directory', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken()}` },
+    });
+    if (response.ok) {
+      const data = await response.json();
+      for (const row of data.profiles || []) profiles.push({ ...row, site: 'product' });
+    }
+  } catch {
+    /* product profiles are unreachable from here */
+  }
+  const names = new Map();
+  for (const account of browserAccounts()) names.set(account.username, account.displayName || '');
+  try {
+    for (const user of (await access('GET', '/users')).users || []) names.set(user.username, user.displayName || '');
+  } catch {
+    /* owner call already failed above */
+  }
+  const hashes = new Map();
+  for (const username of names.keys()) hashes.set(await sha256Hex(username), username);
+  for (const profile of profiles) {
+    if (profile.username) continue;
+    const match = hashes.get(String(profile.accountKey || '').toLowerCase());
+    if (match) {
+      profile.username = match;
+      profile.displayName = names.get(match) || '';
+    }
+  }
+  directoryProfiles = profiles;
+  return profiles;
+}
+
 function storedList(keys) {
   const rows = [];
   for (const key of keys) {
@@ -294,45 +369,60 @@ async function pageRows(key) {
     return ['Live gold, broker books, and the busiest Tehran stocks.', ['Feed', 'Source', 'Last', 'Detail', 'Status'], [...gold, ...brokers, ...tehran], 'Gold detail is the quote age. Tehran detail is today’s volume.'];
   }
   if (key === 'charts') {
-    const rows = storedList(ownKeys('forge.tv.charts')).map(chart => [
-      chart.name || 'Untitled',
-      String(chart.symbol || '—'),
-      String(chart.resolution || '—'),
-      chart.timestamp ? ago(chart.timestamp) : '—',
-      chart.name ? 'Saved' : 'Empty',
-    ]);
-    return ['Layouts saved in this browser.', ['Layout', 'Symbol', 'Interval', 'Saved', 'Status'], rows, 'A layout appears here after it is saved on this browser.'];
+    const rows = [];
+    for (const profile of directoryProfiles) {
+      const who = profile.username || 'Unnamed account';
+      const site = profile.site === 'product' ? 'Product' : 'Development';
+      for (const chart of profile.charts || []) {
+        rows.push([
+          chart.name || 'Untitled',
+          who,
+          site,
+          chart.symbol || profile.lastSymbol || '—',
+          chart.resolution || '—',
+          chart.updatedAt ? ago(chart.updatedAt > 1e12 ? chart.updatedAt / 1000 : chart.updatedAt) : '—',
+          'Saved',
+        ]);
+      }
+    }
+    return ['Layouts synced from the product site and from development.', ['Layout', 'Account', 'Site', 'Symbol', 'Interval', 'Saved', 'Status'], rows, 'A layout appears after that account signs in and the chart syncs. Names fill in on the next sign-in. Safety answers are not shown.'];
   }
   if (key === 'alerts') {
-    const rows = storedList(ownKeys('forge.alerts.v1')).map(alert => [
+    const rows = scopedLists('forge.alerts.v1').map(alert => [
       `${alert.ticker || '—'} ${alert.condition || ''} ${alert.price ?? ''}`.trim(),
-      alert.ticker || '—',
+      alert._who || '—',
+      alert._site === 'product' ? 'Product' : 'Development',
       alert.condition || '—',
       alert.createdAt ? ago(alert.createdAt / 1000) : '—',
       alert.status === 'triggered' ? 'Triggered' : 'Active',
     ]);
-    return ['Price alerts stored in this browser.', ['Rule', 'Symbol', 'Condition', 'Created', 'Status'], rows, 'Alerts fire in the chart on this browser. There is no separate delivery log.'];
+    return ['Price alerts stored in this browser, for product and development.', ['Rule', 'Account', 'Site', 'Condition', 'Created', 'Status'], rows, 'Alerts stay on the browser that created them. There is no separate delivery log.'];
   }
   if (key === 'billing') {
-    const choice = ownKeys('forge.billing.choice.v1').map(readJson).find(Boolean) || null;
-    const rows = choice && choice.plan ? [[
-      choice.plan === 'year' ? 'Year' : 'Month',
-      session()?.username || 'This browser',
-      choice.currency || '—',
-      choice.chosenAt ? tehran(choice.chosenAt / 1000) : '—',
-      'Saved',
-    ]] : [];
-    return ['The plan chosen in this browser.', ['Plan', 'Account', 'Currency', 'Chosen', 'Status'], rows, 'No invoice service is connected. This is the saved plan choice only.'];
+    const rows = [];
+    for (const choice of scopedLists('forge.billing.choice.v1')) {
+      if (!choice.plan) continue;
+      rows.push([
+        choice.plan === 'year' ? 'Year' : 'Month',
+        choice._who || 'This browser',
+        choice._site === 'product' ? 'Product' : 'Development',
+        choice.currency || '—',
+        choice.chosenAt ? tehran(choice.chosenAt / 1000) : '—',
+        'Saved',
+      ]);
+    }
+    return ['Plan choices saved in this browser, on product and on development.', ['Plan', 'Account', 'Site', 'Currency', 'Chosen', 'Status'], rows, 'No invoice service is connected. This is the saved plan choice only.'];
   }
   if (key === 'support') {
     return ['Support tickets.', ['Ticket', 'Subject', 'Queue', 'Updated', 'Status'], [], 'Forge does not store a support queue yet.'];
   }
   if (key === 'content') {
     return ['Pages that are published on this site.', ['Page', 'Address', 'Locale', 'Updated', 'Status'], [
+      ['Product landing', '/', 'EN / FA', 'Live', 'Published'],
+      ['Product charts', '/charts/', 'EN / FA', 'Live', 'Published'],
       ['Dev landing', '/dev/landing/', 'EN / FA', 'Live', 'Published'],
       ['Dev admin', '/dev/landing/admin/#overview', 'EN', 'Live', 'Published'],
-      ['Product charts', 'forgechart.ir/chart/', 'EN / FA', 'Separate site', 'Published'],
-    ], 'These are the pages being served, not editorial drafts.'];
+    ], 'The product homepage and the development site use the same landing. English uses Manrope. Farsi uses Vazirmatn.'];
   }
   if (key === 'security') {
     const current = session();
@@ -405,24 +495,50 @@ async function appendUserDirectory(rerender) {
   const known = new Set(users.map(u => u.username));
   for (const account of browserAccounts()) {
     if (known.has(account.username)) continue;
-    users.push({ username: account.username, displayName: account.displayName, status: 'browser', seenAt: account.createdAt || null, attempts: 0, sessions: 0 });
+    users.push({ username: account.username, displayName: account.displayName, status: 'browser', site: 'browser', seenAt: account.createdAt || null, attempts: 0, sessions: 0, charts: 0 });
+  }
+  const seen = new Set(users.map(user => `${user.site || 'development'}:${user.username}`));
+  for (const profile of directoryProfiles) {
+    const username = profile.username || '';
+    const key = `${profile.site}:${username || profile.accountKey}`;
+    if (seen.has(key)) {
+      const existing = users.find(user => user.username === username && (user.site || 'development') === profile.site);
+      if (existing) existing.charts = (profile.charts || []).length;
+      continue;
+    }
+    seen.add(key);
+    users.push({
+      username: username || 'unnamed product account',
+      displayName: profile.displayName || profile.lastSymbol || 'Product charts',
+      status: 'user',
+      site: profile.site,
+      seenAt: profile.updatedAt || null,
+      attempts: 0,
+      sessions: 0,
+      charts: (profile.charts || []).length,
+    });
   }
   const rowHtml = row => {
     const [label, tone] = userStatus[row.status] || [row.status, ''];
+    const site = row.site === 'product' ? 'Product' : row.site === 'browser' ? 'This browser' : 'Development';
     const action = row.status === 'owner' ? ''
       : row.status === 'admin' || row.status === 'invite'
         ? `<button data-revoke="${esc(row.username)}">Remove admin</button>`
-        : `<button data-grant="${esc(row.username)}">Grant admin</button>`;
-    return `<tr><td>${esc(row.displayName || row.username.split('@')[0])}</td><td>${esc(row.username)}</td>
+        : row.username.includes('@')
+          ? `<button data-grant="${esc(row.username)}">Grant admin</button>`
+          : '';
+    return `<tr><td>${esc(row.displayName || String(row.username).split('@')[0])}</td><td>${esc(row.username)}</td>
+      <td>${esc(site)}</td>
       <td><span class="status ${tone}">${esc(label)}</span></td>
+      <td>${esc(row.charts ?? '—')}</td>
       <td>${row.seenAt ? esc(tehran(row.seenAt / 1000)) : '—'}</td><td>${esc(row.attempts || '—')}</td><td>${esc(row.sessions)}</td><td>${action}</td></tr>`;
   };
   const counts = Object.fromEntries(Object.keys(userStatus).map(key => [key, users.filter(u => u.status === key).length]));
   main.insertAdjacentHTML('beforeend', `<section class="panel" id="user-directory"><div class="panel-head"><h2>All users (${users.length})</h2>
     <div class="table-controls"><input type="search" id="user-search" placeholder="Search users" aria-label="Search users">
     <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join('')}</select></div></div>
-    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Status</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
-    <p class="section-note" id="directory-result">"On this browser" rows are site accounts saved in this browser; for those, Last seen is when the account was made. Accounts made in other browsers appear after they try to sign in on /dev/ or /team/.</p></section>`);
+    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Status</th><th>Charts</th><th>Last seen (Tehran)</th><th>Sign-in tries</th><th>Signed-in devices</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
+    <p class="section-note" id="directory-result">Product rows are chart accounts synced from forgechart.ir. Development rows are /dev/ and /team/. "On this browser" rows exist only in this browser. Safety answers are not shown.</p></section>`);
   const body = document.querySelector('#user-rows');
   const search = document.querySelector('#user-search');
   const filter = document.querySelector('#user-filter');
@@ -431,7 +547,7 @@ async function appendUserDirectory(rerender) {
     const query = search.value.trim().toLowerCase();
     const shown = users.filter(u => (!filter.value || u.status === filter.value)
       && `${u.username} ${u.displayName}`.toLowerCase().includes(query));
-    body.innerHTML = shown.map(rowHtml).join('') || '<tr><td colspan="7">No matching users</td></tr>';
+    body.innerHTML = shown.map(rowHtml).join('') || '<tr><td colspan="9">No matching users</td></tr>';
   };
   search.addEventListener('input', update);
   filter.addEventListener('change', update);
@@ -458,7 +574,7 @@ async function appendUserDirectory(rerender) {
 async function showAccess() {
   const owner = me.role === 'owner';
   main.innerHTML = heading(routes.users, owner
-    ? 'Only owners and admins can open /dev/ and /team/. Everyone else uses forgechart.ir/chart/.'
+    ? 'Owners and admins can open /dev/ and /team/. This list is product accounts and development accounts.'
     : 'Only the owner changes who can open /dev/ and /team/.');
   if (!owner) {
     main.insertAdjacentHTML('beforeend', `<section class="panel"><p class="section-note">You are signed in as ${esc(me.username)} (admin).</p></section>`);
@@ -500,6 +616,7 @@ async function render() {
   });
   setMenu(false);
   main.innerHTML = heading(routes[key], 'Loading live data…');
+  if (key === 'overview' || key === 'users' || key === 'charts') await loadDirectory();
   if (key === 'overview' || key === 'markets' || key === 'system') await loadCore();
   if (key === 'overview') {
     showOverview(await loadSeries());
