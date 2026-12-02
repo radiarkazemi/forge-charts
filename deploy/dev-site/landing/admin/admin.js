@@ -1,4 +1,4 @@
-import { isPersonAccount, personLabel } from "./accounts.js";
+import { isPersonAccount, personLabel, profileOwner } from "./accounts.js";
 
 const sections = [
   ["Home", [
@@ -8,7 +8,7 @@ const sections = [
     ["users", "Users"],
   ]],
   ["Charts", [
-    ["charts", "Layouts"],
+    ["charts", "Layers"],
     ["alerts", "Alerts"],
   ]],
   ["Site", [
@@ -266,7 +266,7 @@ function showOverview() {
     `<div class="cards">${cards}</div>
     <div class="split">
       <section class="panel"><div class="panel-head"><h2>People</h2><a href="#users">All users</a></div>
-        ${recent.length ? `<ul class="people">${recent.map(person => `<li><span><strong>${esc(person.label)}</strong><small>${esc(person.username)}</small></span><span class="status ${userStatus[person.status]?.[1] || ""}">${esc(userStatus[person.status]?.[0] || person.status)}</span></li>`).join("")}</ul>` : `<p class="empty">No accounts yet.</p>`}
+        ${recent.length ? `<ul class="people">${recent.map(person => `<li><span><strong>${esc(person.label)}</strong><small>${esc(person.account)}</small></span><span class="status ${userStatus[person.status]?.[1] || ""}">${esc(userStatus[person.status]?.[0] || person.status)}</span></li>`).join("")}</ul>` : `<p class="empty">No accounts yet.</p>`}
       </section>
       <section class="panel"><div class="panel-head"><h2>Services</h2><a href="#system">System</a></div>
         <div class="feed-links">${health.map(([title, status]) => `<a href="#system"><span>${esc(title)}</span>${chip(status)}</a>`).join("")}</div>
@@ -351,23 +351,7 @@ async function pageRows(key) {
     return ['Live gold, broker books, and the busiest Tehran stocks.', ['Feed', 'Source', 'Last', 'Detail', 'Status'], [...gold, ...brokers, ...tehran], 'Gold detail is the quote age. Tehran detail is today’s volume.'];
   }
   if (key === 'charts') {
-    const rows = [];
-    for (const profile of directoryProfiles) {
-      const who = isPersonAccount(profile.username) ? profile.username : "Unnamed account";
-      const site = profile.site === 'product' ? 'Product' : 'Development';
-      for (const chart of profile.charts || []) {
-        rows.push([
-          chart.name || 'Untitled',
-          who,
-          site,
-          chart.symbol || profile.lastSymbol || '—',
-          chart.resolution || '—',
-          chart.updatedAt ? ago(chart.updatedAt > 1e12 ? chart.updatedAt / 1000 : chart.updatedAt) : '—',
-          'Saved',
-        ]);
-      }
-    }
-    return ['Layouts synced from the product site and from development.', ['Layout', 'Account', 'Site', 'Symbol', 'Interval', 'Saved', 'Status'], rows, 'A layout appears after that account signs in and the chart syncs. Names fill in on the next sign-in. Safety answers are not shown.'];
+    return ['', [], [], ''];
   }
   if (key === 'alerts') {
     const rows = scopedLists('forge.alerts.v1').map(alert => [
@@ -456,36 +440,46 @@ function siteName(site) {
   return "Development";
 }
 
-/** One row per real account. Chart symbols and unnamed profiles stay out. */
+function blankPerson(key) {
+  return {
+    username: key,
+    displayName: "",
+    status: "user",
+    registered: isPersonAccount(key),
+    sites: new Set(),
+    charts: 0,
+    seenAt: 0,
+    attempts: 0,
+    sessions: 0,
+    layers: [],
+  };
+}
+
+/** One row per person. Layers from one profile never move onto another person. */
 function collectPeople() {
   const byName = new Map();
-  const touch = (username, patch) => {
-    const name = String(username || "").trim().toLowerCase();
-    if (!isPersonAccount(name)) return;
-    const prev = byName.get(name) || {
-      username: name,
-      displayName: "",
-      status: "user",
-      sites: new Set(),
-      charts: 0,
-      seenAt: 0,
-      attempts: 0,
-      sessions: 0,
-    };
+  const touch = (key, patch) => {
+    const name = String(key || "").trim().toLowerCase();
+    if (!name) return;
+    const prev = byName.get(name) || blankPerson(name);
     if ((statusRank[patch.status] ?? 9) < (statusRank[prev.status] ?? 9)) prev.status = patch.status;
     const label = String(patch.displayName || "").trim();
-    if (label && personLabel(name, label) === label) prev.displayName = label;
+    if (label && !prev.displayName) prev.displayName = label;
+    if (patch.registered) prev.registered = true;
     if (patch.site) prev.sites.add(patch.site);
     prev.charts += Number(patch.charts) || 0;
     prev.seenAt = Math.max(prev.seenAt, asMillis(patch.seenAt));
     prev.attempts = Math.max(prev.attempts, Number(patch.attempts) || 0);
     prev.sessions = Math.max(prev.sessions, Number(patch.sessions) || 0);
+    if (Array.isArray(patch.layers)) prev.layers.push(...patch.layers);
     byName.set(name, prev);
   };
   for (const user of accessUsers) {
+    if (!isPersonAccount(user.username)) continue;
     touch(user.username, {
       displayName: user.displayName,
       status: user.status || "user",
+      registered: true,
       site: user.site === "product" ? "product" : "development",
       seenAt: user.seenAt,
       attempts: user.attempts,
@@ -493,29 +487,66 @@ function collectPeople() {
     });
   }
   for (const account of browserAccounts()) {
+    if (!isPersonAccount(account.username)) continue;
     touch(account.username, {
       displayName: account.displayName,
       status: "browser",
+      registered: true,
       site: "browser",
       seenAt: account.createdAt,
     });
   }
   for (const profile of directoryProfiles) {
-    touch(profile.username, {
-      displayName: profile.displayName,
+    const owner = profileOwner(profile);
+    if (!owner) continue;
+    let key = owner.key;
+    if (key.startsWith("name:")) {
+      const folded = owner.label.toLowerCase();
+      for (const person of byName.values()) {
+        const shown = personLabel(person.username, person.displayName).toLowerCase();
+        if (shown === folded) {
+          key = person.username;
+          break;
+        }
+      }
+    }
+    const site = profile.site === "product" ? "product" : "development";
+    const layers = (profile.charts || []).map(chart => ({
+      name: chart.name || "Untitled",
+      symbol: chart.symbol || "—",
+      resolution: chart.resolution || "—",
+      updatedAt: chart.updatedAt,
+      site,
+    }));
+    touch(key, {
+      displayName: owner.label,
       status: "user",
-      site: profile.site === "product" ? "product" : "development",
-      charts: (profile.charts || []).length,
+      registered: owner.registered,
+      site,
+      charts: layers.length,
       seenAt: profile.updatedAt,
+      layers,
     });
   }
   return [...byName.values()]
     .map(person => ({
       ...person,
-      label: personLabel(person.username, person.displayName),
+      label: person.displayName || personLabel(person.username, ""),
+      account: person.registered && isPersonAccount(person.username) ? person.username : "Not registered",
       sitesLabel: ["product", "development", "browser"].filter(site => person.sites.has(site)).map(siteName).join(", ") || "—",
     }))
     .sort((a, b) => a.label.localeCompare(b.label, "en"));
+}
+
+function showLayers() {
+  const people = collectPeople().filter(person => person.layers.length);
+  const blocks = people.map(person => {
+    const rows = person.layers.map(layer => `<tr><td>${esc(layer.name)}</td><td>${esc(layer.symbol)}</td><td>${esc(layer.resolution)}</td><td>${esc(siteName(layer.site))}</td><td>${layer.updatedAt ? esc(ago(layer.updatedAt > 1e12 ? layer.updatedAt / 1000 : layer.updatedAt)) : "—"}</td></tr>`).join("");
+    return `<section class="panel"><div class="panel-head"><h2>${esc(person.label)}</h2><span class="subtle">${esc(person.account)}</span></div>
+      <div class="table-scroll"><table><thead><tr><th>Layer</th><th>Symbol</th><th>Interval</th><th>Site</th><th>Saved</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  }).join("");
+  main.innerHTML = heading("Layers", "Each person keeps their own layers. Nothing here is mixed across accounts.") +
+    (blocks || `<section class="panel"><p class="empty">No saved layers yet.</p></section>`);
 }
 
 // Site accounts created in this browser, on forgechart.ir/chart/ or the dev chart.
@@ -565,15 +596,15 @@ function renderPeople(rerender) {
     <section class="panel" id="user-directory"><div class="panel-head"><h2>Directory</h2>
     <div class="table-controls"><input type="search" id="user-search" placeholder="Search name or account" aria-label="Search users">
     <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).filter(([key]) => counts[key]).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join("")}</select></div></div>
-    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Role</th><th>Layouts</th><th>Last seen</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
-    <p class="section-note" id="directory-result">${accessError ? `The access list did not load (${esc(accessError)}). ` : ""}Chart symbols are not accounts. Each person is listed once. Safety answers are not shown.</p></section>`);
+    <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Role</th><th>Layers</th><th>Last seen</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
+    <p class="section-note" id="directory-result">${accessError ? `The access list did not load (${esc(accessError)}). ` : ""}Everyone with a saved chart is listed once. A symbol such as XAUUSD is not a user. Safety answers are not shown.</p></section>`);
   const body = document.querySelector("#user-rows");
   const search = document.querySelector("#user-search");
   const filter = document.querySelector("#user-filter");
   const result = document.querySelector("#directory-result");
   const rowHtml = person => {
     const [label, tone] = userStatus[person.status] || [person.status, ""];
-    return `<tr><td>${esc(person.label)}</td><td>${esc(person.username)}</td><td>${esc(person.sitesLabel)}</td>
+    return `<tr><td>${esc(person.label)}</td><td>${esc(person.account)}</td><td>${esc(person.sitesLabel)}</td>
       <td><span class="status ${tone}">${esc(label)}</span></td><td>${esc(person.charts)}</td>
       <td>${person.seenAt ? esc(tehran(person.seenAt / 1000)) : "—"}</td>
       <td class="actions">${personAction(person)}<button type="button" data-detail="${esc(person.username)}">Details</button></td></tr>`;
@@ -592,7 +623,7 @@ function renderPeople(rerender) {
     if (!button) return;
     const person = people.find(row => row.username === (button.dataset.grant || button.dataset.revoke || button.dataset.detail));
     if (button.dataset.detail && person) {
-      document.querySelector("#detail-body").innerHTML = `<h2 id="detail-title">${esc(person.label)}</h2><p class="subtle">${esc(person.username)}</p>
+      document.querySelector("#detail-body").innerHTML = `<h2 id="detail-title">${esc(person.label)}</h2><p class="subtle">${esc(person.account)}</p>
         <dl class="detail-list"><dt>Site</dt><dd>${esc(person.sitesLabel)}</dd><dt>Role</dt><dd>${esc((userStatus[person.status] || [person.status])[0])}</dd>
         <dt>Layouts</dt><dd>${esc(person.charts)}</dd><dt>Last seen</dt><dd>${person.seenAt ? esc(tehran(person.seenAt / 1000)) : "—"}</dd>
         <dt>Sign-in tries</dt><dd>${esc(person.attempts || 0)}</dd><dt>Signed-in devices</dt><dd>${esc(person.sessions || 0)}</dd></dl>`;
@@ -673,6 +704,7 @@ async function render() {
   if (key === "overview" || key === "markets" || key === "system") await loadCore();
   if (key === "overview") showOverview();
   else if (key === "users") await showAccess();
+  else if (key === "charts") showLayers();
   else {
     const [description, headers, rows, note] = await pageRows(key);
     showTable(key, description, headers, rows, note);

@@ -52,6 +52,43 @@ export function isPersonAccount(value) {
   return true;
 }
 
+const GENERIC_NAMES = new Set([
+  "layout",
+  "untitled",
+  "chart",
+  "default",
+  "new layout",
+  "my layout",
+]);
+
+/** A saved layout title that belongs to a person, not a symbol or a placeholder. */
+export function isHumanName(value) {
+  const name = String(value ?? "").trim();
+  if (name.length < 2 || name.length > 48) return false;
+  if (looksLikeSymbol(name)) return false;
+  if (GENERIC_NAMES.has(name.toLowerCase())) return false;
+  return true;
+}
+
+/**
+ * Who a saved profile belongs to.
+ * A missing username stays tied to that profile's own layout name.
+ * A symbol such as XAUUSD is never the owner.
+ */
+export function profileOwner(profile) {
+  const username = String(profile?.username || "").trim().toLowerCase();
+  if (isPersonAccount(username)) {
+    return { key: username, label: personLabel(username, profile?.displayName), registered: true };
+  }
+  const charts = Array.isArray(profile?.charts) ? profile.charts : [];
+  const names = charts.map(chart => String(chart?.name || "").trim()).filter(Boolean);
+  const email = names.find(name => name.includes("@") && isPersonAccount(name));
+  if (email) return { key: email.toLowerCase(), label: email.split("@")[0], registered: true };
+  const human = names.find(isHumanName);
+  if (human) return { key: `name:${human.toLowerCase()}`, label: human, registered: false };
+  return null;
+}
+
 /** Name to show. Never a symbol. */
 export function personLabel(username, displayName) {
   const account = String(username || "").trim();

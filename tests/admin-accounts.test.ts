@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPersonAccount, looksLikeSymbol, personLabel } from "../deploy/dev-site/landing/admin/accounts.js";
+import { isHumanName, isPersonAccount, looksLikeSymbol, personLabel, profileOwner } from "../deploy/dev-site/landing/admin/accounts.js";
 
 describe("admin user list", () => {
   it("keeps real accounts", () => {
@@ -14,6 +14,19 @@ describe("admin user list", () => {
     expect(isPersonAccount("EURUSD")).toBe(false);
     expect(isPersonAccount("BTCUSDT")).toBe(false);
     expect(looksLikeSymbol("XAUUSD")).toBe(true);
+  });
+
+  it("keeps each profile's layers with that person", () => {
+    expect(isHumanName("Layout")).toBe(false);
+    expect(isHumanName("XAUUSD")).toBe(false);
+    expect(profileOwner({ username: "", lastSymbol: "XAUUSD", charts: [{ name: "taha" }] })).toEqual({
+      key: "name:taha",
+      label: "taha",
+      registered: false,
+    });
+    expect(profileOwner({ username: "", charts: [{ name: "Radiar" }, { name: "Layout" }] })?.key).toBe("name:radiar");
+    expect(profileOwner({ username: "", lastSymbol: "XAUUSD", charts: [] })).toBeNull();
+    expect(profileOwner({ username: "ada@forgechart.ir", charts: [{ name: "XAUUSD" }] })?.key).toBe("ada@forgechart.ir");
   });
 
   it("does not use a symbol as the person's name", () => {
