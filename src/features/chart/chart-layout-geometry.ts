@@ -25,8 +25,55 @@ export interface PaneRectPx {
 /** Divider positions in (0,1), sorted — e.g. 3h → `[1/3, 2/3]`. */
 export type PaneSplitEdges = readonly number[];
 
-/** Layouts where the middle divider(s) can be dragged. */
-export const RESIZABLE_LAYOUTS = new Set<ChartLayoutId>(["2h", "2v", "3h", "3v", "3s", "4h", "4v"]);
+/** Layouts where the borders between panes can be dragged. */
+export const RESIZABLE_LAYOUTS = new Set<ChartLayoutId>([
+  "2h",
+  "2v",
+  "3h",
+  "3v",
+  "3s",
+  "3l",
+  "3r",
+  "2-1",
+  "1-2",
+  "4",
+  "4h",
+  "4v",
+]);
+
+/** One draggable border. `x` is a vertical line (changes width). `y` is a horizontal line (changes height). */
+export interface SplitHandle {
+  readonly edge: number;
+  readonly axis: "x" | "y";
+  /** Where the handle starts and ends on the other axis, as fractions of the content box. */
+  readonly from: number;
+  readonly to: number;
+}
+
+function edgeAxes(layout: ChartLayoutId): readonly ("x" | "y")[] {
+  switch (layout) {
+    case "2h":
+      return ["x"];
+    case "2v":
+      return ["y"];
+    case "3h":
+    case "4h":
+      return layout === "4h" ? ["x", "x", "x"] : ["x", "x"];
+    case "3v":
+    case "3s":
+      return ["y", "y"];
+    case "4v":
+      return ["y", "y", "y"];
+    case "3l":
+    case "3r":
+    case "2-1":
+    case "1-2":
+    case "4":
+      return ["x", "y"];
+    default:
+      return [];
+  }
+}
 
 export function defaultSplitEdges(layout: ChartLayoutId): number[] {
   switch (layout) {
@@ -37,6 +84,12 @@ export function defaultSplitEdges(layout: ChartLayoutId): number[] {
     case "3v":
     case "3s":
       return [1 / 3, 2 / 3];
+    case "3l":
+    case "3r":
+    case "2-1":
+    case "1-2":
+    case "4":
+      return [0.5, 0.5];
     case "4h":
     case "4v":
       return [0.25, 0.5, 0.75];
@@ -45,19 +98,13 @@ export function defaultSplitEdges(layout: ChartLayoutId): number[] {
   }
 }
 
-/** Clamp/sort divider edges so every pane stays ≥ `minFrac` wide/tall. */
-export function sanitizeSplitEdges(layout: ChartLayoutId, edges: readonly number[], minFrac = 0.12): number[] {
-  const count = defaultSplitEdges(layout).length;
-  if (count === 0) return [];
-  const raw = edges.slice(0, count).map((e) => (Number.isFinite(e) ? e : 0.5));
-  while (raw.length < count) raw.push(defaultSplitEdges(layout)[raw.length]!);
-  const sorted = [...raw].sort((a, b) => a - b);
+function clampAxisEdges(values: number[], minFrac: number): number[] {
+  const sorted = [...values].sort((a, b) => a - b);
   for (let i = 0; i < sorted.length; i += 1) {
     const lo = i === 0 ? minFrac : sorted[i - 1]! + minFrac;
     const hi = i === sorted.length - 1 ? 1 - minFrac : 1 - minFrac * (sorted.length - i);
     sorted[i] = Math.min(hi, Math.max(lo, sorted[i]!));
   }
-  // Re-enforce gaps after clamping.
   for (let i = 1; i < sorted.length; i += 1) {
     if (sorted[i]! < sorted[i - 1]! + minFrac) sorted[i] = sorted[i - 1]! + minFrac;
   }
@@ -65,6 +112,85 @@ export function sanitizeSplitEdges(layout: ChartLayoutId, edges: readonly number
     if (sorted[i]! > sorted[i + 1]! - minFrac) sorted[i] = sorted[i + 1]! - minFrac;
   }
   return sorted;
+}
+
+/** Clamp divider edges so every pane stays ≥ `minFrac` wide and tall. */
+export function sanitizeSplitEdges(layout: ChartLayoutId, edges: readonly number[], minFrac = 0.12): number[] {
+  const axes = edgeAxes(layout);
+  const count = axes.length;
+  if (count === 0) return [];
+  const defaults = defaultSplitEdges(layout);
+  const raw = edges.slice(0, count).map((edge, index) => (Number.isFinite(edge) ? edge : defaults[index]!));
+  while (raw.length < count) raw.push(defaults[raw.length]!);
+  const result = raw.slice();
+  for (const axis of ["x", "y"] as const) {
+    const indexes = axes.map((item, index) => (item === axis ? index : -1)).filter((index) => index >= 0);
+    if (indexes.length === 0) continue;
+    const clamped = clampAxisEdges(indexes.map((index) => result[index]!), minFrac);
+    indexes.forEach((index, order) => {
+      result[index] = clamped[order]!;
+    });
+  }
+  return result;
+}
+
+/** Borders the user can drag. A partial span covers only the panes that share that border. */
+export function splitHandles(layout: ChartLayoutId, edges: readonly number[]): SplitHandle[] {
+  const safe = sanitizeSplitEdges(layout, edges);
+  const full = { from: 0, to: 1 };
+  if (layout === "2h") return [{ edge: 0, axis: "x", ...full }];
+  if (layout === "2v") return [{ edge: 0, axis: "y", ...full }];
+  if (layout === "3h") {
+    return [
+      { edge: 0, axis: "x", ...full },
+      { edge: 1, axis: "x", ...full },
+    ];
+  }
+  if (layout === "3v" || layout === "3s") {
+    return [
+      { edge: 0, axis: "y", ...full },
+      { edge: 1, axis: "y", ...full },
+    ];
+  }
+  if (layout === "4h") {
+    return [0, 1, 2].map((edge) => ({ edge, axis: "x" as const, ...full }));
+  }
+  if (layout === "4v") {
+    return [0, 1, 2].map((edge) => ({ edge, axis: "y" as const, ...full }));
+  }
+  const x = safe[0] ?? 0.5;
+  const y = safe[1] ?? 0.5;
+  if (layout === "2-1") {
+    return [
+      { edge: 0, axis: "x", from: 0, to: y },
+      { edge: 1, axis: "y", ...full },
+    ];
+  }
+  if (layout === "1-2") {
+    return [
+      { edge: 1, axis: "y", ...full },
+      { edge: 0, axis: "x", from: y, to: 1 },
+    ];
+  }
+  if (layout === "3l") {
+    return [
+      { edge: 0, axis: "x", ...full },
+      { edge: 1, axis: "y", from: x, to: 1 },
+    ];
+  }
+  if (layout === "3r") {
+    return [
+      { edge: 0, axis: "x", ...full },
+      { edge: 1, axis: "y", from: 0, to: x },
+    ];
+  }
+  if (layout === "4") {
+    return [
+      { edge: 0, axis: "x", ...full },
+      { edge: 1, axis: "y", ...full },
+    ];
+  }
+  return [];
 }
 
 function slotsFromEdges(layout: ChartLayoutId, edges: readonly number[]): ContentSlot[] | null {
@@ -120,6 +246,52 @@ function slotsFromEdges(layout: ChartLayoutId, edges: readonly number[]): Conten
       { x: 0, y: a, w: 1, h: b - a },
       { x: 0, y: b, w: 1, h: c - b },
       { x: 0, y: c, w: 1, h: 1 - c },
+    ];
+  }
+  if (layout === "2-1") {
+    const x = edges[0] ?? 0.5;
+    const y = edges[1] ?? 0.5;
+    return [
+      { x: 0, y: 0, w: x, h: y },
+      { x, y: 0, w: 1 - x, h: y },
+      { x: 0, y, w: 1, h: 1 - y },
+    ];
+  }
+  if (layout === "1-2") {
+    const x = edges[0] ?? 0.5;
+    const y = edges[1] ?? 0.5;
+    return [
+      { x: 0, y: 0, w: 1, h: y },
+      { x: 0, y, w: x, h: 1 - y },
+      { x, y, w: 1 - x, h: 1 - y },
+    ];
+  }
+  if (layout === "3l") {
+    const x = edges[0] ?? 0.5;
+    const y = edges[1] ?? 0.5;
+    return [
+      { x: 0, y: 0, w: x, h: 1 },
+      { x, y: 0, w: 1 - x, h: y },
+      { x, y, w: 1 - x, h: 1 - y },
+    ];
+  }
+  if (layout === "3r") {
+    const x = edges[0] ?? 0.5;
+    const y = edges[1] ?? 0.5;
+    return [
+      { x: 0, y: 0, w: x, h: y },
+      { x: 0, y, w: x, h: 1 - y },
+      { x, y: 0, w: 1 - x, h: 1 },
+    ];
+  }
+  if (layout === "4") {
+    const x = edges[0] ?? 0.5;
+    const y = edges[1] ?? 0.5;
+    return [
+      { x: 0, y: 0, w: x, h: y },
+      { x, y: 0, w: 1 - x, h: y },
+      { x: 0, y, w: x, h: 1 - y },
+      { x, y, w: 1 - x, h: 1 - y },
     ];
   }
   return null;

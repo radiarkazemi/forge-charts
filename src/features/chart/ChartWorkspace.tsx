@@ -13,6 +13,7 @@ import {
   paneRectInWorkspace,
   RESIZABLE_LAYOUTS,
   sanitizeSplitEdges,
+  splitHandles,
   watchFavoriteToolbar,
   watchPrimaryMenusOpen,
   type ChromeInsets,
@@ -31,10 +32,6 @@ interface ChartWorkspaceProps {
 }
 
 const DEFAULT_CHROME: ChromeInsets = { headerHeight: 38, leftToolbarWidth: 52, priceAxisWidth: 56 };
-
-function isVerticalSplit(layout: ChartLayoutId): boolean {
-  return layout === "2h" || layout === "3h" || layout === "4h";
-}
 
 function isFullscreenButton(target: EventTarget | null): boolean {
   const node = target as Element | null;
@@ -96,7 +93,7 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
   const [chrome, setChrome] = useState<ChromeInsets>(DEFAULT_CHROME);
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
   const [splitEdges, setSplitEdges] = useState<number[]>(() => defaultSplitEdges(layoutId));
-  const [draggingEdge, setDraggingEdge] = useState<number | null>(null);
+  const [draggingEdge, setDraggingEdge] = useState<{ edge: number; axis: "x" | "y" } | null>(null);
   /**
    * Header menus live inside the primary iframe. We never raise that iframe above
    * layers (transparent iframe still occludes siblings). Instead secondaries get
@@ -491,16 +488,16 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
     };
   };
 
-  const beginDrag = useCallback((edgeIndex: number, event: ReactPointerEvent<HTMLElement>) => {
+  const beginDrag = useCallback((edge: number, axis: "x" | "y", event: ReactPointerEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    setDraggingEdge(edgeIndex);
+    setDraggingEdge({ edge, axis });
     event.currentTarget.setPointerCapture?.(event.pointerId);
   }, []);
 
   useEffect(() => {
     if (draggingEdge == null) return;
-    const vertical = isVerticalSplit(layoutId);
+    const vertical = draggingEdge.axis === "x";
     const onMove = (event: PointerEvent) => {
       const el = workspaceRef.current;
       if (!el) return;
@@ -514,7 +511,7 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
         : (event.clientY - contentTop) / contentH;
       setSplitEdges((prev) => {
         const next = [...sanitizeSplitEdges(layoutId, prev)];
-        next[draggingEdge] = frac;
+        next[draggingEdge.edge] = frac;
         return sanitizeSplitEdges(layoutId, next);
       });
     };
@@ -539,7 +536,7 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
         position: "relative",
         bgcolor: "#2a2e39",
         overflow: "hidden",
-        cursor: draggingEdge != null ? (isVerticalSplit(layoutId) ? "col-resize" : "row-resize") : undefined,
+        cursor: draggingEdge != null ? (draggingEdge.axis === "x" ? "col-resize" : "row-resize") : undefined,
         userSelect: draggingEdge != null ? "none" : undefined,
       }}
     >
@@ -688,24 +685,27 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
           })()
         : null}
 
-      {/* Draggable middle lines for 2-/3-pane strip layouts. */}
-      {multi && maximized == null && edgesForLayout.length > 0
-        ? edgesForLayout.map((frac, edgeIndex) => {
-            const vertical = isVerticalSplit(layoutId);
+      {/* Drag every shared border. Mixed 3-pane layouts have both a width and a height handle. */}
+      {multi && maximized == null
+        ? splitHandles(layoutId, edgesForLayout).map((handle) => {
+            const vertical = handle.axis === "x";
             const contentW = Math.max(0, workspaceSize.width - layoutChrome.leftToolbarWidth);
             const contentH = Math.max(0, workspaceSize.height - layoutChrome.headerHeight);
+            const frac = edgesForLayout[handle.edge] ?? 0.5;
+            const span = Math.max(0, handle.to - handle.from);
             const left = vertical
-              ? layoutChrome.leftToolbarWidth + frac * contentW - 3
-              : layoutChrome.leftToolbarWidth;
+              ? layoutChrome.leftToolbarWidth + frac * contentW - 4
+              : layoutChrome.leftToolbarWidth + handle.from * contentW;
             const top = vertical
-              ? layoutChrome.headerHeight
-              : layoutChrome.headerHeight + frac * contentH - 3;
-            const width = vertical ? 6 : contentW;
-            const height = vertical ? contentH : 6;
+              ? layoutChrome.headerHeight + handle.from * contentH
+              : layoutChrome.headerHeight + frac * contentH - 4;
+            const width = vertical ? 8 : span * contentW;
+            const height = vertical ? span * contentH : 8;
+            const active = draggingEdge?.edge === handle.edge && draggingEdge.axis === handle.axis;
             return (
               <Box
-                key={`forge-split-${edgeIndex}`}
-                onPointerDown={(event) => beginDrag(edgeIndex, event)}
+                key={`forge-split-${handle.axis}-${handle.edge}`}
+                onPointerDown={(event) => beginDrag(handle.edge, handle.axis, event)}
                 title="Drag to resize panes"
                 sx={{
                   position: "absolute",
@@ -713,9 +713,9 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
                   top,
                   width,
                   height,
-                  zIndex: 20,
+                  zIndex: 30,
                   cursor: vertical ? "col-resize" : "row-resize",
-                  bgcolor: draggingEdge === edgeIndex ? "rgba(41,98,255,0.45)" : "transparent",
+                  bgcolor: active ? "rgba(41,98,255,0.45)" : "transparent",
                   "&:hover": { bgcolor: "rgba(41,98,255,0.28)" },
                   touchAction: "none",
                 }}
