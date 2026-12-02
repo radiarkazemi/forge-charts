@@ -1,11 +1,20 @@
 const productHome = location.pathname === '/' || location.pathname === '/index.html';
-const chartRoot = productHome ? '/charts/' : '../';
+const productChart = '/chart';
+const chartRoot = productHome ? `${productChart}/` : '../';
 if (productHome) {
   document.querySelectorAll('a[href^="../"]').forEach(link => {
     const href = link.getAttribute('href') || '';
     const rest = href.slice(2);
-    link.setAttribute('href', '/charts' + (rest.startsWith('/') ? rest : '/' + rest));
+    link.setAttribute('href', productChart + (rest.startsWith('/') ? rest : '/' + rest));
   });
+  const foot = document.querySelector('footer div');
+  if (foot && !foot.querySelector('[data-admin]')) {
+    const admin = document.createElement('a');
+    admin.href = '/admin/';
+    admin.dataset.admin = '1';
+    admin.textContent = 'Admin';
+    foot.appendChild(admin);
+  }
 }
 const assets=[['BTC','Bitcoin','₿',67843.25,2.48],['ETH','Ethereum','Ξ',3487.21,3.12],['SOL','Solana','◎',152.84,-1.24],['BNB','BNB','◇',618.83,1.82],['XRP','XRP','×',0.9938,-0.69],['DOGE','Dogecoin','Ð',0.06294,2.08]];let saved;try{saved=JSON.parse(localStorage.getItem('forge-watch')||'["BTC","ETH"]')}catch{saved=['BTC','ETH']}let filter='all',lang='en';const money=n=>n<1?n.toFixed(5):n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 function spark(i){return Array.from({length:24},(_,x)=>`${x*4.3},${16+Math.sin(x*.65+i)*5+Math.cos(x*1.7+i)*3-x*.15}`).join(' ')}
