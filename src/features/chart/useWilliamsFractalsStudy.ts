@@ -1,8 +1,9 @@
 import type { ChartController } from "./chart-controller";
 import { usePaintedStudy } from "./usePaintedStudy";
 import {
-  computeFractal,
+  detectWilliamsFractals,
   FRACTAL_DEFAULTS,
+  fractalDrawCmds,
   paintFractal,
   type FractalInputs,
 } from "@/features/fractal/runtime";
@@ -30,14 +31,14 @@ export function useWilliamsFractalsStudy(chart: ChartController | null): void {
         ? Math.max(2, Math.min(20, Math.floor(raw)))
         : WILLIAMS_FRACTALS_DEFAULTS.periods;
       const up = readStylePlot(api, WILLIAMS_STYLE_UP, {
-        color: "#089981",
+        color: "#009688",
         visible: true,
         transparency: 0,
         linewidth: 2,
         linestyle: 0,
       });
       const down = readStylePlot(api, WILLIAMS_STYLE_DOWN, {
-        color: "#F23645",
+        color: "#F44336",
         visible: true,
         transparency: 0,
         linewidth: 2,
@@ -60,7 +61,7 @@ export function useWilliamsFractalsStudy(chart: ChartController | null): void {
     },
     minBars: (inputs) => inputs.periods * 2 + 1,
     compute: (bars, inputs) => {
-      const cmds = computeFractal(bars, inputs);
+      const cmds = fractalDrawCmds(bars, detectWilliamsFractals(bars, inputs.periods), inputs);
       const tail = cmds.slice(-3).map((cmd) => `${cmd.kind}:${cmd.t1}:${cmd.p1}`).join(";");
       return { cmds, fingerprint: `${cmds.length}|${tail}` };
     },

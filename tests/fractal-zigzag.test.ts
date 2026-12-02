@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { barStepSeconds, candleCenterTime } from "@/features/chart/candle-anchor";
-import { computeFractal, detectFractalsAtScale, FRACTAL_DEFAULTS, markerOffsetAtr } from "@/features/fractal/runtime";
+import { computeFractal, detectFractalsAtScale, detectWilliamsFractals, FRACTAL_DEFAULTS, markerOffsetAtr } from "@/features/fractal/runtime";
 import { buildZigzagPoints, pivotLeg, zigzagDrawCmds, zigzagLabel, ZIGZAG_DEFAULTS } from "@/features/zigzag/runtime";
 
 function bar(time: number, high: number, low: number, volume = 1) {
@@ -62,6 +62,14 @@ describe("fractal marks on the candle", () => {
     expect(high).toMatchObject({ t1: 150, p1: 14, align: "above", text: "▲" });
     expect(low).toMatchObject({ t1: 150, p1: 7, align: "below", text: "▼" });
   });
+
+  it("keeps a Williams high when an older bar ties it", () => {
+    const highs = [1, 2, 5, 5, 3, 2, 1];
+    const bars = highs.map((high, index) => bar(index * 60, high, high - 1));
+    const marks = detectWilliamsFractals(bars, 2);
+    expect(marks.some((mark) => mark.kind === "high" && mark.index === 3 && mark.price === 5)).toBe(true);
+    expect(detectFractalsAtScale(bars, 2).some((mark) => mark.kind === "high")).toBe(false);
+  });
 });
 
 describe("zigzag", () => {
@@ -102,6 +110,6 @@ describe("zigzag", () => {
     const label = zigzagDrawCmds(bars, { ...ZIGZAG_DEFAULTS, depth: 2, deviationPct: 5, project: false }).find(
       (cmd) => cmd.kind === "label",
     );
-    expect(label?.kind === "label" ? label.p1 : 0).toBeGreaterThan(120);
+    expect(label).toMatchObject({ kind: "label", p1: 120, above: true });
   });
 });

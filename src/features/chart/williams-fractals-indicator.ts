@@ -13,14 +13,14 @@ export const WILLIAMS_STYLE_UP = "plot_fractal_up";
 export const WILLIAMS_STYLE_DOWN = "plot_fractal_down";
 
 export const WILLIAMS_FRACTALS_DEFAULTS = {
-  periods: 7,
+  periods: 2,
 } as const;
 
 const STYLE_SPECS = [
   {
     id: WILLIAMS_STYLE_UP,
     title: "Up fractal",
-    color: "#089981",
+    color: "#009688",
     visible: true,
     transparency: 0,
     linewidth: 2,
@@ -29,7 +29,7 @@ const STYLE_SPECS = [
   {
     id: WILLIAMS_STYLE_DOWN,
     title: "Down fractal",
-    color: "#F23645",
+    color: "#F44336",
     visible: true,
     transparency: 0,
     linewidth: 2,

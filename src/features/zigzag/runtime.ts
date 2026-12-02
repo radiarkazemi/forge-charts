@@ -39,7 +39,7 @@ export const ZIGZAG_DEFAULTS: ZigzagInputs = {
   showChange: true,
   changeMode: "Absolute",
   lineColor: "#2962FF",
-  lineWidth: 1,
+  lineWidth: 2,
 };
 
 export interface ZigzagPoint {
@@ -78,14 +78,6 @@ export function pivotLeg(depth: number): number {
 function reversalReached(from: number, to: number, deviationPct: number): boolean {
   if (!(Math.abs(from) > 0)) return true;
   return (Math.abs(to - from) / Math.abs(from)) * 100 >= deviationPct;
-}
-
-function legVolume(bars: readonly ZigzagBar[], fromIndex: number, toIndex: number): number {
-  const start = Math.max(0, Math.min(fromIndex, toIndex));
-  const end = Math.min(bars.length - 1, Math.max(fromIndex, toIndex));
-  let sum = 0;
-  for (let i = start; i <= end; i += 1) sum += bars[i]?.volume ?? 0;
-  return sum;
 }
 
 interface RawPivot {
@@ -178,33 +170,39 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
   const leg = pivotLeg(inputs.depth);
   const deviation = Math.max(0, Math.min(100, inputs.deviationPct));
   const points: ZigzagPoint[] = [];
+  // TradingView adds volume[leg] on the confirmation bar, then stores that sum on the pivot.
+  let sumVol = 0;
 
-  const pushPoint = (pivot: RawPivot, projected: boolean) => {
-    const prev = points[points.length - 1];
-    const from = prev ? prev.index : 0;
-    points.push({
-      ...pivot,
-      volume: legVolume(bars, from, pivot.index),
-      projected,
-    });
-  };
-
-  for (const pivot of rawPivots(bars, leg)) {
-    if (points.length === 0) {
-      pushPoint(pivot, false);
-      continue;
+  const accept = (pivot: RawPivot, projected: boolean) => {
+    const last = points[points.length - 1];
+    if (!last) {
+      points.push({ ...pivot, volume: sumVol, projected });
+      sumVol = 0;
+      return;
     }
-    const last = points[points.length - 1]!;
     if (pivot.isHigh === last.isHigh) {
       const moreExtreme = pivot.isHigh ? pivot.price > last.price : pivot.price < last.price;
-      if (moreExtreme) {
-        points.pop();
-        pushPoint(pivot, false);
-      }
-      continue;
+      if (!moreExtreme) return;
+      points[points.length - 1] = { ...pivot, volume: last.volume + sumVol, projected: false };
+      sumVol = 0;
+      return;
     }
-    if (!reversalReached(last.price, pivot.price, deviation)) continue;
-    pushPoint(pivot, false);
+    if (!reversalReached(last.price, pivot.price, deviation)) return;
+    points.push({ ...pivot, volume: sumVol, projected });
+    sumVol = 0;
+  };
+
+  for (let i = 0; i < bars.length; i += 1) {
+    if (i >= leg) sumVol += bars[i - leg]?.volume ?? 0;
+    if (i < leg * 2) continue;
+    const index = i - leg;
+    const bar = bars[index]!;
+    if (isPivot(bars, index, leg, true, true)) {
+      accept({ index, time: bar.time, price: bar.high, isHigh: true }, false);
+    }
+    if (isPivot(bars, index, leg, false, true)) {
+      accept({ index, time: bar.time, price: bar.low, isHigh: false }, false);
+    }
   }
 
   if (inputs.project) {
@@ -214,7 +212,7 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
     const last = points[points.length - 1];
     if (last) {
       const projected = projectedPivot(bars, last, leg, deviation);
-      if (projected && !points.some((point) => point.index === projected.index)) pushPoint(projected, true);
+      if (projected && !points.some((point) => point.index === projected.index)) accept(projected, true);
     }
   }
 
@@ -262,17 +260,6 @@ export function zigzagLabel(point: ZigzagPoint, prev: ZigzagPoint | null, inputs
   return lines.join("\n");
 }
 
-function labelGap(bars: readonly ZigzagBar[], price: number): number {
-  const ranges: number[] = [];
-  for (const bar of bars) {
-    const range = bar.high - bar.low;
-    if (range > 0) ranges.push(range);
-  }
-  ranges.sort((a, b) => a - b);
-  const median = ranges.length > 0 ? ranges[Math.floor((ranges.length - 1) / 2)]! : 0;
-  return Math.max(median * 0.75, Math.abs(price) * 0.0015);
-}
-
 export function zigzagDrawCmds(
   bars: readonly ZigzagBar[],
   inputs: ZigzagInputs,
@@ -297,13 +284,12 @@ export function zigzagDrawCmds(
     }
     const text = zigzagLabel(point, prev, inputs);
     if (text) {
-      const gap = labelGap(bars, point.price);
       cmds.push({
         kind: "label",
         t1: candleCenterTime(bars, point.index, step),
-        p1: point.isHigh ? point.price + gap : point.price - gap,
+        p1: point.price,
         text,
-        color: point.isHigh ? "#089981" : "#F23645",
+        color: point.isHigh ? "#4CAF50" : "#FF5252",
         above: point.isHigh,
       });
     }

@@ -135,7 +135,70 @@ function atrAt(bars: readonly FractalBar[], i: number, len: number): number {
   return count > 0 ? sum / count : Math.max(1e-8, bars[i]!.high - bars[i]!.low);
 }
 
-/** Strict Williams fractal at one period width. */
+/**
+ * TradingView’s built-in Williams Fractals.
+ * A high is confirmed when the `n` newer bars are strictly lower, and one of
+ * the five older-side patterns holds (a run of up to four equal highs, then
+ * `n` strictly lower highs). Lows are the mirror. The mark is drawn on that
+ * candle, `n` bars back.
+ */
+export function detectWilliamsFractals(
+  bars: readonly FractalBar[],
+  periods: number,
+): FractalMarker[] {
+  const n = Math.max(2, Math.min(50, Math.floor(periods)));
+  const out: FractalMarker[] = [];
+  if (bars.length < n * 2 + 1) return out;
+
+  const sideOk = (index: number, newerStrict: (price: number, other: number) => boolean, olderLoose: (price: number, other: number) => boolean, olderStrict: (price: number, other: number) => boolean, priceOf: (bar: FractalBar) => number): boolean => {
+    const price = priceOf(bars[index]!);
+    for (let i = 1; i <= n; i += 1) {
+      if (!newerStrict(price, priceOf(bars[index + i]!))) return false;
+    }
+    for (let equalBars = 0; equalBars <= 4; equalBars += 1) {
+      if (index - (n + equalBars) < 0) continue;
+      let ok = true;
+      for (let j = 1; j <= equalBars; j += 1) {
+        if (!olderLoose(price, priceOf(bars[index - j]!))) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      for (let i = 1; i <= n; i += 1) {
+        if (!olderStrict(price, priceOf(bars[index - equalBars - i]!))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  };
+
+  for (let index = n; index < bars.length - n; index += 1) {
+    const bar = bars[index]!;
+    const high = sideOk(
+      index,
+      (price, other) => other < price,
+      (price, other) => other <= price,
+      (price, other) => other < price,
+      (item) => item.high,
+    );
+    const low = sideOk(
+      index,
+      (price, other) => other > price,
+      (price, other) => other >= price,
+      (price, other) => other > price,
+      (item) => item.low,
+    );
+    if (high) out.push({ kind: "high", index, time: bar.time, price: bar.high, scale: n });
+    if (low) out.push({ kind: "low", index, time: bar.time, price: bar.low, scale: n });
+  }
+  return out;
+}
+
+/** Strict swing fractal at one period width. Used by the Forge fractal study. */
 export function detectFractalsAtScale(
   bars: readonly FractalBar[],
   periods: number,
