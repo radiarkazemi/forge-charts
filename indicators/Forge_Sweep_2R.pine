@@ -30,6 +30,18 @@
 //     (ICT_London_Sweep.pine) only approached 70% by aiming at 0.8R inside
 //     two weekdays.
 //
+// Forge chart history, 2025 and 2026 only (scripts/forgechart-real-bars-results.json):
+//   * Minute bars before September 2026 are mostly a reconstructed
+//     open-to-low-to-high-to-close path, not prints. A wide-bar continuation
+//     won about 74% on that path and about 30% after those hours were removed.
+//   * Real hourly gold, 16 January 2025 through 2 December 2026: a limit
+//     70% of the way back won 54.1% in 2025 (205 trades) and 50.0% in 2026
+//     (210 trades), under one fill a day.
+//   * Real 5-minute gold from 20 August 2026: that limit won 51.2% on 430
+//     trades. The wide-bar continuation won about 30%, in line with an entry
+//     that has no setup. Silver, Dow, and Nasdaq on the same feed did not
+//     clear 70% either.
+//
 // Set the spread input to the market you chart: gold 0.30, silver 0.03,
 // Dow 2 points, Nasdaq-100 1.5 points. The Python test charges that spread
 // on the limit. This strategy stores it on the order the same way.
