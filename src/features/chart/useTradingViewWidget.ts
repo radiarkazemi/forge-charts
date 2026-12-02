@@ -33,6 +33,7 @@ import {
 import { mountIndicatorsIntercept } from "./indicators-intercept";
 import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
+import { favoritesForThisSite } from "./forge-indicators-catalog";
 import {
   DEFAULT_FAVORITE_INDICATORS,
   DRAWINGS_UPDATED_EVENT,
@@ -693,12 +694,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               if (raw) {
                 try {
                   const parsed = JSON.parse(raw) as unknown;
-                  if (Array.isArray(parsed) && parsed.length) return parsed.map((item) => String(item));
+                  if (Array.isArray(parsed) && parsed.length) {
+                    return favoritesForThisSite(parsed.map((item) => String(item)));
+                  }
                 } catch {
                   /* use defaults */
                 }
               }
-              return [...DEFAULT_FAVORITE_INDICATORS];
+              return favoritesForThisSite([...DEFAULT_FAVORITE_INDICATORS]);
             },
             getStudyTemplates: () => layouts.getAllStudyTemplates(),
             onSaveStudyTemplate: (name) => {

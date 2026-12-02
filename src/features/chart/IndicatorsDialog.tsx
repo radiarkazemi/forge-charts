@@ -25,7 +25,7 @@ import { useServices } from "@/app/use-services";
 import type { UiLanguage } from "@/application";
 import { useStore } from "@/shared/hooks/useStore";
 import {
-  ALL_INDICATORS,
+  indicatorsForThisSite,
   type ForgeIndicatorEntry,
   type IndicatorNavId,
 } from "./forge-indicators-catalog";
@@ -203,7 +203,7 @@ export function IndicatorsDialog({ open, onClose }: IndicatorsDialogProps) {
   const q = query.trim().toLowerCase();
 
   const filtered = useMemo(
-    () => ALL_INDICATORS.filter((e) => filterForNav(nav, e, q)),
+    () => indicatorsForThisSite().filter((e) => filterForNav(nav, e, q)),
     [nav, q],
   );
 

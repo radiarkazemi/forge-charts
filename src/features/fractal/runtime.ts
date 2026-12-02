@@ -8,6 +8,7 @@
  */
 
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
+import { barStepSeconds, candleCenterTime, pinTextOnPoint } from "@/features/chart/candle-anchor";
 import {
   DEFAULT_STRUCTURE_SCALES,
   resolveStructureScales,
@@ -66,7 +67,7 @@ export const FRACTAL_DEFAULTS: FractalInputs = {
   highColor: "#26a69a",
   lowColor: "#ef5350",
   fontSize: 13,
-  offsetAtr: 0.15,
+  offsetAtr: 0,
   atrLen: 14,
   maxMarkers: 250,
 };
@@ -182,13 +183,18 @@ export function detectFractals(
   return [...byKey.values()].sort((a, b) => a.index - b.index);
 }
 
-function offsetPrice(
-  bars: readonly FractalBar[],
-  marker: FractalMarker,
-  inputs: FractalInputs,
-): number {
+/** Saved charts used 0.15 ATR, which floated the mark off the wick. */
+export function markerOffsetAtr(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  if (Math.abs(raw - 0.15) < 1e-6) return 0;
+  return Math.min(5, raw);
+}
+
+function markerPrice(bars: readonly FractalBar[], marker: FractalMarker, inputs: FractalInputs): number {
+  const gap = markerOffsetAtr(inputs.offsetAtr);
+  if (gap <= 0) return marker.price;
   const atr = atrAt(bars, marker.index, inputs.atrLen);
-  const off = Math.max(0, inputs.offsetAtr) * atr;
+  const off = gap * atr;
   return marker.kind === "high" ? marker.price + off : marker.price - off;
 }
 
@@ -202,6 +208,9 @@ export function fractalDrawCmds(
   const highText = (inputs.highLabel || "H").slice(0, 8);
   const lowText = (inputs.lowLabel || "L").slice(0, 8);
   const baseFont = Math.max(8, Math.min(28, Math.floor(inputs.fontSize)));
+  const step = barStepSeconds(bars);
+  const centerAt = (index: number, fallback: number) =>
+    index >= 0 && index < bars.length ? candleCenterTime(bars, index, step) : fallback;
   const scales = resolveStructureScales({
     smartScales: inputs.smartScales,
     scalesText: inputs.scalesText,
@@ -212,19 +221,20 @@ export function fractalDrawCmds(
     if (m.kind === "high" && !inputs.showHighs) continue;
     if (m.kind === "low" && !inputs.showLows) continue;
 
-    const price = offsetPrice(bars, m, inputs);
+    const price = markerPrice(bars, m, inputs);
+    const time = centerAt(m.index, m.time);
     const color = m.kind === "high" ? inputs.highColor : inputs.lowColor;
     const label = m.kind === "high" ? highText : lowText;
     const dir: 1 | -1 = m.kind === "high" ? -1 : 1;
     const fontSize = scaleFontSize(baseFont, scaleStrength(m.scale ?? inputs.periods, scales));
 
     if (mode === 1 || mode === 2) {
-      cmds.push({ kind: "arrow", dir, t1: m.time, p1: price, color });
+      cmds.push({ kind: "arrow", dir, t1: time, p1: price, color });
     }
     if (mode === 0 || mode === 2 || mode === 5) {
       cmds.push({
         kind: "label",
-        t1: m.time,
+        t1: time,
         p1: price,
         text: label,
         color: mode === 5 ? "#ffffff" : color,
@@ -236,7 +246,7 @@ export function fractalDrawCmds(
     if (mode === 3) {
       cmds.push({
         kind: "label",
-        t1: m.time,
+        t1: time,
         p1: price,
         text: m.kind === "high" ? "▼" : "▲",
         color,
@@ -245,7 +255,7 @@ export function fractalDrawCmds(
       });
     }
     if (mode === 4) {
-      cmds.push({ kind: "dot", t1: m.time, p1: price, color, fontSize });
+      cmds.push({ kind: "dot", t1: time, p1: price, color, fontSize });
     }
   }
 
@@ -309,7 +319,10 @@ export async function paintFractal(
             },
           },
         );
-        if (id) ids.push(id);
+        if (id) {
+          pinTextOnPoint(chart, id);
+          ids.push(id);
+        }
       } else if (cmd.kind === "dot") {
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
@@ -322,10 +335,15 @@ export async function paintFractal(
               fontsize: cmd.fontSize,
               fillBackground: false,
               drawBorder: false,
+              horzLabelsAlign: "center",
+              vertLabelsAlign: "middle",
             },
           },
         );
-        if (id) ids.push(id);
+        if (id) {
+          pinTextOnPoint(chart, id);
+          ids.push(id);
+        }
       }
     } catch {
       /* skip */

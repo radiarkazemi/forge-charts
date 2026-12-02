@@ -7,7 +7,10 @@ import { BOS_MSS_STUDY_ID, BOS_MSS_STUDY_NAME } from "./bos-mss-indicator";
 import { OB_CISD_STUDY_ID, OB_CISD_STUDY_NAME } from "./order-block-cisd-indicator";
 import { IFVG_BPR_STUDY_ID, IFVG_BPR_STUDY_NAME } from "./ifvg-bpr-indicator";
 import { DEALING_RANGES_STUDY_ID, DEALING_RANGES_STUDY_NAME } from "./dealing-ranges-indicator";
+import { isDevSite } from "@/dev-site";
 import { FRACTAL_IGOR_STUDY_ID, FRACTAL_IGOR_STUDY_NAME } from "./fractal-igor-indicator";
+import { WILLIAMS_FRACTALS_STUDY_ID, WILLIAMS_FRACTALS_STUDY_NAME } from "./williams-fractals-indicator";
+import { ZIGZAG_STUDY_ID, ZIGZAG_STUDY_NAME } from "./zigzag-indicator";
 import { CERTAINTY_STUDY_ID, CERTAINTY_STUDY_NAME } from "./forge-certainty-indicator";
 import { FTA_STUDY_ID, FTA_STUDY_NAME } from "./forge-trading-assistant-indicator";
 import { HTF_CANDLES_STUDY_ID, HTF_CANDLES_STUDY_NAME } from "./htf-candles-indicator";
@@ -123,10 +126,10 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
   },
   {
     id: "builtin-williams-fractal",
-    name: "Williams Fractal",
-    studyId: "Williams Fractal",
+    name: WILLIAMS_FRACTALS_STUDY_NAME,
+    studyId: WILLIAMS_FRACTALS_STUDY_ID,
     author: "Forge",
-    shortDescription: "Williams fractal markers",
+    shortDescription: "Williams fractal up and down marks on the pivot candle",
     tags: ["fractal", "williams", "technicals"],
     favorite: false,
     usesLabel: "—",
@@ -420,10 +423,10 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
   },
   {
     id: "builtin-zigzag",
-    name: "Zig Zag",
-    studyId: "Zig Zag",
+    name: ZIGZAG_STUDY_NAME,
+    studyId: ZIGZAG_STUDY_ID,
     author: "Forge",
-    shortDescription: "Zig Zag",
+    shortDescription: "Zigzag reversals, projected pivot, price and volume",
     tags: ["zigzag", "swing", "technicals"],
     favorite: false,
     usesLabel: "—",
@@ -636,3 +639,17 @@ export const ALL_INDICATORS: readonly ForgeIndicatorEntry[] = [
   ...FORGE_INDICATORS,
   ...BUILTIN_INDICATORS,
 ];
+
+const HIDDEN_ON_PRODUCT = new Set(["forge-fractal-time", "forge-sweep-setup"]);
+const HIDDEN_FAVORITE_NAMES = new Set(["Fractal Time Alignment", "NY Sweep Setup"]);
+
+/** Product charts hide Fractal Time Alignment and NY Sweep Setup. Dev keeps both. */
+export function indicatorsForThisSite(): readonly ForgeIndicatorEntry[] {
+  if (isDevSite()) return ALL_INDICATORS;
+  return ALL_INDICATORS.filter((entry) => !HIDDEN_ON_PRODUCT.has(entry.id));
+}
+
+export function favoritesForThisSite(names: readonly string[]): string[] {
+  if (isDevSite()) return [...names];
+  return names.filter((name) => !HIDDEN_FAVORITE_NAMES.has(name));
+}
