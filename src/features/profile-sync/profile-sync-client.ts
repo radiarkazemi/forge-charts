@@ -28,6 +28,7 @@ import {
 
 const SYNC_KEY_SESSION = "forge.profile.syncKey.v1";
 const ACCOUNT_KEY_SESSION = "forge.profile.accountKey.v1";
+const USERNAME_SESSION = "forge.profile.username.v1";
 const CREDS_LOCAL = "forge.profile.syncCreds.v1";
 const SIGNED_OUT_KEY = "forge.auth.signedOut.v1";
 
@@ -63,15 +64,24 @@ function rememberCreds(creds: ProfileSyncCredentials | null): void {
   }
 }
 
+function readProfileUsername(): string {
+  try {
+    return (sessionStorage.getItem(USERNAME_SESSION) || "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 function validCreds(syncKey: string, accountKey: string): ProfileSyncCredentials | null {
   if (syncKey.length === 64 && accountKey.length === 64) return { syncKey, accountKey };
   return null;
 }
 
-export function storeSyncCredentials(creds: ProfileSyncCredentials): void {
+export function storeSyncCredentials(creds: ProfileSyncCredentials, username?: string): void {
   try {
     sessionStorage.setItem(SYNC_KEY_SESSION, creds.syncKey);
     sessionStorage.setItem(ACCOUNT_KEY_SESSION, creds.accountKey);
+    if (username?.trim()) sessionStorage.setItem(USERNAME_SESSION, username.trim().toLowerCase());
   } catch {
     /* private mode */
   }
@@ -83,6 +93,7 @@ export function clearSyncCredentials(): void {
   try {
     sessionStorage.removeItem(SYNC_KEY_SESSION);
     sessionStorage.removeItem(ACCOUNT_KEY_SESSION);
+    sessionStorage.removeItem(USERNAME_SESSION);
   } catch {
     /* ignore */
   }
@@ -240,6 +251,9 @@ async function pushRemote(
       accountKey: creds.accountKey,
       updatedAt,
       payload,
+      // Lets the owner directory name this profile. The server keeps it only
+      // when it hashes to accountKey. The password is not sent.
+      ...(readProfileUsername() ? { username: readProfileUsername() } : {}),
     }),
   });
   if (res.status === 409) {

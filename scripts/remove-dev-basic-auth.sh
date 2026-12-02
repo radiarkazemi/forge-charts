@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Remove the browser password (auth_basic) from the product nginx.
-# Does not upload charts, assets, or any other site file.
+# Remove the browser password (auth_basic) from the development chart on the
+# product nginx. /dev/ and /team/ then use the Forge account list in the admin
+# panel. Does not upload charts, assets, or any other site file.
 set -euo pipefail
 
 HOST="${VPS_HOST:-185.222.0.116}"
@@ -21,11 +22,11 @@ fi
 set -euo pipefail
 python3 - << 'PY'
 from pathlib import Path
-root = Path("/etc/nginx")
+root = Path("/etc/nginx/snippets")
 backup = Path("/root/nginx-auth-backup")
 backup.mkdir(parents=True, exist_ok=True)
 changed = []
-for path in root.rglob("*"):
+for path in root.glob("forge-dev.conf"):
     if not path.is_file():
         continue
     try:
