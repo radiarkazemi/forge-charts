@@ -22,6 +22,7 @@ import AutoGraphIcon from "@mui/icons-material/AutoGraph";
 import WhatshotIcon from "@mui/icons-material/Whatshot";
 import EmojiEventsIcon from "@mui/icons-material/EmojiEvents";
 import { useServices } from "@/app/use-services";
+import { isDevSite } from "@/dev-site";
 import type { UiLanguage } from "@/application";
 import { useStore } from "@/shared/hooks/useStore";
 import {
@@ -181,7 +182,7 @@ export function IndicatorsDialog({ open, onClose }: IndicatorsDialogProps) {
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setNav("favorites");
+    setNav(isDevSite() ? "favorites" : "technicals");
     document.body.classList.add("forge-indicators-picker-open");
     try {
       const iframe = document.querySelector("iframe") as HTMLIFrameElement | null;
@@ -327,7 +328,10 @@ export function IndicatorsDialog({ open, onClose }: IndicatorsDialogProps) {
             px: 1,
           }}
         >
-          {NAV_GROUPS[language].map((group) => (
+          {NAV_GROUPS[language].map((group) => {
+            const items = isDevSite() ? group.items : group.items.filter((item) => item.id !== "myScripts");
+            if (!items.length) return null;
+            return (
             <Box key={group.heading} sx={{ mb: 1.5 }}>
               <Typography
                 sx={{
@@ -342,7 +346,7 @@ export function IndicatorsDialog({ open, onClose }: IndicatorsDialogProps) {
               >
                 {group.heading}
               </Typography>
-              {group.items.map((item) => {
+              {items.map((item) => {
                 const active = nav === item.id;
                 return (
                   <Box
@@ -375,7 +379,8 @@ export function IndicatorsDialog({ open, onClose }: IndicatorsDialogProps) {
                 );
               })}
             </Box>
-          ))}
+            );
+          })}
           <Box
             component="button"
             type="button"

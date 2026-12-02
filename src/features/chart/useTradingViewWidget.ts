@@ -33,6 +33,7 @@ import {
 import { mountIndicatorsIntercept } from "./indicators-intercept";
 import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
+import { isDevSite } from "@/dev-site";
 import { favoritesForThisSite } from "./forge-indicators-catalog";
 import {
   DEFAULT_FAVORITE_INDICATORS,
@@ -296,6 +297,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           chart.onIntervalChanged().subscribe(null, () => controller.restoreAutoScale());
         } catch {
           /* ignore */
+        }
+        if (!isDevSite()) {
+          const stripVip = () => controller.removeProductVipStudies();
+          stripVip();
+          window.setTimeout(stripVip, 600);
+          try {
+            widget.subscribe("study_event", () => stripVip());
+          } catch {
+            /* study events unavailable */
+          }
         }
         onWidgetReady(widget);
         // Bottom-left Forge mark inside the chart pane (TV / Faraz logo slot).

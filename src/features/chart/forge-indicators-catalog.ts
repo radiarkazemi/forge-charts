@@ -640,16 +640,28 @@ export const ALL_INDICATORS: readonly ForgeIndicatorEntry[] = [
   ...BUILTIN_INDICATORS,
 ];
 
-const HIDDEN_ON_PRODUCT = new Set(["forge-fractal-time", "forge-sweep-setup"]);
-const HIDDEN_FAVORITE_NAMES = new Set(["Fractal Time Alignment", "NY Sweep Setup"]);
+const VIP_KEYS = new Set(
+  FORGE_INDICATORS.flatMap((entry) => [
+    entry.id.toLowerCase(),
+    entry.name.toLowerCase(),
+    entry.studyId.toLowerCase(),
+    (entry.studyId.split("@")[0] ?? "").toLowerCase(),
+  ]),
+);
 
-/** Product charts hide Fractal Time Alignment and NY Sweep Setup. Dev keeps both. */
+/** True for a Forge VIP study name, catalog id, or metainfo id. */
+export function isVipForgeIndicator(name: string): boolean {
+  const key = name.trim().toLowerCase();
+  return key.length > 0 && VIP_KEYS.has(key);
+}
+
+/** Product charts have no Forge VIP studies. Dev and team keep the full set. */
 export function indicatorsForThisSite(): readonly ForgeIndicatorEntry[] {
   if (isDevSite()) return ALL_INDICATORS;
-  return ALL_INDICATORS.filter((entry) => !HIDDEN_ON_PRODUCT.has(entry.id));
+  return ALL_INDICATORS.filter((entry) => entry.section !== "forge");
 }
 
 export function favoritesForThisSite(names: readonly string[]): string[] {
   if (isDevSite()) return [...names];
-  return names.filter((name) => !HIDDEN_FAVORITE_NAMES.has(name));
+  return names.filter((name) => !isVipForgeIndicator(name));
 }

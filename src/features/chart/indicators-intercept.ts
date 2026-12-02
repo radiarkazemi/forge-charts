@@ -8,6 +8,7 @@
  */
 
 import type { IChartingLibraryWidget } from "@/infrastructure/tradingview";
+import { isDevSite } from "@/dev-site";
 import { indicatorsForThisSite, type ForgeIndicatorEntry } from "./forge-indicators-catalog";
 
 const ROOT_ID = "forge-indicators-overlay";
@@ -456,7 +457,12 @@ function coverPhoneViewport(doc: Document, root: HTMLElement): void {
 }
 
 function navButtons(groups: typeof DESKTOP_GROUPS, active: NavId | null, chevron: boolean): string {
-  return groups
+  const visible = isDevSite()
+    ? groups
+    : groups
+        .map((group) => ({ ...group, items: group.items.filter((item) => item.id !== "myScripts") }))
+        .filter((group) => group.items.length > 0);
+  return visible
     .map(
       (group) =>
         `<div class="fi-side-h">${group.heading}</div>` +
@@ -590,7 +596,7 @@ function openOverlay(doc: Document, widget: IChartingLibraryWidget): void {
 }
 
 function openDesktopOverlay(doc: Document, widget: IChartingLibraryWidget, root: HTMLElement): void {
-  let nav: NavId = "myScripts";
+  let nav: NavId = isDevSite() ? "myScripts" : "technicals";
   let query = "";
 
   root.innerHTML = `
@@ -601,7 +607,7 @@ function openDesktopOverlay(doc: Document, widget: IChartingLibraryWidget, root:
       </div>
       <div class="fi-body">
         <div class="fi-side">
-          ${navButtons(DESKTOP_GROUPS, "myScripts", false)}
+          ${navButtons(DESKTOP_GROUPS, isDevSite() ? "myScripts" : "technicals", false)}
           <div class="fi-foot"><button type="button" class="fi-full">Full library…</button></div>
         </div>
         <div class="fi-main">
