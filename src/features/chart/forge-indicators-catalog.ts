@@ -462,8 +462,8 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     name: FRACTAL_TIME_STUDY_NAME,
     studyId: FRACTAL_TIME_STUDY_ID,
     author: "Forge VIP",
-    shortDescription: "ICT Time & Fractals · C1–C6 · Phase Match · macros",
-    tags: ["fractal", "time", "alignment", "phase", "match", "ny", "ict", "c1", "fta"],
+    shortDescription: "Handbook season, sessions, and macros",
+    tags: ["fractal", "time", "season", "session", "macro", "ny", "ict", "asia", "london"],
     favorite: true,
     usesLabel: "Forge VIP",
     section: "forge",
@@ -651,6 +651,7 @@ const VIP_KEYS = new Set(
     (entry.studyId.split("@")[0] ?? "").toLowerCase(),
   ]),
 );
+VIP_KEYS.add("fractal time alignment");
 
 const PINNED_FAVORITES = [WILLIAMS_FRACTALS_STUDY_NAME, ZIGZAG_STUDY_NAME];
 
