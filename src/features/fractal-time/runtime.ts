@@ -35,11 +35,28 @@ export type FractalTimeDashboardRow = {
   tone: "good" | "warn" | "muted" | "info";
 };
 
+export type FractalTimeClock = {
+  zone: string;
+  time: string;
+};
+
+export type FractalTimeWindow = {
+  name: string;
+  ny: string;
+  tehran: string;
+  role: string;
+  active: boolean;
+  color: string;
+};
+
 export type FractalTimeDashboardState = {
   title: string;
   subtitle: string;
   aligned: boolean;
   rows: FractalTimeDashboardRow[];
+  clocks: FractalTimeClock[];
+  killzones: FractalTimeWindow[];
+  macros: FractalTimeWindow[];
 };
 
 let dash: FractalTimeDashboardState | null = null;
@@ -69,13 +86,40 @@ function rgba(hex: string, a: number): string {
 
 const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
 
-export function formatTehran(timeSec: number): string {
+export function formatZone(timeSec: number, timeZone: string): string {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Tehran",
+    timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   }).format(new Date(timeSec * 1000));
+}
+
+export function formatTehran(timeSec: number): string {
+  return formatZone(timeSec, "Asia/Tehran");
+}
+
+const CLOCKS = [
+  { zone: "New York", timeZone: "America/New_York" },
+  { zone: "Tehran", timeZone: "Asia/Tehran" },
+  { zone: "London", timeZone: "Europe/London" },
+  { zone: "Tokyo", timeZone: "Asia/Tokyo" },
+] as const;
+
+function hm(minute: number): string {
+  const m = ((minute % (24 * 60)) + 24 * 60) % (24 * 60);
+  return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+}
+
+function nyRange(start: number, end: number): string {
+  return `${hm(start)}–${hm(end >= 24 * 60 ? 0 : end)}`;
+}
+
+function tehranRange(dateSec: number, start: number, end: number, previousDay: boolean): string {
+  const host = previousDay ? addDays(dateSec, -1) : dateSec;
+  const t1 = nyWallToUtc(host, start);
+  const t2 = nyWallToUtc(host, end >= 24 * 60 ? 24 * 60 : end);
+  return `${formatTehran(t1)}–${formatTehran(t2)}`;
 }
 
 export type IctTimeResult = {
@@ -191,6 +235,7 @@ export function computeIctTimeDraws(
           }
           if (!Number.isFinite(high) || high <= low) continue;
           const color = sessionColor(session.name, options);
+          const range = nyRange(session.start, session.end);
           cmds.push({
             kind: "rect",
             t1,
@@ -201,13 +246,20 @@ export function computeIctTimeDraws(
             fill: rgba(color, 0.14),
             text: session.name,
           });
-          cmds.push({ kind: "label", t1: t2, p1: high, color, text: `${session.name} H`, vAlign: "bottom", fontSize: 11 });
+          cmds.push({ kind: "label", t1, p1: high, color, text: `${session.name} KZ ${range}`, vAlign: "bottom", fontSize: 11 });
           cmds.push({ kind: "label", t1: t2, p1: low, color, text: `${session.name} L`, vAlign: "top", fontSize: 11 });
         }
       }
       if (options.showMacros && step <= 15 * 60) {
         for (const macro of MACROS) {
           const t1 = nyWallToUtc(date, macro.start);
+          const t2 = nyWallToUtc(date, macro.end);
+          const range = nyRange(macro.start, macro.end);
+          let high = -Infinity;
+          for (const bar of bars) {
+            if (bar.time + step <= t1 || bar.time >= t2) continue;
+            if (bar.high > high) high = bar.high;
+          }
           cmds.push({
             kind: "vline",
             t1,
@@ -215,8 +267,19 @@ export function computeIctTimeDraws(
             color: options.macroColor,
             width: 1,
             style: "dashed",
-            text: macro.name,
+            text: `${macro.name} ${range}`,
           });
+          if (Number.isFinite(high)) {
+            cmds.push({
+              kind: "label",
+              t1,
+              p1: high,
+              color: options.macroColor,
+              text: `${range} ${macro.job}`,
+              vAlign: "bottom",
+              fontSize: 11,
+            });
+          }
         }
       }
     }
@@ -233,7 +296,28 @@ export function computeIctTimeDraws(
     { layer: "Macro", current: activeMacro(minute), status: "27 min / 20 min", tone: activeMacro(minute).startsWith("Outside") ? "muted" : "warn" },
     { layer: "Power of 3", current: "3 · 9 · 27 · 81 · 243", status: "27, not 26", tone: "info" },
   ];
-  const clock = `${pad(ny.hour)}:${pad(ny.minute)} NY${options.showTehran ? ` · ${formatTehran(last)} Tehran` : ""}`;
+  const clocks = CLOCKS.filter((clock) => options.showTehran || clock.zone !== "Tehran").map((clock) => ({
+    zone: clock.zone,
+    time: formatZone(last, clock.timeZone),
+  }));
+  const killzones: FractalTimeWindow[] = SESSIONS.map((session) => ({
+    name: session.name,
+    ny: nyRange(session.start, session.end),
+    tehran: options.showTehran ? tehranRange(today, session.start, session.end, session.previousDay) : "",
+    role: session.role,
+    active: inWindow(minute, session.start, session.end),
+    color: sessionColor(session.name, options),
+  }));
+  const macros: FractalTimeWindow[] = MACROS.map((macro) => ({
+    name: macro.name,
+    ny: nyRange(macro.start, macro.end),
+    tehran: options.showTehran ? tehranRange(today, macro.start, macro.end, false) : "",
+    role: macro.job,
+    active: inWindow(minute, macro.start, macro.end),
+    color: options.macroColor,
+  }));
+  const clock = clocks.map((item) => `${item.time} ${item.zone}`).join(" · ");
+  const empty = { title: "Time Fractal Season", subtitle: clock, aligned: false, rows: [] as FractalTimeDashboardRow[], clocks: [] as FractalTimeClock[], killzones: [] as FractalTimeWindow[], macros: [] as FractalTimeWindow[] };
   const capped = cmds.length > 800 ? cmds.slice(-800) : cmds;
   return {
     cmds: options.showDashboard || options.showSessions || options.showMacros ? capped : [],
@@ -243,7 +327,10 @@ export function computeIctTimeDraws(
           subtitle: clock,
           aligned: !activeMacro(minute).startsWith("Outside") && ny.weekday >= 1 && ny.weekday <= 5,
           rows,
+          clocks,
+          killzones,
+          macros,
         }
-      : { title: "Time Fractal Season", subtitle: clock, aligned: false, rows: [] },
+      : empty,
   };
 }
