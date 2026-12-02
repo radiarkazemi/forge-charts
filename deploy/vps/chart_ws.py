@@ -21,14 +21,21 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import websockets
 from aiohttp import web
 from pymongo import MongoClient
 from websockets.server import WebSocketServerProtocol
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+from broker_session import ny_session_bucket, resolve_session, session_applies
 
 LOG = logging.getLogger("cp_fetcher.chart_ws")
 
@@ -164,15 +171,25 @@ def close_to_open(close_sec: int, step: int) -> int:
     return ((int(close_sec) - 1) // step) * step
 
 
-def aggregate(bars: list[list[float]], group: int, step: int) -> list[list[float]]:
+def aggregate(
+    bars: list[list[float]],
+    group: int,
+    step: int,
+    session_open: int | None = None,
+) -> list[list[float]]:
     if group <= 1 or not bars:
         return bars
     bucket = step * group
+    use_session = session_applies(bucket, session_open)
     out: list[list[float]] = []
     cur: list[float] | None = None
     bucket_start = -1
     for t, o, h, l, c, v in bars:
-        start = int(t // bucket) * bucket
+        start = (
+            ny_session_bucket(int(t), bucket, int(session_open))
+            if use_session and session_open is not None
+            else int(t // bucket) * bucket
+        )
         if cur is None or start != bucket_start:
             if cur is not None:
                 out.append(cur)
@@ -335,14 +352,24 @@ class PriceHub:
             bars = collect(before_id(start - pad, parent) or "", start)
         return bars
 
-    def read_forming_bar(self, symbol: str, parent: str, group: int, label: str) -> dict[str, Any] | None:
+    def read_forming_bar(
+        self,
+        symbol: str,
+        parent: str,
+        group: int,
+        label: str,
+        session_open: int | None = None,
+    ) -> dict[str, Any] | None:
         """Build the current (possibly multi-parent) forming candle for a derived TF."""
         live = self.read_parent_last(symbol, parent)
         if not live:
             return None
         parent_step = STEP_SEC[parent]
         target_step = parent_step * max(1, group)
-        bucket = (live["open"] // target_step) * target_step
+        if session_applies(target_step, session_open) and session_open is not None:
+            bucket = ny_session_bucket(int(live["open"]), target_step, session_open)
+        else:
+            bucket = (live["open"] // target_step) * target_step
 
         if group <= 1:
             return {
@@ -460,8 +487,9 @@ class PriceHub:
         limit: int,
         group: int,
         before: int | None = None,
+        session_open: int | None = None,
     ) -> dict[str, Any]:
-        cache_key = f"{symbol}|{parent}|{limit}|{group}|{before or 0}"
+        cache_key = f"{symbol}|{parent}|{limit}|{group}|{before or 0}|s{session_open if session_open is not None else '-'}"
         now = time.time()
         hit = self._cache.get(cache_key)
         if hit and now - hit[0] <= CACHE_TTL:
@@ -499,7 +527,7 @@ class PriceHub:
         need = max(limit, limit * max(group, 1))
         bars = self._backfill_from_coarser(symbol, parent, bars, need, before)
         if group > 1:
-            bars = aggregate(bars, group, step)
+            bars = aggregate(bars, group, step, session_open)
             if before:
                 bars = [b for b in bars if b[0] < before]
             if len(bars) > limit:
@@ -690,13 +718,15 @@ async def handle(ws: WebSocketServerProtocol) -> None:
                 if not symbol:
                     await ws.send(json.dumps({"type": "error", "detail": "symbol required"}))
                     continue
+                session_open = resolve_session(msg.get("session"), symbol)
                 hub.subs[ws] = {
                     "symbol": symbol,
                     "parent": parent,
                     "group": group,
                     "label": label,
+                    "session": session_open,
                 }
-                bar = hub.read_forming_bar(symbol, parent, group, label)
+                bar = hub.read_forming_bar(symbol, parent, group, label, session_open)
                 await ws.send(
                     json.dumps(
                         {
@@ -727,25 +757,31 @@ async def handle(ws: WebSocketServerProtocol) -> None:
 
 
 async def broadcaster() -> None:
-    last_payload: dict[tuple[str, str, int], str] = {}
+    last_payload: dict[tuple, str] = {}
     while True:
         await asyncio.sleep(POLL_SEC)
-        targets: dict[tuple[str, str, int, str], list[WebSocketServerProtocol]] = {}
+        targets: dict[tuple, list[WebSocketServerProtocol]] = {}
         for ws, sub in list(hub.subs.items()):
             if not sub:
                 continue
-            key = (sub["symbol"], sub["parent"], int(sub["group"]), str(sub["label"]))
+            key = (
+                sub["symbol"],
+                sub["parent"],
+                int(sub["group"]),
+                str(sub["label"]),
+                sub.get("session"),
+            )
             targets.setdefault(key, []).append(ws)
-        for (symbol, parent, group, label), sockets in targets.items():
+        for (symbol, parent, group, label, session_open), sockets in targets.items():
             try:
-                bar = hub.read_forming_bar(symbol, parent, group, label)
+                bar = hub.read_forming_bar(symbol, parent, group, label, session_open)
             except Exception:
                 LOG.exception("mongo read failed %s %s x%s", symbol, parent, group)
                 continue
             if not bar:
                 continue
             payload = json.dumps(bar, separators=(",", ":"))
-            cache_key = (symbol, parent, group)
+            cache_key = (symbol, parent, group, session_open)
             if last_payload.get(cache_key) == payload:
                 continue
             last_payload[cache_key] = payload
@@ -850,6 +886,7 @@ async def http_history(request: web.Request) -> web.Response:
             before = None
     limit = max(1, min(limit, MAX_HISTORY_LIMIT))
     group = max(1, min(group, 720))
+    session_open = resolve_session(request.query.get("session"), symbol)
     if not symbol:
         return web.json_response({"detail": "symbol required"}, status=400)
     try:
@@ -857,7 +894,9 @@ async def http_history(request: web.Request) -> web.Response:
     except asyncio.TimeoutError:
         return web.json_response({"detail": "history busy"}, status=503)
     try:
-        payload = await asyncio.to_thread(hub.read_history, symbol, parent, limit, group, before)
+        payload = await asyncio.to_thread(
+            hub.read_history, symbol, parent, limit, group, before, session_open
+        )
     except Exception as exc:
         LOG.exception("history failed")
         _HIST_SEM.release()

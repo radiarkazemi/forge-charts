@@ -1,5 +1,6 @@
 import { intervalSeconds, parseInterval, type Bar, type BarRange, type Interval } from "@/domain";
 import { buildUrl, fetchJson } from "../http/fetch-json";
+import { aggregateSessionBars, onSessionGrid } from "./broker-session";
 import { historyFetchLimit, historyTimeoutMs } from "./history-page";
 
 /** VPS cp_fetcher chart_ws HTTP (nginx `/crypto-chart/` → :8003). */
@@ -137,7 +138,7 @@ export async function fetchCpChartHistory(
   apiSymbol: string,
   interval: Interval,
   range: BarRange,
-  options?: { readonly fxSession?: boolean },
+  options?: { readonly fxSession?: boolean; readonly sessionOpen?: number },
 ): Promise<Bar[]> {
   const plan = mongoHistoryPlan(interval);
   if (!plan) throw new Error(`cp-chart-history: unsupported interval ${interval}`);
@@ -147,6 +148,8 @@ export async function fetchCpChartHistory(
 
   // Pass TV interval so the server can resolve parent+group (and still accept explicit group).
   const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+  const sessionOpen = options?.sessionOpen;
+  const sessionStep = plan.timeframe === "1h" && plan.group > 1 && sessionOpen != null ? plan.group * 3600 : 0;
   const url = buildUrl(CHART_HISTORY_BASE, {
     symbol: apiSymbol.toLowerCase(),
     interval,
@@ -154,6 +157,7 @@ export async function fetchCpChartHistory(
     group: plan.group,
     limit,
     before: range.to > 0 ? range.to : undefined,
+    session: sessionStep > 0 ? sessionOpen : undefined,
   });
 
   const json = await fetchJson<ChartHistoryResponse>(url, {
@@ -166,6 +170,33 @@ export async function fetchCpChartHistory(
     .filter((b): b is Bar => b !== null)
     .filter((b) => b.time < before)
     .sort((a, b) => a.time - b.time);
+
+  // A history process that still rolls on UTC midnight returns bars whose open
+  // is not on this broker's grid. Rebuild those from the 1h series here.
+  if (sessionStep > 0 && sessionOpen != null && bars.length > 0 && !onSessionGrid(bars, sessionStep, sessionOpen)) {
+    const parentLimit = Math.min(8_000, Math.max(limit * plan.group, limit));
+    const parentUrl = buildUrl(CHART_HISTORY_BASE, {
+      symbol: apiSymbol.toLowerCase(),
+      interval: "60",
+      timeframe: "1h",
+      group: 1,
+      limit: parentLimit,
+      before: range.to > 0 ? range.to : undefined,
+    });
+    const parentJson = await fetchJson<ChartHistoryResponse>(parentUrl, {
+      timeoutMs: Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(parentLimit)),
+    });
+    if (!parentJson.detail) {
+      const parents = (parentJson.bars ?? [])
+        .map(parsePackedBar)
+        .filter((b): b is Bar => b !== null)
+        .filter((b) => b.time < before)
+        .sort((a, b) => a.time - b.time);
+      if (parents.length) {
+        bars = aggregateSessionBars(parents, sessionStep, sessionOpen).filter((b) => b.time < before);
+      }
+    }
+  }
 
   // FX/metals only. Snapping crypto (and equities) onto 22:00 UTC while the
   // live feed stays on midnight UTC painted a second daily candle.

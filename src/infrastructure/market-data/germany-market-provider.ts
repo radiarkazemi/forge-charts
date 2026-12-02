@@ -10,6 +10,7 @@ import {
 } from "./cp-chart-history";
 import { mergeSessionBars } from "./session-fill";
 import { aggregateBars, presentSecondBars } from "./synthesize-seconds";
+import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 /**
@@ -307,9 +308,15 @@ function applyTick(
   volumeDelta = 0,
   /** FX 1D must sit on 22:00 UTC — midnight floor invents a premature daily candle. */
   fxDaily = false,
+  /** 2H–12H broker session (NY open hour). Null keeps the UTC clock bucket. */
+  sessionOpen: number | null = null,
 ): Bar {
   const nowSec = Math.floor(Date.now() / 1000);
-  const wallBucket = fxDaily ? alignFxSessionDailyTime(nowSec) : alignTime(nowSec, step);
+  const wallBucket = fxDaily
+    ? alignFxSessionDailyTime(nowSec)
+    : sessionOpen != null
+      ? alignSessionBarTime(nowSec, step, sessionOpen)
+      : alignTime(nowSec, step);
   void tsSec;
   const vol = Math.max(0, volumeDelta);
   // Always the wall-clock forming bar. Quote `t` is often the previous period
@@ -620,6 +627,8 @@ interface CpHub {
   retry: ReturnType<typeof setTimeout> | null;
   symbol: string;
   interval: string;
+  /** NY session open hour for 2H–12H. Shared by every listener on this socket. */
+  session: number | null;
 }
 const cpHubs = new Map<string, CpHub>();
 
@@ -637,7 +646,14 @@ function connectCpHub(key: string, hub: CpHub): void {
   }
   hub.socket = socket;
   socket.onopen = () => {
-    socket.send(JSON.stringify({ op: "subscribe", symbol: hub.symbol, interval: hub.interval }));
+    socket.send(
+      JSON.stringify({
+        op: "subscribe",
+        symbol: hub.symbol,
+        interval: hub.interval,
+        ...(hub.session != null ? { session: hub.session } : {}),
+      }),
+    );
   };
   socket.onmessage = (event) => {
     try {
@@ -668,11 +684,23 @@ function connectCpHub(key: string, hub: CpHub): void {
   };
 }
 
-function openCpFetcherSocket(apiSymbol: string, interval: Interval, onBar: CpBarFn): Unsubscribe {
-  const key = `${apiSymbol}|${interval}`;
+function openCpFetcherSocket(
+  apiSymbol: string,
+  interval: Interval,
+  onBar: CpBarFn,
+  sessionOpen: number | null = null,
+): Unsubscribe {
+  const key = `${apiSymbol}|${interval}|${sessionOpen ?? ""}`;
   let hub = cpHubs.get(key);
   if (!hub) {
-    hub = { socket: null, listeners: new Set(), retry: null, symbol: apiSymbol, interval: String(interval) };
+    hub = {
+      socket: null,
+      listeners: new Set(),
+      retry: null,
+      symbol: apiSymbol,
+      interval: String(interval),
+      session: sessionOpen,
+    };
     cpHubs.set(key, hub);
     connectCpHub(key, hub);
   }
@@ -787,10 +815,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
       // locally in presentCandleSeries.
       // Gold history on Mongo still has the afternoon hole. That hole was drawn
       // as a flat line. The price API fills it from the minute series.
-      if (mongoHistoryPlan(interval) && route.kind !== "metal") {
+      // 2H–12H must use this broker's NY session, not a UTC midnight roll.
+      // Metals skip Mongo on 1H (that series had copied closes) but the same
+      // 1H parents are the source TradingView rolls into 4H.
+      const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+      if (mongoHistoryPlan(interval) && (route.kind !== "metal" || sessionOpen != null)) {
         try {
           bars = await fetchCpChartHistory(route.apiSymbol, interval, range, {
             fxSession: route.kind === "forex" || route.kind === "metal",
+            sessionOpen: sessionOpen ?? undefined,
           });
         } catch {
           bars = [];
@@ -800,11 +833,24 @@ export class GermanyMarketProvider implements MarketDataProvider {
       // then reads /ohlc/ so a timeframe switch still has candles.
       const nowSec = Math.floor(Date.now() / 1000);
       const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+      const trustedSession = sessionOpen != null && bars.length > 0 && !seriesIsFlat(bars);
       const needsRepair =
         (route.kind === "metal" || route.kind === "forex") &&
         unit === "minutes" &&
+        !trustedSession &&
         (bars.length === 0 || hasMidSessionHoles(bars, step) || seriesIsFlat(bars));
-      if (needsRepair) {
+      if (!trustedSession && sessionOpen != null && (bars.length === 0 || seriesIsFlat(bars))) {
+        const parents = await fetchOhlc(
+          route.apiSymbol,
+          route.exchange,
+          "60",
+          Math.min(MAX_BARS, 1_000),
+          12_000,
+          end,
+        ).catch(() => [] as Bar[]);
+        const rolled = aggregateSessionBars(parents, step, sessionOpen);
+        if (rolled.length) bars = rolled;
+      } else if (needsRepair) {
         // Mongo keeps a full page of copied closes. The chart draws that as a
         // dashed line. The price API has the real candles, so use that page.
         const fill = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
@@ -851,6 +897,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
     }
     const fxDaily =
       unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal");
+    const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+    const alignOpen = (tsSec: number): number =>
+      fxDaily
+        ? alignFxSessionDailyTime(tsSec)
+        : sessionOpen != null
+          ? alignSessionBarTime(tsSec, step, sessionOpen)
+          : alignTime(tsSec, step);
     const disposers: Unsubscribe[] = [];
     let current: Bar | null = null;
     let lastEmittedClose = Number.NaN;
@@ -872,8 +925,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       onBar(next);
     };
 
-    const wallBucketAt = (tsSec: number) =>
-      fxDaily ? alignFxSessionDailyTime(tsSec) : alignTime(tsSec, step);
+    const wallBucketAt = (tsSec: number) => alignOpen(tsSec);
 
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       // Market closed → no new forming candles (TradingView freezes the series).
@@ -887,7 +939,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       lastPrice = price;
       // Paint the live price immediately. Waiting for the history seed left the
       // 1m candle sitting on its low while 15s and 30s already showed the quote.
-      emit(applyTick(current, price, ts, step, volumeDelta, fxDaily));
+      emit(applyTick(current, price, ts, step, volumeDelta, fxDaily, sessionOpen));
     };
 
     // Seed forming bar from real OHLC before applying live ticks (avoids flat O=H=L=C).
@@ -901,19 +953,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const last = seed[seed.length - 1];
         if (last && lastTickMs === 0) {
           const nowSec = Math.floor(Date.now() / 1000);
-          const wallBucket = fxDaily ? alignFxSessionDailyTime(nowSec) : alignTime(nowSec, step);
-          const t = Math.min(
-            fxDaily ? alignFxSessionDailyTime(last.time) : alignTime(last.time, step),
-            wallBucket,
-          );
+          const wallBucket = alignOpen(nowSec);
+          const t = Math.min(alignOpen(last.time), wallBucket);
           emit({ ...last, time: t });
         } else if (last && current) {
           const nowSec = Math.floor(Date.now() / 1000);
-          const wallBucket = fxDaily ? alignFxSessionDailyTime(nowSec) : alignTime(nowSec, step);
-          const t = Math.min(
-            fxDaily ? alignFxSessionDailyTime(last.time) : alignTime(last.time, step),
-            wallBucket,
-          );
+          const wallBucket = alignOpen(nowSec);
+          const t = Math.min(alignOpen(last.time), wallBucket);
           if (t === current.time) {
             emit({
               time: current.time,
@@ -973,13 +1019,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // cp_fetcher chart_ws — emits the subscribed TF already aggregated from base
     // 1m/1h/1d candles (server sets `t` = period OPEN). Ticks still own liveness.
     disposers.push(
-      openCpFetcherSocket(route.apiSymbol, interval, (bar) => {
+      openCpFetcherSocket(
+        route.apiSymbol,
+        interval,
+        (bar) => {
         if (!isMarketSessionOpen(symbol)) return;
         // Server sends period open in `t` for native + derived TFs.
-        // Daily FX must use the New York 17:00 open. Midnight-flooring a 23:00
-        // gold bar landed it on the previous session and the chart drew both.
-        const bucketOf = (ts: number) =>
-          fxDaily ? alignFxSessionDailyTime(ts) : alignTime(ts, step);
+        // Daily FX must use the New York 17:00 open. 4H must use the broker
+        // session. Midnight-flooring either one drew a second candle.
+        const bucketOf = (ts: number) => alignOpen(ts);
         const wallBucket = bucketOf(Math.floor(Date.now() / 1000));
         let openTime = bucketOf(bar.time);
         // Refuse future buckets — only the current wall-clock candle may form.
@@ -1053,7 +1101,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
         if (aligned.time === current.time) {
           emit(mergeSame(current, aligned, ticksFresh ? "tick" : "mongo"));
         }
-      }),
+      },
+        sessionOpen,
+      ),
     );
 
     // HTTP poll fallback — only when WS paths have been quiet.
@@ -1104,7 +1154,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
           });
           const last = seed[seed.length - 1];
           if (!last) return;
-          const aligned = { ...last, time: alignTime(last.time, step) };
+          const aligned = { ...last, time: alignOpen(last.time) };
           // Without live ticks, never roll into a new candle from history reconcile.
           const quietMs = Math.min(8_000, Math.max(5_000, step * 1_000));
           const quiet = lastTickMs === 0 || Date.now() - lastTickMs > quietMs;
