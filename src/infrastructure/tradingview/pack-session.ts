@@ -45,25 +45,23 @@ function chartUsesMultiMonth(chart: Record<string, unknown>): boolean {
   return false;
 }
 
-/** A saved 3M/6M/12M chart can store a tiny bar spacing and a huge right offset. Restoring that asks the library to build tens of thousands of candles and the page never appears. */
-function lightenMultiMonthChart(node: unknown): void {
+/**
+ * A saved 3M/6M/12M chart is what keeps /dev/ on the loading screen.
+ * Open that layout on the daily candles and a normal zoom. 3M stays in the
+ * interval list, so it can be selected after the page is up.
+ */
+function releaseMultiMonthChart(node: unknown): void {
   if (Array.isArray(node)) {
-    for (const item of node) lightenMultiMonthChart(item);
+    for (const item of node) releaseMultiMonthChart(item);
     return;
   }
   if (!node || typeof node !== "object") return;
   const record = node as Record<string, unknown>;
-  if (Array.isArray(record.panes) && chartUsesMultiMonth(record)) {
-    const scale = record.timeScale;
-    if (scale && typeof scale === "object") {
-      const timeScale = scale as Record<string, unknown>;
-      const spacing = Number(timeScale.m_barSpacing);
-      if (!Number.isFinite(spacing) || spacing < 8) timeScale.m_barSpacing = 8;
-      const right = Number(timeScale.m_rightOffset);
-      if (!Number.isFinite(right) || right < 0 || right > 12) timeScale.m_rightOffset = 10;
-    }
-  }
-  for (const value of Object.values(record)) lightenMultiMonthChart(value);
+  const heavy = Array.isArray(record.panes) && chartUsesMultiMonth(record);
+  if (heavy) record.timeScale = { m_barSpacing: 6, m_rightOffset: 10 };
+  if (typeof record.interval === "string" && MULTI_MONTH.has(record.interval)) record.interval = "1D";
+  if (typeof record.resolution === "string" && MULTI_MONTH.has(record.resolution)) record.resolution = "1D";
+  for (const value of Object.values(record)) releaseMultiMonthChart(value);
 }
 
 function restoreSession(node: unknown): void {
@@ -84,7 +82,7 @@ export function packLibrarySessionJson(json: string): string {
   try {
     const parsed = JSON.parse(json) as unknown;
     restoreSession(parsed);
-    lightenMultiMonthChart(parsed);
+    releaseMultiMonthChart(parsed);
     return JSON.stringify(parsed);
   } catch {
     return json;

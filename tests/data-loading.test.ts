@@ -161,7 +161,7 @@ describe("history page size", () => {
     expect(firstHistoryPage(1_800)).toBe(800);
     expect(firstHistoryPage(14_400)).toBe(1_200);
     expect(firstHistoryPage(86_400)).toBe(600);
-    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(40);
+    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(12);
     expect(historyFetchLimit(300, 14_400)).toBe(1_200);
   });
 
@@ -169,13 +169,13 @@ describe("history page size", () => {
     const now = 1_800_000_000;
     const view = multiMonthViewport("3M", now);
     expect(view).not.toBeNull();
-    expect((view!.to - view!.from) / (3 * 30 * 86_400)).toBeCloseTo(40, 0);
+    expect((view!.to - view!.from) / (3 * 30 * 86_400)).toBeCloseTo(12, 0);
     expect(multiMonthViewport("15", now)).toBeNull();
     expect(cappedMultiMonthRange("3M", now - 86_400, now, now)).toBeNull();
     expect(cappedMultiMonthRange("3M", 0, now, now)).toEqual(view);
     const century = clampMultiMonthRequest(3 * 30 * 86_400, 0, now, 5_000);
-    expect(century.countBack).toBe(40);
-    expect(century.from).toBeGreaterThan(now - 41 * 3 * 30 * 86_400);
+    expect(century.countBack).toBe(12);
+    expect(century.from).toBeGreaterThan(now - 13 * 3 * 30 * 86_400);
     const page = clampMultiMonthRequest(300, now - 86_400, now, 300);
     expect(page).toEqual({ from: now - 86_400, to: now, countBack: 300 });
   });

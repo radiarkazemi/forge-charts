@@ -10,6 +10,7 @@ import {
   libraryChartState,
   mergeLineToolStores,
 } from "@/infrastructure/tradingview/local-save-load-adapter";
+import { packSavedChartState } from "@/infrastructure/tradingview/pack-session";
 import {
   USER_SETTINGS_KEY,
   USER_SETTINGS_META_KEY,
@@ -317,12 +318,15 @@ export function mergeAccountLayout(
   for (const key of PANE_AUTOSAVE_KEYS) {
     const remotePane = remoteKeys[key];
     if (remotePane === undefined) continue;
-    if (remoteLayoutWins || storage.get(key, undefined) === undefined) storage.set(key, remotePane);
+    if (!(remoteLayoutWins || storage.get(key, undefined) === undefined)) continue;
+    const pane =
+      remotePane && typeof remotePane === "object" ? (packSavedChartState(remotePane) ?? remotePane) : remotePane;
+    storage.set(key, pane);
   }
 
   const currentChanged = !previous || !chosen || String(previous.id) !== String(chosen.id) || previous.name !== chosen.name;
   if (currentChanged && chosen) {
-    const body = parseChartBody(chartContent(chosenChart));
+    const body = packSavedChartState(parseChartBody(chartContent(chosenChart)) ?? undefined);
     if (body) {
       storage.set("forge.tv.autosave.v3", body);
       storage.set("forge.tv.autosave.v3.bak", body);

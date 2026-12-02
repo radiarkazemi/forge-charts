@@ -148,8 +148,8 @@ export async function fetchCpChartHistory(
 
   const parsed = parseInterval(interval);
   if (parsed.unit === "months" && parsed.count > 1) {
-    const periods = Math.min(MULTI_MONTH_BARS, Math.max(8, range.countBack));
-    const dailyNeed = Math.min(4_000, Math.max(400, parsed.count * 31 * periods));
+    const periods = Math.min(MULTI_MONTH_BARS, Math.max(4, range.countBack));
+    const dailyNeed = Math.min(900, Math.max(120, parsed.count * 31 * periods));
     const daily = await fetchCpChartHistory(
       apiSymbol,
       "1D",

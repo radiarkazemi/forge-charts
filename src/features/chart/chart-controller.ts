@@ -33,7 +33,7 @@ import { isVipForgeIndicator } from "@/features/chart/forge-indicators-catalog";
 import { isDevSite } from "@/dev-site";
 import { allowNativeIndicatorsOnce } from "@/features/chart/indicators-intercept";
 import { invalidateChartExportCache } from "@/features/chart/chart-export-cache";
-import { cappedMultiMonthRange, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { cappedMultiMonthRange, markTfSwitch, multiMonthViewport } from "@/infrastructure/market-data/history-page";
 import {
   isTextMenuDrawingTool,
   shouldSkipDrawingOneShot,
@@ -169,7 +169,7 @@ export class ChartController {
       const previous = this.state.get().interval;
       this.patch({ interval });
       forceCountdown();
-      this.holdMultiMonthView(String(interval));
+      this.pinMultiMonth(String(interval));
       this.syncHooks.onIntervalChanged?.(interval, previous);
     });
     chart.crossHairMoved().subscribe(null, (params) => {
@@ -188,7 +188,7 @@ export class ChartController {
     } catch {
       /* older builds */
     }
-    this.holdMultiMonthView(String(chart.resolution()));
+    this.pinMultiMonth(String(chart.resolution()));
 
     this.patch({ ready: true, error: null, symbol: stripExchange(chart.symbol()), interval: chart.resolution() });
 
@@ -397,17 +397,32 @@ export class ChartController {
    * 3M / 6M / 12M stay on the same candle series. A viewport wider than about
    * a decade makes the library build the whole span and the chart never opens.
    */
-  private multiMonthHoldUntil = 0;
+  /** Open 3M / 6M / 12M on the recent page, even while the previous zoom is still on screen. */
+  private pinMultiMonth(interval: string): void {
+    const view = multiMonthViewport(interval);
+    if (!view) return;
+    const chart = this.activeChart();
+    if (!chart) return;
+    const apply = () => {
+      try {
+        void chart.setVisibleRange(view);
+      } catch {
+        /* chart tearing down */
+      }
+    };
+    apply();
+    window.setTimeout(apply, 60);
+    window.setTimeout(apply, 350);
+    window.setTimeout(apply, 1_000);
+  }
 
   private holdMultiMonthView(resolution?: string, range?: { from: number; to: number } | null): void {
-    if (Date.now() < this.multiMonthHoldUntil) return;
     const chart = this.activeChart();
     if (!chart) return;
     const interval = resolution ?? this.state.get().interval;
     const current = range === undefined ? this.getVisibleRange() : range;
     const next = cappedMultiMonthRange(interval, current?.from ?? Number.NaN, current?.to ?? Number.NaN);
     if (!next) return;
-    this.multiMonthHoldUntil = Date.now() + 500;
     try {
       void chart.setVisibleRange(next);
     } catch {

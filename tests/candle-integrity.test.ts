@@ -168,19 +168,22 @@ describe("closed market does not grow candles", () => {
     expect(packed.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("24x7");
   });
 
-  it("opens a saved 3M chart with a normal bar spacing", () => {
+  it("opens a saved 3M chart on the daily candles", () => {
     const layout = {
       charts: [
         {
           panes: [{ sources: [{ state: { interval: "3M", symbol: "FOREXCOM:XAUUSD" } }] }],
-          timeScale: { m_barSpacing: 0.02, m_rightOffset: 9000 },
+          timeScale: { m_barSpacing: 0.02, m_rightOffset: 9000, weights: { type: "computed" } },
         },
       ],
     };
     const packed = JSON.parse(packLibrarySessionJson(JSON.stringify(layout))) as {
-      charts: Array<{ timeScale: { m_barSpacing: number; m_rightOffset: number } }>;
+      charts: Array<{
+        panes: Array<{ sources: Array<{ state: { interval: string } }> }>;
+        timeScale: { m_barSpacing: number; m_rightOffset: number; weights?: unknown };
+      }>;
     };
-    expect(packed.charts[0]?.timeScale.m_barSpacing).toBe(8);
-    expect(packed.charts[0]?.timeScale.m_rightOffset).toBe(10);
+    expect(packed.charts[0]?.panes[0]?.sources[0]?.state.interval).toBe("1D");
+    expect(packed.charts[0]?.timeScale).toEqual({ m_barSpacing: 6, m_rightOffset: 10 });
   });
 });
