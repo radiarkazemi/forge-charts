@@ -1,5 +1,6 @@
 /**
- * Watches Indicators “Fractal Time Alignment” and paints ICT fractal time overlays.
+ * Watches “Time Fractal Season” (and a saved Fractal Time Alignment) and paints
+ * the handbook season, the sessions, and the macros.
  */
 
 import { useEffect, useRef } from "react";
@@ -12,21 +13,15 @@ import {
   publishFractalTimeDashboard,
   type FractalTimeOptions,
 } from "@/features/fractal-time/runtime";
-import type { IctTimeInputs } from "@/features/fractal-time/ict-time";
 import type { DrawCmd } from "@/features/pine/orca-runtime";
 import {
   FRACTAL_TIME_STUDY_DEFAULTS,
   FT_HISTORY_DAYS,
-  FT_MACRO,
-  FT_MONTH,
-  FT_Q,
   FT_STYLE_ALIGN,
   FT_STYLE_C,
   FT_STYLE_MACRO,
   FT_STYLE_OPEN,
   FT_STYLE_Q,
-  FT_WEEK,
-  FT_YEAR,
 } from "./fractal-time-indicator";
 import {
   chartIntervalSeconds,
@@ -115,7 +110,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         return studies
           .filter((s: { name?: string; id?: string | EntityId }) => {
             const name = `${s.name ?? ""} ${s.id ?? ""}`;
-            return /fractal\s*(&|and)?\s*time|ForgeFractalTime@/i.test(name);
+            return /fractal\s*(&|and)?\s*time|time\s*fractal\s*season|ForgeFractalTime@/i.test(name);
           })
           .map((s: { id?: string | EntityId }) => s.id as EntityId);
       } catch {
@@ -149,50 +144,24 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
             linewidth: 1,
             linestyle: 0,
           });
-        const cSt = style(FT_STYLE_C, FRACTAL_TIME_DEFAULTS.cColor, 0);
-        const qSt = style(FT_STYLE_Q, FRACTAL_TIME_DEFAULTS.qColor, 20);
-        const mSt = style(FT_STYLE_MACRO, FRACTAL_TIME_DEFAULTS.macroColor, 70);
-        const oSt = style(FT_STYLE_OPEN, FRACTAL_TIME_DEFAULTS.openColor, 0);
-        const aSt = style(FT_STYLE_ALIGN, FRACTAL_TIME_DEFAULTS.alignColor, 60);
+        const asia = style(FT_STYLE_C, FRACTAL_TIME_DEFAULTS.asiaColor, 0);
+        const london = style(FT_STYLE_Q, FRACTAL_TIME_DEFAULTS.londonColor, 0);
+        const ny = style(FT_STYLE_OPEN, FRACTAL_TIME_DEFAULTS.nyColor, 0);
+        const close = style(FT_STYLE_ALIGN, FRACTAL_TIME_DEFAULTS.closeColor, 0);
+        const macro = style(FT_STYLE_MACRO, FRACTAL_TIME_DEFAULTS.macroColor, 0);
 
         const S = FRACTAL_TIME_STUDY_DEFAULTS;
-        const D = FRACTAL_TIME_DEFAULTS;
-        const inputs: IctTimeInputs = {
-          mode: map.get("modeName") === "Same Q" ? "sameQ" : "phase",
-          useYear: bool("useYear", S.useYear),
-          wantYear: oneOf(map.get("wantYear"), FT_YEAR, D.wantYear),
-          useMonth: bool("useMonth", S.useMonth),
-          wantMonth: oneOf(map.get("wantMonth"), FT_MONTH, D.wantMonth),
-          useWeek: bool("useWeek", S.useWeek),
-          wantWeek: oneOf(map.get("wantWeek"), FT_WEEK, D.wantWeek),
-          useDay: bool("useDay", S.useDay),
-          wantDay: oneOf(map.get("wantDay"), FT_Q, D.wantDay),
-          useH4: bool("useH4", S.useH4),
-          wantH4: oneOf(map.get("wantH4"), FT_Q, D.wantH4),
-          useH1: bool("useH1", S.useH1),
-          wantH1: oneOf(map.get("wantH1"), FT_Q, D.wantH1),
-          useMacro: bool("useMacro", S.useMacro),
-          wantMacro: oneOf(map.get("wantMacro"), FT_MACRO, D.wantMacro),
-          tuesdayRule: map.get("tuesdayRule") === "Tuesday midnight" ? "midnight" : "rollover",
-        };
         return {
-          ...inputs,
-          showCBlocks: bool("showCBlocks", S.showCBlocks) && cSt.visible,
-          showHourQuarters: bool("showHourQuarters", S.showHourQuarters) && qSt.visible,
-          showMacros: bool("showMacros", S.showMacros) && mSt.visible,
-          showLondon: bool("showLondon", S.showLondon) && mSt.visible,
-          showDailyOpens: bool("showDailyOpens", S.showDailyOpens) && oSt.visible,
-          showCalendarOpens: bool("showCalendarOpens", S.showCalendarOpens) && oSt.visible,
-          showAlignment: bool("showAlignment", S.showAlignment) && aSt.visible,
-          showStarts: bool("showStarts", S.showStarts) && aSt.visible,
+          showSessions: bool("showSessions", S.showSessions) && (asia.visible || london.visible || ny.visible || close.visible),
+          showMacros: bool("showMacros", S.showMacros) && macro.visible,
           showDashboard: bool("showDashboard", S.showDashboard),
           showTehran: bool("showTehran", S.showTehran),
           historyDays: Number(oneOf(map.get("historyDays"), FT_HISTORY_DAYS, S.historyDays as (typeof FT_HISTORY_DAYS)[number])),
-          cColor: clColor(cSt.color, FRACTAL_TIME_DEFAULTS.cColor),
-          qColor: clColor(qSt.color, FRACTAL_TIME_DEFAULTS.qColor),
-          macroColor: clColor(mSt.color, FRACTAL_TIME_DEFAULTS.macroColor),
-          openColor: clColor(oSt.color, FRACTAL_TIME_DEFAULTS.openColor),
-          alignColor: clColor(aSt.color, FRACTAL_TIME_DEFAULTS.alignColor),
+          asiaColor: clColor(asia.color, FRACTAL_TIME_DEFAULTS.asiaColor),
+          londonColor: clColor(london.color, FRACTAL_TIME_DEFAULTS.londonColor),
+          nyColor: clColor(ny.color, FRACTAL_TIME_DEFAULTS.nyColor),
+          closeColor: clColor(close.color, FRACTAL_TIME_DEFAULTS.closeColor),
+          macroColor: clColor(macro.color, FRACTAL_TIME_DEFAULTS.macroColor),
         };
       } catch (err) {
         console.warn("[fractal-time] readOptions failed", err);

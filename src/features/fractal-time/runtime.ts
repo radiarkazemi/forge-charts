@@ -1,54 +1,31 @@
 import type { DrawCmd } from "@/features/pine/orca-runtime";
-import { h4Block, nyClock, sessionOpenSec } from "./engine";
-import {
-  ICT_MACROS,
-  ICT_TIME_DEFAULTS,
-  ictAlignment,
-  ictChartKind,
-  ictLevels,
-  nyWallToUtc,
-  type IctBar,
-  type IctSegment,
-  type IctTimeInputs,
-} from "./ict-time";
+import { nyClock } from "./engine";
+import { monthWeekBucket, nyWallToUtc, type IctBar } from "./ict-time";
 
-export type FractalTimeOptions = IctTimeInputs & {
-  showCBlocks: boolean;
-  showHourQuarters: boolean;
+export type FractalTimeOptions = {
+  showSessions: boolean;
   showMacros: boolean;
-  showLondon: boolean;
-  showDailyOpens: boolean;
-  showCalendarOpens: boolean;
-  showAlignment: boolean;
-  showStarts: boolean;
   showDashboard: boolean;
   showTehran: boolean;
   historyDays: number;
-  cColor: string;
-  qColor: string;
+  asiaColor: string;
+  londonColor: string;
+  nyColor: string;
+  closeColor: string;
   macroColor: string;
-  openColor: string;
-  alignColor: string;
 };
 
 export const FRACTAL_TIME_DEFAULTS: FractalTimeOptions = {
-  ...ICT_TIME_DEFAULTS,
-  showCBlocks: true,
-  showHourQuarters: false,
+  showSessions: true,
   showMacros: true,
-  showLondon: true,
-  showDailyOpens: false,
-  showCalendarOpens: false,
-  showAlignment: true,
-  showStarts: true,
   showDashboard: true,
   showTehran: true,
-  historyDays: 1,
-  cColor: "#88B5FF",
-  qColor: "#7a8499",
+  historyDays: 3,
+  asiaColor: "#7E57C2",
+  londonColor: "#2962FF",
+  nyColor: "#089981",
+  closeColor: "#F1BD75",
   macroColor: "#F1BD75",
-  openColor: "#49DBC2",
-  alignColor: "#49DBC2",
 };
 
 export type FractalTimeDashboardRow = {
@@ -91,7 +68,6 @@ function rgba(hex: string, a: number): string {
 }
 
 const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-const price = (v: number | null) => (v == null || !Number.isFinite(v) ? "—" : v.toFixed(2));
 
 export function formatTehran(timeSec: number): string {
   return new Intl.DateTimeFormat("en-GB", {
@@ -102,19 +78,85 @@ export function formatTehran(timeSec: number): string {
   }).format(new Date(timeSec * 1000));
 }
 
-function segmentDraws(segs: readonly IctSegment[], color: string, text: string, out: DrawCmd[], style: DrawCmd["style"] = "solid"): void {
-  for (const s of segs) {
-    if (s.t2 <= s.t1) continue;
-    out.push({ kind: "line", t1: s.t1, p1: s.price, t2: s.t2, p2: s.price, color, width: 1, style });
-  }
-  const last = segs[segs.length - 1];
-  if (last) out.push({ kind: "label", t1: last.t2, p1: last.price, color, text });
-}
-
 export type IctTimeResult = {
   cmds: DrawCmd[];
   dashboard: FractalTimeDashboardState;
 };
+
+const DAY = 86_400;
+
+/** Handbook 7.2 sessions, New York local time. Asia is the evening before the trading day. */
+const SESSIONS = [
+  { name: "Asia", start: 20 * 60, end: 24 * 60, previousDay: true, role: "Opening range" },
+  { name: "London", start: 2 * 60, end: 5 * 60, previousDay: false, role: "Sweep the Asia range" },
+  { name: "New York", start: 7 * 60, end: 10 * 60, previousDay: false, role: "Continue or reverse London" },
+  { name: "London close", start: 10 * 60, end: 12 * 60, previousDay: false, role: "Close of London" },
+] as const;
+
+/** Handbook 7.2 macros. The time count next to 26 in this model is 27 minutes, not 26. */
+const MACROS = [
+  { name: "London sweep", start: 2 * 60 + 30, end: 3 * 60, job: "Sweep" },
+  { name: "London continue", start: 4 * 60, end: 4 * 60 + 30, job: "Continue" },
+  { name: "NY sweep", start: 8 * 60 + 50, end: 9 * 60 + 10, job: "Sweep" },
+  { name: "NY continue", start: 9 * 60 + 50, end: 10 * 60 + 10, job: "Continue" },
+] as const;
+
+function addDays(dateSec: number, days: number): number {
+  return dateSec + days * DAY;
+}
+
+function weekdayOf(dateSec: number): number {
+  return new Date(dateSec * 1000).getUTCDay();
+}
+
+/** April is the true open. Season 1 compresses, season 2 seeks the extreme, seasons 3 and 4 expand. */
+export function yearSeason(month: number): { season: string; phase: string } {
+  if (month >= 4 && month <= 6) return { season: "Season 1", phase: "Compression" };
+  if (month >= 7 && month <= 9) return { season: "Season 2", phase: "Extreme" };
+  if (month >= 10) return { season: "Season 3", phase: "Expansion" };
+  return { season: "Season 4", phase: "Expansion" };
+}
+
+export function monthPhase(week: number): string {
+  if (week <= 1) return "W1 · Compression";
+  if (week === 2) return "W2 · Sweep";
+  return `W${week} · Expansion`;
+}
+
+export function weekPhase(dow: number): string {
+  if (dow === 1) return "Mon · Compression";
+  if (dow === 2) return "Tue · Sweep";
+  if (dow === 3) return "Wed · Expansion";
+  if (dow === 4) return "Thu · Expansion";
+  if (dow === 5) return "Fri · Continue or reverse";
+  return "Weekend";
+}
+
+function inWindow(minute: number, start: number, end: number): boolean {
+  return minute >= start && minute < end;
+}
+
+function activeSession(minute: number): string {
+  if (inWindow(minute, 20 * 60, 24 * 60)) return "Asia · Opening range";
+  if (inWindow(minute, 2 * 60, 5 * 60)) return "London · Sweep the Asia range";
+  if (inWindow(minute, 7 * 60, 10 * 60)) return "New York · Continue or reverse";
+  if (inWindow(minute, 10 * 60, 12 * 60)) return "London close";
+  return "Between sessions";
+}
+
+function activeMacro(minute: number): string {
+  for (const macro of MACROS) {
+    if (inWindow(minute, macro.start, macro.end)) return `${macro.name} · ${macro.job}`;
+  }
+  return "Outside a macro";
+}
+
+function sessionColor(name: string, options: FractalTimeOptions): string {
+  if (name === "Asia") return options.asiaColor;
+  if (name === "London") return options.londonColor;
+  if (name === "New York") return options.nyColor;
+  return options.closeColor;
+}
 
 export function computeIctTimeDraws(
   bars: readonly IctBar[],
@@ -123,149 +165,85 @@ export function computeIctTimeDraws(
   nowSec = Math.floor(Date.now() / 1000),
 ): IctTimeResult {
   const cmds: DrawCmd[] = [];
-  const chart = ictChartKind(barSec);
   const last = bars.length ? bars[bars.length - 1]!.time : nowSec;
-  const first = bars.length ? bars[0]!.time : last - 5 * 86_400;
-  let pLo = Infinity;
-  let pHi = -Infinity;
-  for (const b of bars) {
-    if (b.low < pLo) pLo = b.low;
-    if (b.high > pHi) pHi = b.high;
-  }
-  if (!Number.isFinite(pLo)) {
-    pLo = 1;
-    pHi = 1.002;
-  }
-  const days = Math.max(1, Math.min(10, Math.round(options.historyDays)));
-  const lo = Math.max(first, sessionOpenSec(last) - (days - 1) * 86_400);
-  const hi = last + Math.max(barSec, 3_600);
-
-  if ((options.showCBlocks || options.showHourQuarters) && chart.intraday) {
-    let t = sessionOpenSec(lo);
-    const end = sessionOpenSec(hi) + 86_400;
-    for (let guard = 0; t <= end && guard < 400; guard += 1, t += 3_600) {
-      const h = h4Block(t + 1);
-      if (t < lo) continue;
-      if (options.showCBlocks && h.quarter === "Q1" && barSec <= 3_600) {
-        cmds.push({ kind: "vline", t1: h.blockStart, p1: 0, color: options.cColor, width: 1, style: "dashed", text: h.block });
-      }
-      if (options.showHourQuarters && barSec <= 15 * 60) {
-        cmds.push({ kind: "vline", t1: h.quarterStart, p1: 0, color: options.qColor, width: 1, style: "dotted" });
-      }
-    }
-  }
-
-  const levels = ictLevels(bars, barSec, options);
-  const smallChart = chart.intraday && (chart.barMinutes === 1 || chart.barMinutes === 5);
-
-  if (options.showMacros && smallChart) {
-    const seen = new Set<number>();
-    for (const b of bars) {
-      if (b.time < lo) continue;
-      const local = nyClock(b.time);
-      const date = Date.UTC(local.year, local.month - 1, local.day) / 1000;
-      if (seen.has(date) || local.weekday === 0 || local.weekday === 6) continue;
-      seen.add(date);
-      for (const m of ICT_MACROS) {
-        const t1 = nyWallToUtc(date, m.start);
-        const t2 = nyWallToUtc(date, m.end);
-        if (t2 < first || t1 > hi) continue;
-        const nyMacro = m.name.startsWith("NY");
-        cmds.push({
-          kind: "rect",
-          t1,
-          p1: pLo,
-          t2,
-          p2: pHi,
-          color: nyMacro ? "#88B5FF" : options.macroColor,
-          fill: rgba(nyMacro ? "#88B5FF" : options.macroColor, 0.12),
-          text: m.name,
-        });
-      }
-    }
-  }
-
-  const recent = (segs: readonly IctSegment[]) => segs.filter((g) => g.t2 > lo);
-  if (options.showLondon) {
-    segmentDraws(recent(levels.londonHigh), options.macroColor, "London H", cmds);
-    segmentDraws(recent(levels.londonLow), options.macroColor, "London L", cmds);
-  }
-  if (options.showDailyOpens) {
-    segmentDraws(recent(levels.asiaOpen), "#88B5FF", "Asia 19:00", cmds, "dashed");
-    segmentDraws(recent(levels.midnightOpen), options.openColor, "Midnight", cmds, "dashed");
-  }
-  if (options.showCalendarOpens) {
-    segmentDraws(recent(levels.aprilOpen), options.macroColor, "April open", cmds, "dotted");
-    segmentDraws(recent(levels.w2Open), "#88B5FF", "W2 open", cmds, "dotted");
-    segmentDraws(recent(levels.tuesdayOpen), options.openColor, "Tuesday open", cmds, "dotted");
-  }
-
-  if (options.showAlignment && bars.length) {
-    let runStart: number | null = null;
-    let prevEnd = 0;
-    const flush = () => {
-      if (runStart != null) {
-        cmds.push({ kind: "rect", t1: runStart, p1: pLo, t2: prevEnd, p2: pHi, color: options.alignColor, fill: rgba(options.alignColor, 0.16) });
-      }
-      runStart = null;
-    };
-    for (const b of bars) {
-      if (b.time < lo) continue;
-      const a = ictAlignment(b.time, options, chart);
-      if (a.aligned) {
-        if (runStart == null || b.time !== prevEnd) {
-          flush();
-          runStart = b.time;
-        }
-        prevEnd = b.time + barSec;
-      } else {
-        flush();
-      }
-    }
-    flush();
-  }
-  if (options.showStarts) {
-    for (const t of levels.matchStarts) {
-      if (t >= lo) cmds.push({ kind: "label", t1: t, p1: pHi, color: options.alignColor, text: "◆" });
-    }
-  }
-
-  const now = ictAlignment(last, options, chart);
-  const c = now.clock;
   const ny = nyClock(last);
-  const td = new Date(c.tradeDate * 1000);
-  const tradeDateText = chart.intraday || chart.daily ? `${td.getUTCFullYear()}-${pad(td.getUTCMonth() + 1)}-${pad(td.getUTCDate())}` : "Use standard time candles";
-  const clock = chart.intraday ? `${pad(ny.hour)}:${pad(ny.minute)} NY${options.showTehran ? ` · ${formatTehran(last)} THR` : ""}` : "—";
-  const rows: FractalTimeDashboardRow[] = now.rows.map((r) => ({
-    layer: r.layer,
-    current: r.current,
-    status: r.status,
-    tone: r.pass ? "good" : r.status === "—" || r.status === "N/A" ? "muted" : "warn",
-  }));
-  rows.push({
-    layer: options.mode === "sameQ" ? "Same Q" : "Phase Match",
-    current: now.status,
-    status: `${now.matched}/${now.selected}`,
-    tone: now.aligned ? "good" : "warn",
-  });
-  const L = levels.last;
-  rows.push({ layer: "Asia / Midnight", current: `${price(L.asiaOpen)}  /  ${price(L.midnightOpen)}`, status: "19:00 / 00:00", tone: "info" });
-  rows.push({ layer: "April / W2", current: `${price(L.aprilOpen)}  /  ${price(L.w2Open)}`, status: "Reference opens", tone: "info" });
-  rows.push({ layer: "Tuesday open", current: price(L.tuesdayOpen), status: options.tuesdayRule === "midnight" ? "00:00 NY" : "Rollover", tone: "info" });
-  rows.push({
-    layer: "London H / L",
-    current: `${price(L.londonHigh)}  /  ${price(L.londonLow)}`,
-    status: smallChart ? L.londonState : "Use 1m / 5m",
-    tone: "warn",
-  });
-  const capped = cmds.length > 600 ? cmds.slice(-600) : cmds;
+  const today = Date.UTC(ny.year, ny.month - 1, ny.day) / 1000;
+  const days = Math.max(1, Math.min(10, Math.round(options.historyDays)));
+  const step = Math.max(60, barSec || 60);
+  const intraday = step < DAY;
+
+  if (intraday) {
+    for (let back = days - 1; back >= 0; back -= 1) {
+      const date = addDays(today, -back);
+      const dow = weekdayOf(date);
+      if (dow === 0 || dow === 6) continue;
+      if (options.showSessions) {
+        for (const session of SESSIONS) {
+          const host = session.previousDay ? addDays(date, -1) : date;
+          const t1 = nyWallToUtc(host, session.start);
+          const t2 = nyWallToUtc(host, session.end);
+          let high = -Infinity;
+          let low = Infinity;
+          for (const bar of bars) {
+            if (bar.time + step <= t1 || bar.time >= t2) continue;
+            if (bar.high > high) high = bar.high;
+            if (bar.low < low) low = bar.low;
+          }
+          if (!Number.isFinite(high) || high <= low) continue;
+          const color = sessionColor(session.name, options);
+          cmds.push({
+            kind: "rect",
+            t1,
+            p1: low,
+            t2,
+            p2: high,
+            color,
+            fill: rgba(color, 0.14),
+            text: session.name,
+          });
+          cmds.push({ kind: "label", t1: t2, p1: high, color, text: `${session.name} H`, vAlign: "bottom", fontSize: 11 });
+          cmds.push({ kind: "label", t1: t2, p1: low, color, text: `${session.name} L`, vAlign: "top", fontSize: 11 });
+        }
+      }
+      if (options.showMacros && step <= 15 * 60) {
+        for (const macro of MACROS) {
+          const t1 = nyWallToUtc(date, macro.start);
+          cmds.push({
+            kind: "vline",
+            t1,
+            p1: 0,
+            color: options.macroColor,
+            width: 1,
+            style: "dashed",
+            text: macro.name,
+          });
+        }
+      }
+    }
+  }
+
+  const minute = ny.hour * 60 + ny.minute;
+  const season = yearSeason(ny.month);
+  const week = monthWeekBucket(today);
+  const rows: FractalTimeDashboardRow[] = [
+    { layer: "Season", current: `${season.season} · ${season.phase}`, status: "April open", tone: "info" },
+    { layer: "Month", current: monthPhase(week), status: "Week of month", tone: "info" },
+    { layer: "Week", current: weekPhase(ny.weekday), status: "Trading day", tone: ny.weekday >= 1 && ny.weekday <= 5 ? "good" : "muted" },
+    { layer: "Session", current: activeSession(minute), status: "New York", tone: activeSession(minute).startsWith("Between") ? "muted" : "good" },
+    { layer: "Macro", current: activeMacro(minute), status: "27 min / 20 min", tone: activeMacro(minute).startsWith("Outside") ? "muted" : "warn" },
+    { layer: "Power of 3", current: "3 · 9 · 27 · 81 · 243", status: "27, not 26", tone: "info" },
+  ];
+  const clock = `${pad(ny.hour)}:${pad(ny.minute)} NY${options.showTehran ? ` · ${formatTehran(last)} Tehran` : ""}`;
+  const capped = cmds.length > 800 ? cmds.slice(-800) : cmds;
   return {
-    cmds: capped,
-    dashboard: {
-      title: `ICT TIME · ${tradeDateText}`,
-      subtitle: clock,
-      aligned: now.aligned,
-      rows,
-    },
+    cmds: options.showDashboard || options.showSessions || options.showMacros ? capped : [],
+    dashboard: options.showDashboard
+      ? {
+          title: "Time Fractal Season",
+          subtitle: clock,
+          aligned: !activeMacro(minute).startsWith("Outside") && ny.weekday >= 1 && ny.weekday <= 5,
+          rows,
+        }
+      : { title: "Time Fractal Season", subtitle: clock, aligned: false, rows: [] },
   };
 }

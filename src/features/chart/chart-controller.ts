@@ -833,7 +833,7 @@ export class ChartController {
     if (/^watermark$/i.test(name) || /forge\s*watermark/i.test(name)) return WATERMARK_STUDY_ID;
     if (/forge\s*structure\s*intelligence|forge\s*si/i.test(name)) return SI_STUDY_ID;
     if (/forge\s*sessions|sessions\s*\[luxalgo\]/i.test(name)) return SESSIONS_STUDY_ID;
-    if (/fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment/i.test(name)) return FRACTAL_TIME_STUDY_ID;
+    if (/fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment|time\s*fractal\s*season/i.test(name)) return FRACTAL_TIME_STUDY_ID;
     if (/ny\s*sweep\s*setup/i.test(name)) return SWEEP_SETUP_STUDY_ID;
     if (/williams\s*fractals?/i.test(name)) return WILLIAMS_FRACTALS_STUDY_ID;
     if (/zig\s*zag/i.test(name)) return ZIGZAG_STUDY_ID;

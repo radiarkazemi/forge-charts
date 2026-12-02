@@ -1,13 +1,14 @@
 /**
- * Charting Library custom study: ICT Fractal & Time Alignment ("ICT Time").
- * Overlays and dashboard are painted by `useFractalTimeStudy`.
+ * Charting Library custom study: Time Fractal Season.
+ * Replaces Fractal Time Alignment. Sessions, macros, and the handbook season
+ * stack are painted by `useFractalTimeStudy`.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
 import { FRACTAL_TIME_DEFAULTS } from "@/features/fractal-time/runtime";
 import { buildStylePlots, stylePlotNaNs } from "./study-style-plots";
 
-export const FRACTAL_TIME_STUDY_NAME = "Fractal Time Alignment";
+export const FRACTAL_TIME_STUDY_NAME = "Time Fractal Season";
 export const FRACTAL_TIME_STUDY_ID = "ForgeFractalTime@tv-basicstudies-1";
 
 export const FT_STYLE_C = "plot_c";
@@ -16,53 +17,24 @@ export const FT_STYLE_MACRO = "plot_macro";
 export const FT_STYLE_OPEN = "plot_open";
 export const FT_STYLE_ALIGN = "plot_align";
 
-export const FT_MODES = ["Phase Match", "Same Q"] as const;
-export const FT_YEAR = ["Q1", "Q2", "Q3", "Q4", "Q3–Q4"] as const;
-export const FT_MONTH = ["W1", "W2", "W3", "W4+", "W3–W4+"] as const;
-export const FT_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Wed–Thu"] as const;
-export const FT_Q = ["Q1", "Q2", "Q3", "Q4"] as const;
-export const FT_MACRO = ["London 1", "London 2", "NY 1", "NY 2", "Any"] as const;
-export const FT_TUESDAY = ["Trading date rollover", "Tuesday midnight"] as const;
 export const FT_HISTORY_DAYS = ["1", "2", "3", "5", "10"] as const;
 
 const D = FRACTAL_TIME_DEFAULTS;
 
 export const FRACTAL_TIME_STUDY_DEFAULTS = {
-  modeName: D.mode === "sameQ" ? "Same Q" : "Phase Match",
-  useYear: D.useYear,
-  wantYear: D.wantYear,
-  useMonth: D.useMonth,
-  wantMonth: D.wantMonth,
-  useWeek: D.useWeek,
-  wantWeek: D.wantWeek,
-  useDay: D.useDay,
-  wantDay: D.wantDay,
-  useH4: D.useH4,
-  wantH4: D.wantH4,
-  useH1: D.useH1,
-  wantH1: D.wantH1,
-  useMacro: D.useMacro,
-  wantMacro: D.wantMacro,
-  tuesdayRule: D.tuesdayRule === "midnight" ? "Tuesday midnight" : "Trading date rollover",
+  showSessions: D.showSessions,
+  showMacros: D.showMacros,
   showDashboard: D.showDashboard,
   showTehran: D.showTehran,
-  showMacros: D.showMacros,
-  showAlignment: D.showAlignment,
-  showStarts: D.showStarts,
-  showCBlocks: D.showCBlocks,
-  showHourQuarters: D.showHourQuarters,
-  showLondon: D.showLondon,
-  showDailyOpens: D.showDailyOpens,
-  showCalendarOpens: D.showCalendarOpens,
   historyDays: String(D.historyDays),
 } as const;
 
 const STYLE_SPECS = [
-  { id: FT_STYLE_C, title: "H4 C1–C6", color: D.cColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_Q, title: "Hourly Q1–Q4", color: D.qColor, visible: true, transparency: 20, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_MACRO, title: "London range / macros", color: D.macroColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_OPEN, title: "Reference opens", color: D.openColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
-  { id: FT_STYLE_ALIGN, title: "Alignment", color: D.alignColor, visible: true, transparency: 60, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_C, title: "Asia", color: D.asiaColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_Q, title: "London", color: D.londonColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_OPEN, title: "New York", color: D.nyColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_ALIGN, title: "London close", color: D.closeColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
+  { id: FT_STYLE_MACRO, title: "Macros", color: D.macroColor, visible: true, transparency: 0, linewidth: 1, legendHidden: false },
 ] as const;
 
 const { plots, stylesMeta, stylesDefaults } = buildStylePlots(STYLE_SPECS);
@@ -92,7 +64,7 @@ export function createFractalTimeIndicator(PineJS: {
       id: FRACTAL_TIME_STUDY_ID as never,
       name: FRACTAL_TIME_STUDY_NAME,
       description: FRACTAL_TIME_STUDY_NAME,
-      shortDescription: "ICT Time & Fractals",
+      shortDescription: "Season · sessions · macros",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -104,32 +76,10 @@ export function createFractalTimeIndicator(PineJS: {
       },
       styles: stylesMeta as never,
       inputs: [
-        pick("modeName", "Alignment mode", S.modeName, FT_MODES),
-        flag("useYear", "Year layer"),
-        pick("wantYear", "Year", S.wantYear, FT_YEAR),
-        flag("useMonth", "Month layer"),
-        pick("wantMonth", "Month", S.wantMonth, FT_MONTH),
-        flag("useWeek", "Week layer"),
-        pick("wantWeek", "Week", S.wantWeek, FT_WEEK),
-        flag("useDay", "Day layer (6-hour Q)"),
-        pick("wantDay", "Day", S.wantDay, FT_Q),
-        flag("useH4", "H4 layer (hourly Q)"),
-        pick("wantH4", "H4", S.wantH4, FT_Q),
-        flag("useH1", "H1 layer (15-minute Q)"),
-        pick("wantH1", "H1", S.wantH1, FT_Q),
-        flag("useMacro", "Macro layer (Phase Match only)"),
-        pick("wantMacro", "Macro", S.wantMacro, FT_MACRO),
-        pick("tuesdayRule", "Tuesday True Week Open", S.tuesdayRule, FT_TUESDAY),
+        flag("showSessions", "Sessions (Asia, London, New York, London close)"),
+        flag("showMacros", "Macro lines"),
         flag("showDashboard", "Dashboard"),
         flag("showTehran", "Show Tehran time"),
-        flag("showMacros", "Shade macro windows (1m / 5m)"),
-        flag("showAlignment", "Highlight alignment"),
-        flag("showStarts", "Mark first confirmed alignment bar"),
-        flag("showCBlocks", "Mark H4 C1–C6 blocks"),
-        flag("showHourQuarters", "Mark hourly Q (≤15m)"),
-        flag("showLondon", "Plot completed London high/low"),
-        flag("showDailyOpens", "Plot Asia 19:00 and midnight opens"),
-        flag("showCalendarOpens", "Plot April, W2 and Tuesday opens"),
         pick("historyDays", "Draw the last N days", S.historyDays, FT_HISTORY_DAYS),
       ],
     } as never,

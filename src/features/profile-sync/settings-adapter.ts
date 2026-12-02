@@ -26,7 +26,7 @@ export const DEFAULT_FAVORITE_INDICATORS = [
   "Forge Structure Intelligence",
   "Dealing Ranges",
   "ICT HTF Candles",
-  "Fractal Time Alignment",
+  "Time Fractal Season",
   "Forge Sessions",
   "Watermark",
 ] as const;
