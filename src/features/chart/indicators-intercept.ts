@@ -8,7 +8,7 @@
  */
 
 import type { IChartingLibraryWidget } from "@/infrastructure/tradingview";
-import { ALL_INDICATORS, type ForgeIndicatorEntry } from "./forge-indicators-catalog";
+import { indicatorsForThisSite, type ForgeIndicatorEntry } from "./forge-indicators-catalog";
 
 const ROOT_ID = "forge-indicators-overlay";
 const STYLE_ID = "forge-indicators-overlay-style";
@@ -353,7 +353,7 @@ const HOME_GROUPS: readonly { heading: string; items: readonly { id: NavId; labe
 
 function filterEntries(nav: NavId, q: string): ForgeIndicatorEntry[] {
   const query = q.trim().toLowerCase();
-  return ALL_INDICATORS.filter((e) => {
+  return indicatorsForThisSite().filter((e) => {
     if (query) {
       const hay = `${e.name} ${e.author} ${e.shortDescription} ${e.tags.join(" ")}`.toLowerCase();
       if (!hay.includes(query)) return false;

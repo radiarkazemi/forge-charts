@@ -13,7 +13,11 @@ import type {
 } from "./types";
 import { createDealingRangesIndicator } from "@/features/chart/dealing-ranges-indicator";
 import { createSessionsIndicator } from "@/features/chart/sessions-indicator";
+import { isDevSite } from "@/dev-site";
+import { favoritesForThisSite } from "@/features/chart/forge-indicators-catalog";
 import { createFractalTimeIndicator } from "@/features/chart/fractal-time-indicator";
+import { createWilliamsFractalsIndicator } from "@/features/chart/williams-fractals-indicator";
+import { createZigzagIndicator } from "@/features/chart/zigzag-indicator";
 import { createSweepSetupIndicator } from "@/features/chart/sweep-setup-indicator";
 import { createHtfCandlesIndicator } from "@/features/chart/htf-candles-indicator";
 import { createStructureIntelligenceIndicator } from "@/features/chart/structure-intelligence-indicator";
@@ -395,7 +399,7 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
       chartTypes: ["Candles", "Heiken Ashi", "Line", "Area", "Bars"],
       drawingTools: FAVORITE_DRAWING_TOOLS,
       // Titles must match study `description` / UI name exactly.
-      indicators: [...DEFAULT_FAVORITE_INDICATORS],
+      indicators: favoritesForThisSite([...DEFAULT_FAVORITE_INDICATORS]),
     },
     ...(input.settingsAdapter ? { settings_adapter: input.settingsAdapter } : {}),
     time_frames: TIME_FRAMES,
@@ -426,11 +430,17 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
         createIrlErlIndicator(PineJS as never) as CustomIndicator,
         createRealSwingsIndicator(PineJS as never) as CustomIndicator,
         createFractalIgorIndicator(PineJS as never) as CustomIndicator,
+        createWilliamsFractalsIndicator(PineJS as never) as CustomIndicator,
+        createZigzagIndicator(PineJS as never) as CustomIndicator,
         createDealingRangesIndicator(PineJS as never) as CustomIndicator,
         createStructureIntelligenceIndicator(PineJS as never) as CustomIndicator,
         createSessionsIndicator(PineJS as never) as CustomIndicator,
-        createFractalTimeIndicator(PineJS as never) as CustomIndicator,
-        createSweepSetupIndicator(PineJS as never) as CustomIndicator,
+        ...(isDevSite()
+          ? [
+              createFractalTimeIndicator(PineJS as never) as CustomIndicator,
+              createSweepSetupIndicator(PineJS as never) as CustomIndicator,
+            ]
+          : []),
         createHtfCandlesIndicator(PineJS as never) as CustomIndicator,
         createReplayMentorIndicator(PineJS as never) as CustomIndicator,
         createForgeTradingAssistantIndicator(PineJS as never) as CustomIndicator,

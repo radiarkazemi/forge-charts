@@ -13,6 +13,7 @@ import type { EntityId } from "@/infrastructure/tradingview";
 import {
   computeFractal,
   FRACTAL_DEFAULTS,
+  markerOffsetAtr,
   paintFractal,
   type FractalDisplayMode,
   type FractalDrawCmd,
@@ -180,10 +181,7 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
           highColor: applyTransparency(highStyle.color, highStyle.transparency),
           lowColor: applyTransparency(lowStyle.color, lowStyle.transparency),
           fontSize,
-          offsetAtr: Math.max(
-            0,
-            Math.min(5, num("offsetAtr", FRACTAL_IGOR_STUDY_DEFAULTS.offsetAtr)),
-          ),
+          offsetAtr: markerOffsetAtr(num("offsetAtr", FRACTAL_IGOR_STUDY_DEFAULTS.offsetAtr)),
           atrLen: Math.max(
             2,
             Math.min(100, Math.floor(num("atrLen", FRACTAL_IGOR_STUDY_DEFAULTS.atrLen))),

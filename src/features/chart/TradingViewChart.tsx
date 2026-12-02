@@ -21,6 +21,8 @@ import { useReplayMentorStudy } from "./useReplayMentorStudy";
 import { useForgeTradingAssistantStudy } from "./useForgeTradingAssistantStudy";
 import { useForgeCertaintyStudy } from "./useForgeCertaintyStudy";
 import { useFractalIgorStudy } from "./useFractalIgorStudy";
+import { useWilliamsFractalsStudy } from "./useWilliamsFractalsStudy";
+import { useZigzagStudy } from "./useZigzagStudy";
 import { useRealSwingsStudy } from "./useRealSwingsStudy";
 import { useBosMssStudy } from "./useBosMssStudy";
 import { useOrderBlockCisdStudy } from "./useOrderBlockCisdStudy";
@@ -300,6 +302,8 @@ export function TradingViewChart({
   useForgeTradingAssistantStudy(controller);
   useForgeCertaintyStudy(controller);
   useFractalIgorStudy(controller);
+  useWilliamsFractalsStudy(controller);
+  useZigzagStudy(controller);
   useRealSwingsStudy(controller);
   useBosMssStudy(controller);
   useOrderBlockCisdStudy(controller);
