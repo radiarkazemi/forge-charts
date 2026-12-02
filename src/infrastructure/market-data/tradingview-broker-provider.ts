@@ -11,6 +11,7 @@ import {
 import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson, HttpError } from "../http/fetch-json";
 import { startPolling } from "./polling";
+import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, synthesizeFromMinuteBars, SYNTH_SECONDS_INTERVALS } from "./synthesize-seconds";
 import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { isTvBrokerSymbol, marketTicksChannelFor, tradingViewSymbolFor } from "./tv-broker-symbols";
@@ -221,9 +222,14 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
           });
           let bars = (json.bars ?? []).map(parseBar).filter((b): b is Bar => b !== null);
           if (group > 1) {
-            const stepSec = intervalSeconds(interval);
-            const hour = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
-            bars = hour != null ? aggregateSessionBars(bars, stepSec, hour) : aggregateBars(bars, stepSec);
+            const parsed = parseInterval(interval);
+            if (parsed.unit === "months") {
+              bars = aggregateMonthBars(bars, parsed.count);
+            } else {
+              const stepSec = intervalSeconds(interval);
+              const hour = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+              bars = hour != null ? aggregateSessionBars(bars, stepSec, hour) : aggregateBars(bars, stepSec);
+            }
           }
           const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
           const filtered = bars.filter((b) => b.time < before).sort((a, b) => a.time - b.time);

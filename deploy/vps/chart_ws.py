@@ -104,6 +104,11 @@ INTERVAL_SPEC: dict[str, tuple[str, int]] = {
     "W": ("1d", 7),
     "1M": ("1d", 30),
     "1mo": ("1d", 30),
+    # Multi-month candles are calendar quarters/halves/years built by the client
+    # from this daily series. Do not treat "3M" as three minutes.
+    "3M": ("1d", 1),
+    "6M": ("1d", 1),
+    "12M": ("1d", 1),
 }
 
 

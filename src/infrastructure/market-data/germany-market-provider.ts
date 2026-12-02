@@ -1,4 +1,4 @@
-import { intervalSeconds, parseInterval, isFxDailyBreak, isMarketSessionOpen, type Bar, type BarRange, type Interval, type Quote, type SymbolInfo } from "@/domain";
+import { alignToInterval, intervalSeconds, parseInterval, isFxDailyBreak, isMarketSessionOpen, type Bar, type BarRange, type Interval, type Quote, type SymbolInfo } from "@/domain";
 import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { startPolling } from "./polling";
@@ -9,6 +9,7 @@ import {
   mongoHistoryPlan,
 } from "./cp-chart-history";
 import { mergeSessionBars } from "./session-fill";
+import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, presentSecondBars } from "./synthesize-seconds";
 import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
@@ -82,6 +83,7 @@ function ohlcPlan(interval: Interval): { request: string; aggregateStep: number 
     return { request: "240", aggregateStep: seconds };
   }
   if (unit === "days" && count === 1) return { request: "1D", aggregateStep: 0 };
+  if (unit === "months" && count > 1) return { request: "1D", aggregateStep: 0 };
   if (unit === "weeks" || unit === "months" || unit === "days") {
     return { request: "1D", aggregateStep: seconds };
   }
@@ -804,7 +806,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
     if (!route) throw new Error(`germany-market: unsupported ${symbol.ticker}`);
     const { unit, count } = parseInterval(interval);
     const step = intervalSeconds(interval);
-    const germanyLimit = Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
+    const germanyLimit =
+      unit === "months" && count > 1
+        ? Math.min(MAX_BARS, Math.max(400, count * 31 * Math.max(range.countBack, 8)))
+        : Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
 
     let bars: Bar[] = [];
     if (unit === "seconds") {
@@ -860,6 +865,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
       }
     }
 
+    if (unit === "months" && count > 1 && bars.length) {
+      bars = aggregateMonthBars(bars, count);
+    }
+
     if (!bars.length) {
       // Forex: soft-miss so the provider chain can try `/tv-history` / Yahoo.
       if (route.kind === "forex") return [];
@@ -899,11 +908,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
       unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal");
     const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
     const alignOpen = (tsSec: number): number =>
-      fxDaily
-        ? alignFxSessionDailyTime(tsSec)
-        : sessionOpen != null
-          ? alignSessionBarTime(tsSec, step, sessionOpen)
-          : alignTime(tsSec, step);
+      unit === "months"
+        ? alignToInterval(tsSec, interval)
+        : fxDaily
+          ? alignFxSessionDailyTime(tsSec)
+          : sessionOpen != null
+            ? alignSessionBarTime(tsSec, step, sessionOpen)
+            : alignTime(tsSec, step);
     const disposers: Unsubscribe[] = [];
     let current: Bar | null = null;
     let lastEmittedClose = Number.NaN;

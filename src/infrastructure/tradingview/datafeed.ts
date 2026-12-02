@@ -56,6 +56,9 @@ export const SUPPORTED_RESOLUTIONS = [
   "1D",
   "1W",
   "1M",
+  "3M",
+  "6M",
+  "12M",
 ] as ResolutionString[];
 
 function barStep(resolution: string): number {
@@ -931,7 +934,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       daily_multipliers: ["1"],
       has_weekly_and_monthly: true,
       weekly_multipliers: ["1"],
-      monthly_multipliers: ["1"],
+      monthly_multipliers: ["1", "3", "6", "12"],
       // Never invent empty candles — flats looked worse than sparse Faraz history.
       // Overnight Iran gaps collapse via SESSION_IRAN_GOLD instead.
       has_empty_bars: false,

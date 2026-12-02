@@ -58,10 +58,12 @@ export function isIntraday(interval: Interval): boolean {
 
 /** Floor a UNIX timestamp (seconds) to the start of its bar. */
 export function alignToInterval(time: number, interval: Interval): number {
-  const { seconds, unit } = parseInterval(interval);
+  const { seconds, unit, count } = parseInterval(interval);
   if (unit === "months") {
+    const span = Math.max(1, Math.min(12, count));
     const d = new Date(time * 1000);
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000;
+    const startMonth = Math.floor(d.getUTCMonth() / span) * span;
+    return Date.UTC(d.getUTCFullYear(), startMonth, 1) / 1000;
   }
   if (unit === "weeks") {
     // Align to Monday 00:00 UTC.
