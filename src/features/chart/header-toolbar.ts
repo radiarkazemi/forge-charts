@@ -2,6 +2,7 @@ import type { ChartLayoutId, LayoutSyncSettings, UserProfile } from "@/applicati
 import { activeProfile, type Settings } from "@/application";
 import type { IChartingLibraryWidget, StudyTemplateMetaInfo } from "@/infrastructure/tradingview";
 import { CHART_LAYOUT_CHOICES, PHONE_LAYOUT_IDS } from "./chart-layouts";
+import { studyIdForName } from "./forge-indicators-catalog";
 
 /** Faraz / TV-style person silhouette (not first-letter chip). */
 function profilePersonIcon(): string {
@@ -843,7 +844,10 @@ function mountIndicatorMenu(doc: Document, widget: IChartingLibraryWidget, handl
       }
       const study = (target.closest("[data-study]") as HTMLElement | null)?.dataset.study;
       if (study) {
-        void widget.activeChart().createStudy(study, false, false).catch(() => null);
+        const studyId = studyIdForName(study);
+        void widget.activeChart().createStudy(studyId, false, false).catch(() =>
+          widget.activeChart().createStudy(study, false, false).catch(() => null),
+        );
         close();
         return;
       }

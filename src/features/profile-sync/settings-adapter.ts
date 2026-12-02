@@ -12,6 +12,8 @@ export const USER_SETTINGS_META_KEY = "forge.tv.userSettings.meta.v1";
 
 /** Default starred Forge indicators (must match study description / UI name). */
 export const DEFAULT_FAVORITE_INDICATORS = [
+  "Williams Fractals",
+  "Zigzag",
   "Order Block + CISD",
   "IFVG + BPR",
   "BOS / MSS",
