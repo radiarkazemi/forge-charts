@@ -12,6 +12,7 @@ import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson, HttpError } from "../http/fetch-json";
 import { startPolling } from "./polling";
 import { aggregateBars, synthesizeFromMinuteBars, SYNTH_SECONDS_INTERVALS } from "./synthesize-seconds";
+import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { isTvBrokerSymbol, marketTicksChannelFor, tradingViewSymbolFor } from "./tv-broker-symbols";
 import { fetchCpChartHistory, mongoHistoryPlan } from "./cp-chart-history";
 import { sessionDailyOpen } from "./session-bars";
@@ -165,7 +166,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
   ): Promise<Bar[]> {
     if (!mongoHistoryPlan(interval)) return [];
     try {
-      return await fetchCpChartHistory(symbol.ticker, interval, range);
+      return await fetchCpChartHistory(symbol.ticker, interval, range, {
+        sessionOpen: intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval) ?? undefined,
+      });
     } catch {
       return [];
     }
@@ -218,7 +221,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
           });
           let bars = (json.bars ?? []).map(parseBar).filter((b): b is Bar => b !== null);
           if (group > 1) {
-            bars = aggregateBars(bars, intervalSeconds(interval));
+            const stepSec = intervalSeconds(interval);
+            const hour = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+            bars = hour != null ? aggregateSessionBars(bars, stepSec, hour) : aggregateBars(bars, stepSec);
           }
           const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
           const filtered = bars.filter((b) => b.time < before).sort((a, b) => a.time - b.time);
@@ -274,7 +279,13 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
       const nowSec = Math.floor(Date.now() / 1000);
       // Quote timestamps are often the previous bar or the next period close.
       // The chart only accepts the candle it already has, or the next one.
-      const bucket = step >= 86_400 ? sessionDailyOpen(symbol, nowSec) : nowSec - (nowSec % Math.max(1, step));
+      const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+      const bucket =
+        step >= 86_400
+          ? sessionDailyOpen(symbol, nowSec)
+          : sessionOpen != null
+            ? alignSessionBarTime(nowSec, step, sessionOpen)
+            : nowSec - (nowSec % Math.max(1, step));
       lastTickMs = Date.now();
       if (!current || current.time !== bucket) {
         const open = current && current.time < bucket ? current.close : price;

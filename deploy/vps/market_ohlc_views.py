@@ -2,9 +2,16 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+from broker_session import ny_session_bucket, resolve_session, session_applies
 
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -162,12 +169,18 @@ def _parse_compact_bars(raw) -> list[dict]:
     return out
 
 
-def resample_bars(bars: list[dict], bucket_sec: int) -> list[dict]:
+def resample_bars(bars: list[dict], bucket_sec: int, session_open: int | None = None) -> list[dict]:
     if not bars or bucket_sec <= 60:
         return bars
+    use_session = session_applies(bucket_sec, session_open)
     buckets: dict[int, list[dict]] = {}
     for bar in bars:
-        key = (int(bar["time"]) // bucket_sec) * bucket_sec
+        stamp = int(bar["time"])
+        key = (
+            ny_session_bucket(stamp, bucket_sec, int(session_open))
+            if use_session and session_open is not None
+            else (stamp // bucket_sec) * bucket_sec
+        )
         buckets.setdefault(key, []).append(bar)
     out: list[dict] = []
     for key in sorted(buckets):
@@ -419,7 +432,13 @@ def patch_store_holes(bars: list[dict], step: int, end: int | None) -> list[dict
     return [out[t] for t in sorted(out)]
 
 
-def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None) -> list[dict]:
+def yahoo_candles(
+    symbol: str,
+    interval: str,
+    limit: int,
+    end: int | None = None,
+    session_open: int | None = None,
+) -> list[dict]:
     # Prefer spot-ish FX symbol over COMEX futures when used as last resort.
     y_symbol = FX_YAHOO.get(symbol.upper()) or ("XAUUSD=X" if symbol.upper() in GOLD_SYMBOLS else symbol)
     if symbol.upper() == "GC=F":
@@ -487,7 +506,7 @@ def yahoo_candles(symbol: str, interval: str, limit: int, end: int | None = None
     bucket = INTERVAL_SECONDS.get(interval, 0)
     yahoo_step = {"1m": 60, "5m": 300, "15m": 900, "30m": 900, "1h": 3600, "4h": 3600, "1d": 86400}.get(interval, bucket)
     if bucket > yahoo_step > 0:
-        bars = resample_bars(bars, bucket)
+        bars = resample_bars(bars, bucket, session_open)
     if len(bars) > limit:
         bars = bars[-limit:]
     return bars
@@ -546,6 +565,11 @@ class OhlcView(APIView):
         bars: list[dict] = []
         gold_roll = 0
         session_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS or sym_key in FX_YAHOO
+        session_open = resolve_session(
+            request.query_params.get("session"),
+            sym_key,
+            str(request.query_params.get("exchange") or ""),
+        )
         try:
             if sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS:
                 # Prefer Iran FOREXCOM spot (~real XAU). Yahoo GC=F futures print ~$40–60 higher.
@@ -575,10 +599,10 @@ class OhlcView(APIView):
                 # A holiday or an early close has no FOREX.com print, so it
                 # stays a gap. Nothing is copied or taken from another market.
                 if len(bars) < 8:
-                    bars = yahoo_candles("XAUUSD", interval, limit, end)
+                    bars = yahoo_candles("XAUUSD", interval, limit, end, session_open)
                     source = "yahoo-xauusd"
             elif sym_key in FX_YAHOO:
-                bars = yahoo_candles(sym_key, interval, limit, end)
+                bars = yahoo_candles(sym_key, interval, limit, end, session_open)
                 source = "yahoo-fx"
             else:
                 bars = fetch_binance_klines(sym_u, interval, limit, end)
@@ -592,7 +616,7 @@ class OhlcView(APIView):
         if session_book and interval not in ("1d", "1w", "1M"):
             bars = keep_session_bars(bars)
             if gold_roll:
-                bars = resample_bars(bars, gold_roll)
+                bars = resample_bars(bars, gold_roll, session_open)
             if len(bars) > limit:
                 bars = bars[-limit:]
         live = bool(bars) and source != "offline"
