@@ -245,6 +245,7 @@ button:hover { border-color: #83663c; }
   gap: 14px;
 }
 .panel { padding: 8px 18px 16px; }
+.panel + .panel { margin-top: 14px; }
 .panel h2 {
   margin: 0;
   font-size: 15px;
