@@ -171,8 +171,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private readonly seriesTail = new Map<string, number>();
   /** Last bar OHLC, so a live tick updates the candle that is already drawn. */
   private readonly seriesHead = new Map<string, Bar>();
-  /** Stops a 3M/6M/12M chart from requesting history again on every frame. */
-  private readonly monthBurst = new Map<string, { at: number; n: number; bars: Bar[] }>();
+  /** One short 3M/6M/12M page. Later requests reuse it so the chart can open. */
+  private readonly monthPage = new Map<string, Bar[]>();
+  private readonly monthInflight = new Map<string, Promise<Bar[]>>();
   private readonly quoteTimers = new Map<string, ReturnType<typeof setInterval>>();
 
   /** When set, history past this unix-second is hidden and live ticks are muted. */
@@ -498,12 +499,12 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       let countBack = periodParams.countBack;
       const stepNow = barStep(String(resolution));
       const multiMonth = stepNow >= 60 * 86_400;
-      const burstKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+      const monthKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
       if (multiMonth) {
-        const burst = this.monthBurst.get(burstKey);
-        const nowMs = Date.now();
-        if (burst && nowMs - burst.at < 8_000 && burst.n >= 3 && burst.bars.length) {
-          onResult(burst.bars.map((bar) => toTvBar(bar, stepNow)), { noData: true });
+        markTfSwitch(8_000);
+        const ready = this.monthPage.get(monthKey);
+        if (ready?.length) {
+          onResult(ready.map((bar) => toTvBar(bar, stepNow)), { noData: true });
           return;
         }
       }
@@ -533,8 +534,22 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         countBack = clamped.countBack;
       }
 
+      const loadMonth = (): Promise<{ bars: Bar[]; providerId: string; isSynthetic: boolean }> => {
+        const pending = this.monthInflight.get(monthKey);
+        if (pending) {
+          return pending.then((bars) => ({ bars, providerId: "month-page", isSynthetic: false }));
+        }
+        const run = this.marketData
+          .fetchHistory(symbol, String(resolution), { from, to, countBack })
+          .then((result) => result.bars);
+        this.monthInflight.set(monthKey, run);
+        void run.finally(() => {
+          if (this.monthInflight.get(monthKey) === run) this.monthInflight.delete(monthKey);
+        });
+        return run.then((bars) => ({ bars, providerId: "month-page", isSynthetic: false }));
+      };
       const { bars, providerId, isSynthetic } = multiMonth
-        ? await this.marketData.fetchHistory(symbol, String(resolution), { from, to, countBack })
+        ? await loadMonth()
         : await this.fetchCovering(symbol, String(resolution), {
             from,
             to,
@@ -578,17 +593,15 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         }
       }
       const tvBars = painted.map((bar) => toTvBar(bar, step));
-      const monthDone = multiMonth && painted.length < (countBack || 1);
       if (multiMonth) {
-        const prev = this.monthBurst.get(burstKey);
-        const nowMs = Date.now();
-        this.monthBurst.set(burstKey, {
-          at: nowMs,
-          n: prev && nowMs - prev.at < 8_000 ? prev.n + 1 : 1,
-          bars: painted,
-        });
+        this.monthPage.set(monthKey, painted);
+        const tail = painted[painted.length - 1]!;
+        this.seriesTail.set(monthKey, tail.time);
+        this.seriesHead.set(monthKey, tail);
       }
-      onResult(tvBars, { noData: monthDone });
+      // A 3M/6M/12M chart opens on this page. More history requests are what
+      // kept the loading screen up.
+      onResult(tvBars, { noData: multiMonth ? true : false });
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
@@ -663,6 +676,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
     const step = barStep(resolution);
     const daily = step >= 86_400;
+    const multiMonth = step >= 60 * 86_400;
     const tailKey = `${symbol.exchange}:${symbol.ticker}|${resKey}`;
     let chartTime = this.seriesTail.get(tailKey) ?? 0;
     let lastSent = 0;
@@ -694,6 +708,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     };
     const unsubscribe = this.marketData.subscribe(symbol, resolution, (bar) => {
       if (this.replayActive) return;
+      // A tick before the quarter page arrives opens a candle the history then
+      // cannot replace, and the 3M chart stays on the loading screen.
+      if (multiMonth && (this.seriesTail.get(tailKey) ?? 0) <= 0) return;
       const price = bar.close;
       if (!Number.isFinite(price)) return;
       const known = this.seriesTail.get(tailKey) ?? 0;

@@ -10,8 +10,8 @@ import { parseInterval, type Interval } from "@/domain";
 export const FIRST_HISTORY_PAGE = 240;
 /** Extra bars when the user scrolls left. */
 export const SCROLL_HISTORY_PAGE = 2_400;
-/** 3M / 6M / 12M. Forty quarters is about a decade, not a century. */
-export const MULTI_MONTH_BARS = 40;
+/** 3M / 6M / 12M. A short page is what the chart can open. */
+export const MULTI_MONTH_BARS = 12;
 
 /** Nominal length of a 3M / 6M / 12M candle, or null for every other resolution. */
 export function multiMonthStep(interval: string): number | null {
@@ -99,8 +99,8 @@ export function isLiveHistoryPage(range: { to: number; countBack: number }): boo
 }
 
 let tfSwitchUntil = 0;
-export function markTfSwitch(): void {
-  tfSwitchUntil = Date.now() + 1_200;
+export function markTfSwitch(ms = 1_200): void {
+  tfSwitchUntil = Math.max(tfSwitchUntil, Date.now() + ms);
 }
 export function isTfSwitching(): boolean {
   return Date.now() < tfSwitchUntil;
