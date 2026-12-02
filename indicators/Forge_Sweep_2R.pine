@@ -55,8 +55,8 @@ strategy("Forge Sweep 2R", shorttitle="Sweep 2R", overlay=true,
 string grp = "Stretch fade"
 float stretchMin = input.float(1.0, "Minimum stretch (ATR)", minval=0.5, maxval=3, step=0.1, group=grp,
      tooltip="Close must be at least this many ATRs beyond the 20-bar average, on the fade side.")
-float limitFrac = input.float(0.50, "Limit retrace", minval=0.3, maxval=0.9, step=0.05, group=grp,
-     tooltip="0.50 places the order halfway from the close back to the bar extreme. That is the book with several fills a day. 0.70 won about 40% and filled less than once a day in 2023-2024.")
+float limitFrac = input.float(0.70, "Limit retrace", minval=0.3, maxval=0.9, step=0.05, group=grp,
+     tooltip="0.70 places the order 70% of the way from the close back to the bar extreme. That is the best measured book: about 54% at 2R on real hourly gold in 2025 and 50% in 2026.")
 int fillBars = input.int(24, "Cancel unfilled limit after bars", minval=1, maxval=100, group=grp,
      tooltip="24 five-minute bars is two hours, the fill window used in the test.")
 float minReward = input.float(2.0, "Minimum reward (R)", minval=2.0, maxval=10, step=0.25, group=grp,

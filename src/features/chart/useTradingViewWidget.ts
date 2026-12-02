@@ -281,6 +281,22 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         window.clearTimeout(readyTimer);
         controller.attach(widget);
         onWidgetReady(widget);
+        const sweepKey = "forge.charts.sweep2rApplied.v1";
+        if (isPrimary && typeof localStorage !== "undefined" && localStorage.getItem(sweepKey) !== "1") {
+          const applySweep = () => {
+            void controller.ensureSweep2RStudy().then((added) => {
+              if (added) {
+                try {
+                  localStorage.setItem(sweepKey, "1");
+                } catch {
+                  /* ignore */
+                }
+              }
+            });
+          };
+          applySweep();
+          window.setTimeout(applySweep, 1500);
+        }
         // Bottom-left Forge mark inside the chart pane (TV / Faraz logo slot).
         unmountForgeLogo?.();
         unmountForgeLogo = mountForgeChartLogo(widget);

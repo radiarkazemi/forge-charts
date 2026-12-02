@@ -24,6 +24,7 @@ import { IRL_ERL_STUDY_ID } from "@/features/chart/irl-erl-indicator";
 import { REPLAY_MENTOR_STUDY_ID } from "@/features/chart/replay-mentor-indicator";
 import { SESSIONS_STUDY_ID } from "@/features/chart/sessions-indicator";
 import { SI_STUDY_ID } from "@/features/chart/structure-intelligence-indicator";
+import { SWEEP_2R_STUDY_ID } from "@/features/chart/sweep-2r-indicator";
 import { WATERMARK_STUDY_ID } from "@/features/chart/watermark-indicator";
 import { allowNativeIndicatorsOnce } from "@/features/chart/indicators-intercept";
 import {
@@ -520,6 +521,33 @@ export class ChartController {
     }
   }
 
+  /** Put Forge Sweep 2R on the chart if it is not already there. */
+  async ensureSweep2RStudy(): Promise<boolean> {
+    try {
+      const chart = this.activeChart() as
+        | (IChartWidgetApi & {
+            getAllStudies?: () => Array<{ name?: string; id?: string }>;
+            createStudy?: (
+              name: string,
+              forceOverlay?: boolean,
+              lock?: boolean,
+            ) => Promise<unknown>;
+          })
+        | null;
+      if (!chart?.createStudy) return false;
+      const studies = chart.getAllStudies?.() ?? [];
+      const present = studies.some((study) => {
+        const name = study.name ?? "";
+        return /sweep\s*2r/i.test(name) || name === SWEEP_2R_STUDY_ID;
+      });
+      if (present) return true;
+      const id = await chart.createStudy(SWEEP_2R_STUDY_ID, true, false);
+      return id != null;
+    } catch {
+      return false;
+    }
+  }
+
   /** Remove the default Volume pane so it does not load at startup. */
   removeVolumeStudy(): void {
     try {
@@ -720,6 +748,7 @@ export class ChartController {
     if (/forge\s*structure\s*intelligence|forge\s*si/i.test(name)) return SI_STUDY_ID;
     if (/forge\s*sessions|sessions\s*\[luxalgo\]/i.test(name)) return SESSIONS_STUDY_ID;
     if (/forge\s*trading\s*assistant|forge\s*ta\b/i.test(name)) return FTA_STUDY_ID;
+    if (/forge\s*sweep\s*2r|sweep\s*2r/i.test(name)) return SWEEP_2R_STUDY_ID;
     if (/forge\s*certainty/i.test(name)) return CERTAINTY_STUDY_ID;
     if (/forge\s*replay\s*mentor|replay\s*mentor/i.test(name)) return REPLAY_MENTOR_STUDY_ID;
     if (/ict\s*htf\s*candles/i.test(name)) return HTF_CANDLES_STUDY_ID;

@@ -25,6 +25,7 @@ import { createOrderBlockCisdIndicator } from "@/features/chart/order-block-cisd
 import { createIfvgBprIndicator } from "@/features/chart/ifvg-bpr-indicator";
 import { createIrlErlIndicator } from "@/features/chart/irl-erl-indicator";
 import { createWatermarkIndicator } from "@/features/chart/watermark-indicator";
+import { createSweep2RIndicator } from "@/features/chart/sweep-2r-indicator";
 import type { ISettingsAdapter } from "./types";
 import { DEFAULT_FAVORITE_INDICATORS } from "@/features/profile-sync";
 
@@ -415,6 +416,7 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
         createForgeTradingAssistantIndicator(PineJS as never) as CustomIndicator,
         createForgeCertaintyIndicator(PineJS as never) as CustomIndicator,
         createWatermarkIndicator(PineJS as never) as CustomIndicator,
+        createSweep2RIndicator(PineJS as never) as CustomIndicator,
       ]),
   };
 }
