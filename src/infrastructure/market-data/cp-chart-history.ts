@@ -103,31 +103,31 @@ function utcAtNewYork(year: number, month: number, day: number, hour: number): n
 }
 
 /**
- * Snap a daily bar onto the forex day open: 17:00 America/New_York.
+ * Snap a daily bar onto a New York session open.
  *
- * Euro dailies are already 17:00 New York (21:00 UTC in summer, 22:00 UTC in
- * winter). Gold is stamped an hour later (22:00 / 23:00 UTC). A fixed 22:00 UTC
- * session cannot hold both, so the library drew each winter/summer day twice.
+ * FX majors open at 17:00. FOREXCOM gold opens at 18:00, so a 17:00 stamp
+ * lands in the daily break and the candle shows on the previous day.
+ * The hour follows daylight time, so summer and winter stay one candle.
  */
-export function alignFxSessionDailyTime(timeSec: number): number {
+export function alignFxSessionDailyTime(timeSec: number, openHour = 17): number {
   const ny = nyClock(timeSec);
   let year = ny.year;
   let month = ny.month;
   let day = ny.day;
-  if (ny.hour < 17) {
+  if (ny.hour < openHour) {
     const prev = new Date(Date.UTC(year, month - 1, day) - 86_400_000);
     year = prev.getUTCFullYear();
     month = prev.getUTCMonth() + 1;
     day = prev.getUTCDate();
   }
-  return utcAtNewYork(year, month, day, 17);
+  return utcAtNewYork(year, month, day, openHour);
 }
 
-/** Dedupe daily bars onto the 22:00 UTC session grid (last write wins). */
-export function alignFxDailyBars(bars: readonly Bar[]): Bar[] {
+/** Dedupe daily bars onto one session open (last write wins). */
+export function alignFxDailyBars(bars: readonly Bar[], openHour = 17): Bar[] {
   const byTime = new Map<number, Bar>();
   for (const bar of bars) {
-    const time = alignFxSessionDailyTime(bar.time);
+    const time = alignFxSessionDailyTime(bar.time, openHour);
     byTime.set(time, { ...bar, time });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
@@ -141,7 +141,7 @@ export async function fetchCpChartHistory(
   apiSymbol: string,
   interval: Interval,
   range: BarRange,
-  options?: { readonly fxSession?: boolean; readonly sessionOpen?: number },
+  options?: { readonly fxSession?: boolean; readonly sessionOpen?: number; readonly dailyOpenHour?: number },
 ): Promise<Bar[]> {
   const plan = mongoHistoryPlan(interval);
   if (!plan) throw new Error(`cp-chart-history: unsupported interval ${interval}`);
@@ -219,8 +219,8 @@ export async function fetchCpChartHistory(
 
   // FX/metals only. Snapping crypto (and equities) onto 22:00 UTC while the
   // live feed stays on midnight UTC painted a second daily candle.
-  if (options?.fxSession && plan.timeframe === "1d" && plan.group === 1) {
-    bars = alignFxDailyBars(bars).filter((b) => b.time < before);
+  if (options?.fxSession && plan.timeframe === "1d" && plan.group === 1 && options.dailyOpenHour != null) {
+    bars = alignFxDailyBars(bars, options.dailyOpenHour).filter((b) => b.time < before);
   }
 
   if (!bars.length) return [];

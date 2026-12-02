@@ -11,7 +11,7 @@ import {
 import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, presentSecondBars } from "./synthesize-seconds";
-import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
+import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 /**
@@ -308,14 +308,15 @@ function applyTick(
   tsSec: number,
   step: number,
   volumeDelta = 0,
-  /** FX 1D must sit on 22:00 UTC — midnight floor invents a premature daily candle. */
+  /** FX 1D sits on this broker's New York open, not midnight UTC. */
   fxDaily = false,
   /** 2H–12H broker session (NY open hour). Null keeps the UTC clock bucket. */
   sessionOpen: number | null = null,
+  dailyOpenHour = 17,
 ): Bar {
   const nowSec = Math.floor(Date.now() / 1000);
   const wallBucket = fxDaily
-    ? alignFxSessionDailyTime(nowSec)
+    ? alignFxSessionDailyTime(nowSec, dailyOpenHour)
     : sessionOpen != null
       ? alignSessionBarTime(nowSec, step, sessionOpen)
       : alignTime(nowSec, step);
@@ -824,11 +825,16 @@ export class GermanyMarketProvider implements MarketDataProvider {
       // Metals skip Mongo on 1H (that series had copied closes) but the same
       // 1H parents are the source TradingView rolls into 4H.
       const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+      const dailyOpen =
+        unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal")
+          ? brokerIntradayOpenHour(symbol.exchange, symbol.ticker) ?? 17
+          : null;
       if (mongoHistoryPlan(interval) && (route.kind !== "metal" || sessionOpen != null)) {
         try {
           bars = await fetchCpChartHistory(route.apiSymbol, interval, range, {
             fxSession: route.kind === "forex" || route.kind === "metal",
             sessionOpen: sessionOpen ?? undefined,
+            dailyOpenHour: dailyOpen ?? undefined,
           });
         } catch {
           bars = [];
@@ -881,10 +887,11 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // `to <= 0` means “latest window” (TV first request sometimes sends 0).
     const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
     let filtered = bars.filter((b) => b.time < before).sort((a, b) => a.time - b.time);
-    // Germany `/ohlc/` 1D is midnight UTC — snap FX/metals onto the 22:00 grid.
-    // Crypto and other 24h books stay on midnight so they match the live candle.
+    // Germany `/ohlc/` 1D is midnight UTC. Gold stays on 18:00 New York;
+    // FX majors stay on 17:00. A 17:00 gold stamp sits in the daily break.
     if (unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal")) {
-      filtered = alignFxDailyBars(filtered).filter((b) => b.time < before);
+      const hour = brokerIntradayOpenHour(symbol.exchange, symbol.ticker) ?? 17;
+      filtered = alignFxDailyBars(filtered, hour).filter((b) => b.time < before);
     }
     if (!filtered.length) return [];
     return filtered.slice(-Math.max(range.countBack, 1));
@@ -906,12 +913,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
     }
     const fxDaily =
       unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal");
+    const dailyOpenHour = fxDaily ? brokerIntradayOpenHour(symbol.exchange, symbol.ticker) ?? 17 : 17;
     const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
     const alignOpen = (tsSec: number): number =>
       unit === "months"
         ? alignToInterval(tsSec, interval)
         : fxDaily
-          ? alignFxSessionDailyTime(tsSec)
+          ? alignFxSessionDailyTime(tsSec, dailyOpenHour)
           : sessionOpen != null
             ? alignSessionBarTime(tsSec, step, sessionOpen)
             : alignTime(tsSec, step);
@@ -950,7 +958,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       lastPrice = price;
       // Paint the live price immediately. Waiting for the history seed left the
       // 1m candle sitting on its low while 15s and 30s already showed the quote.
-      emit(applyTick(current, price, ts, step, volumeDelta, fxDaily, sessionOpen));
+      emit(applyTick(current, price, ts, step, volumeDelta, fxDaily, sessionOpen, dailyOpenHour));
     };
 
     // Seed forming bar from real OHLC before applying live ticks (avoids flat O=H=L=C).

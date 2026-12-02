@@ -3,7 +3,7 @@ import { createStore, type MarketDataService, type Store, type SymbolRepository,
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
-import { canonicalizeBar } from "@/infrastructure/market-data/session-bars";
+import { canonicalizeBar, keepSessionOpen } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
   emptyTseSeries,
@@ -582,14 +582,17 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         // update that follows (30s froze on the previous candle).
         const kept = ready.filter((bar) => bar.time <= wall);
         painted = kept.length > 0 ? kept : [{ ...ready[ready.length - 1]!, time: wall }];
-        const tail = painted[painted.length - 1]!.time;
+      }
+      if (painted.length > 0) {
+        const tail = painted[painted.length - 1]!;
         const tailKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
         // The first page is the series the chart actually shows. A live tick
         // that landed before this must not leave the tail in the future, or
-        // the big pane drops every later candle.
-        if (periodParams.firstDataRequest || tail > (this.seriesTail.get(tailKey) ?? 0)) {
-          this.seriesTail.set(tailKey, tail);
-          this.seriesHead.set(tailKey, painted[painted.length - 1]!);
+        // the big pane drops every later candle. Daily must seed from this
+        // page too, or the first quote's open replaces the session open.
+        if (periodParams.firstDataRequest || tail.time > (this.seriesTail.get(tailKey) ?? 0)) {
+          this.seriesTail.set(tailKey, tail.time);
+          this.seriesHead.set(tailKey, tail);
         }
       }
       const tvBars = painted.map((bar) => toTvBar(bar, step));
@@ -758,11 +761,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           volume: forming.volume,
         };
       } else {
+        const high = Math.max(forming.high, bar.high, price);
+        const low = Math.min(forming.low, bar.low, price);
         forming = {
           time: target,
-          open: forming.open || bar.open,
-          high: Math.max(forming.high, bar.high, price),
-          low: Math.min(forming.low, bar.low, price),
+          open: keepSessionOpen(forming.open, bar.open, high, low),
+          high,
+          low,
           close: price,
           volume: Math.max(forming.volume, bar.volume),
         };

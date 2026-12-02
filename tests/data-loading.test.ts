@@ -329,7 +329,7 @@ describe("chart history and the live candle", () => {
   it("keeps a daily tick on the forex session candle for every broker", async () => {
     const clock = Date.parse("2026-11-26T07:40:00Z");
     vi.spyOn(Date, "now").mockReturnValue(clock);
-    const sessionOpen = alignFxSessionDailyTime(Math.floor(clock / 1000));
+    const sessionOpen = alignFxSessionDailyTime(Math.floor(clock / 1000), 18);
     const utcMidnight = Math.floor(clock / 1000) - (Math.floor(clock / 1000) % 86_400);
     expect(sessionOpen).not.toBe(utcMidnight);
     const live = { push: (_bar: Bar) => undefined };
