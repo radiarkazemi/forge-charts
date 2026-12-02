@@ -230,23 +230,30 @@ describe("candle shaping", () => {
 });
 
 describe("daily session stamp", () => {
-  it("moves an 18:00 New York gold daily onto the 17:00 session open", () => {
+  it("keeps FOREXCOM gold on 18:00 New York and majors on 17:00", () => {
     const winter = Math.floor(Date.parse("2026-11-22T23:00:00Z") / 1000);
     const summer = Math.floor(Date.parse("2026-07-15T22:00:00Z") / 1000);
-    const winterOpen = alignFxSessionDailyTime(winter);
-    const summerOpen = alignFxSessionDailyTime(summer);
-    expect(new Date(winterOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("17");
-    expect(new Date(summerOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("17");
-    expect(alignFxSessionDailyTime(winterOpen)).toBe(winterOpen);
+    const winterOpen = alignFxSessionDailyTime(winter, 18);
+    const summerOpen = alignFxSessionDailyTime(summer, 18);
+    expect(new Date(winterOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("18");
+    expect(new Date(summerOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("18");
+    expect(winterOpen).toBe(winter);
+    expect(alignFxSessionDailyTime(winterOpen, 18)).toBe(winterOpen);
     const collapsed = alignFxDailyBars([
       bar(winter, 1, 3, 1, 2),
-      bar(winterOpen, 1, 4, 0.5, 2.5),
-    ]);
+      bar(winter + 3600, 1, 4, 0.5, 2.5),
+    ], 18);
     expect(collapsed).toHaveLength(1);
     expect(collapsed[0]?.time).toBe(winterOpen);
-    expect(collapseDailyBars(gold, "1D", [bar(winter, 1, 3, 1, 2), bar(winterOpen, 1, 4, 0.5, 2.5)])).toHaveLength(1);
+    expect(collapseDailyBars(gold, "1D", [bar(winter, 1, 3, 1, 2), bar(winter + 3600, 1, 4, 0.5, 2.5)])).toHaveLength(1);
+    expect(collapseDailyBars(gold, "1D", [bar(winter, 1, 3, 1, 2), bar(winter - 3600, 9, 9, 9, 9)])).toHaveLength(2);
     expect(canonicalizeBar(gold, "1", bar(winter, 1, 2, 1, 1.5)).time).toBe(winter);
     expect(sessionDailyOpen(gold, winter)).toBe(winterOpen);
+    const euro: SymbolInfo = { ...gold, ticker: "EURUSD", name: "Euro" };
+    const euroOpen = alignFxSessionDailyTime(winter, 17);
+    expect(new Date(euroOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("17");
+    expect(sessionDailyOpen(euro, winter)).toBe(euroOpen);
+    expect(euroOpen).not.toBe(winterOpen);
   });
 });
 

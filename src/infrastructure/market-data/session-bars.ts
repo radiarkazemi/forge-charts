@@ -7,6 +7,7 @@
  */
 
 import { parseInterval, type Bar, type Interval, type SymbolInfo } from "@/domain";
+import { brokerIntradayOpenHour } from "./broker-session";
 import { alignFxSessionDailyTime } from "./cp-chart-history";
 
 const TEHRAN_OFFSET_SEC = 3 * 3_600 + 30 * 60;
@@ -24,13 +25,15 @@ export function isDailyInterval(interval: Interval | string): boolean {
 export function sessionDailyOpen(symbol: SymbolInfo, timeSec: number): number {
   const session = (symbol.session || "").toLowerCase();
   const exchange = symbol.exchange.toUpperCase();
+  const brokerHour = brokerIntradayOpenHour(symbol.exchange, symbol.ticker);
   if (
+    brokerHour != null ||
     session.startsWith("2200-2159") ||
     session.startsWith("1800-1700") ||
     session.startsWith("1700-1700") ||
     session.startsWith("1700-1659")
   ) {
-    return alignFxSessionDailyTime(timeSec);
+    return alignFxSessionDailyTime(timeSec, brokerHour ?? 17);
   }
   if (session.startsWith("0900-") || exchange === "TSE" || exchange === "IRAN" || exchange === "TGJU") {
     return tehranClockOpen(timeSec, 9 * 3_600);
