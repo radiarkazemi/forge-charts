@@ -11,6 +11,9 @@ export const SCROLL_HISTORY_PAGE = 2_400;
 
 /** How many bars the first 4H/1H/1D page must include to fill a 6M-style viewport. */
 export function firstHistoryPage(stepSec: number): number {
+  // 3M / 6M / 12M. 600 of those bars is more than a century, and the library
+  // tries to build every one before the chart can appear.
+  if (stepSec >= 60 * 86_400) return 40;
   if (stepSec >= 86_400) return 600;
   if (stepSec >= 14_400) return 1_200;
   if (stepSec >= 3_600) return 2_400;

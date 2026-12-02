@@ -167,4 +167,20 @@ describe("closed market does not grow candles", () => {
     expect(packed.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
     expect(packed.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("24x7");
   });
+
+  it("opens a saved 3M chart with a normal bar spacing", () => {
+    const layout = {
+      charts: [
+        {
+          panes: [{ sources: [{ state: { interval: "3M", symbol: "FOREXCOM:XAUUSD" } }] }],
+          timeScale: { m_barSpacing: 0.02, m_rightOffset: 9000 },
+        },
+      ],
+    };
+    const packed = JSON.parse(packLibrarySessionJson(JSON.stringify(layout))) as {
+      charts: Array<{ timeScale: { m_barSpacing: number; m_rightOffset: number } }>;
+    };
+    expect(packed.charts[0]?.timeScale.m_barSpacing).toBe(8);
+    expect(packed.charts[0]?.timeScale.m_rightOffset).toBe(10);
+  });
 });

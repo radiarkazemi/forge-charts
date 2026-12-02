@@ -154,6 +154,8 @@ describe("history page size", () => {
     expect(firstHistoryPage(300)).toBe(1_800);
     expect(firstHistoryPage(1_800)).toBe(800);
     expect(firstHistoryPage(14_400)).toBe(1_200);
+    expect(firstHistoryPage(86_400)).toBe(600);
+    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(40);
     expect(historyFetchLimit(300, 14_400)).toBe(1_200);
   });
 });
