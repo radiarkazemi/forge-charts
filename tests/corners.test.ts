@@ -24,7 +24,7 @@ import {
   isTfSwitching,
   markTfSwitch,
 } from "@/infrastructure/market-data/history-page";
-import { canonicalizeBar, collapseDailyBars, sessionDailyOpen } from "@/infrastructure/market-data/session-bars";
+import { canonicalizeBar, collapseDailyBars, keepSessionOpen, sessionDailyOpen } from "@/infrastructure/market-data/session-bars";
 import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import {
   liveSecondUpdate,
@@ -254,6 +254,14 @@ describe("daily session stamp", () => {
     expect(new Date(euroOpen * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" })).toBe("17");
     expect(sessionDailyOpen(euro, winter)).toBe(euroOpen);
     expect(euroOpen).not.toBe(winterOpen);
+  });
+
+  it("drops a live open that sits above the daily high", () => {
+    const high = 3679.92;
+    const low = 3570.85;
+    expect(keepSessionOpen(3699.53, 3606.91, high, low)).toBe(3606.91);
+    expect(keepSessionOpen(3606.91, 3699.53, high, low)).toBe(3606.91);
+    expect(keepSessionOpen(3606.91, 3660.45, high, low)).toBe(3606.91);
   });
 });
 

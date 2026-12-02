@@ -90,6 +90,18 @@ export function collapseDailyBars(
   return [...byDay.values()].sort((a, b) => a.time - b.time);
 }
 
+/**
+ * The session open is the first price of that day. A live quote can arrive
+ * first with an open from another field (above the high). Once a real open
+ * is inside the candle, keep it. Replace an open that sits outside the range.
+ */
+export function keepSessionOpen(currentOpen: number, incomingOpen: number, high: number, low: number): number {
+  const inside = (open: number) => Number.isFinite(open) && open > 0 && open <= high && open >= low;
+  if (inside(currentOpen)) return currentOpen;
+  if (inside(incomingOpen)) return incomingOpen;
+  return Number.isFinite(currentOpen) && currentOpen > 0 ? currentOpen : incomingOpen;
+}
+
 export function canonicalizeBar(symbol: SymbolInfo, interval: Interval | string, bar: Bar): Bar {
   if (!isDailyInterval(interval)) return bar;
   const time = sessionDailyOpen(symbol, bar.time);
