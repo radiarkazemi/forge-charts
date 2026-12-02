@@ -125,17 +125,6 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
     section: "builtin",
   },
   {
-    id: "builtin-williams-fractal",
-    name: WILLIAMS_FRACTALS_STUDY_NAME,
-    studyId: WILLIAMS_FRACTALS_STUDY_ID,
-    author: "Forge",
-    shortDescription: "Williams fractal up and down marks on the pivot candle",
-    tags: ["fractal", "williams", "technicals"],
-    favorite: false,
-    usesLabel: "—",
-    section: "builtin",
-  },
-  {
     id: "builtin-wma",
     name: "Moving Average Weighted",
     studyId: "Moving Average Weighted",
@@ -422,17 +411,6 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
     section: "builtin",
   },
   {
-    id: "builtin-zigzag",
-    name: ZIGZAG_STUDY_NAME,
-    studyId: ZIGZAG_STUDY_ID,
-    author: "Forge",
-    shortDescription: "Zigzag reversals, projected pivot, price and volume",
-    tags: ["zigzag", "swing", "technicals"],
-    favorite: false,
-    usesLabel: "—",
-    section: "builtin",
-  },
-  {
     id: "builtin-vortex",
     name: "Vortex Indicator",
     studyId: "Vortex Indicator",
@@ -457,6 +435,28 @@ export const BUILTIN_INDICATORS: readonly ForgeIndicatorEntry[] = [
 ] as const;
 
 export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
+  {
+    id: "builtin-williams-fractal",
+    name: WILLIAMS_FRACTALS_STUDY_NAME,
+    studyId: WILLIAMS_FRACTALS_STUDY_ID,
+    author: "Forge",
+    shortDescription: "Williams fractal up and down marks on the pivot candle",
+    tags: ["fractal", "williams", "technicals"],
+    favorite: true,
+    usesLabel: "Forge",
+    section: "forge",
+  },
+  {
+    id: "builtin-zigzag",
+    name: ZIGZAG_STUDY_NAME,
+    studyId: ZIGZAG_STUDY_ID,
+    author: "Forge",
+    shortDescription: "Zigzag reversals, projected pivot, price and volume",
+    tags: ["zigzag", "swing", "technicals"],
+    favorite: true,
+    usesLabel: "Forge",
+    section: "forge",
+  },
   {
     id: "forge-fractal-time",
     name: FRACTAL_TIME_STUDY_NAME,
@@ -640,8 +640,11 @@ export const ALL_INDICATORS: readonly ForgeIndicatorEntry[] = [
   ...BUILTIN_INDICATORS,
 ];
 
+/** Williams Fractals and Zigzag stay on the product chart. */
+const SHARED_STUDY_IDS = new Set(["builtin-williams-fractal", "builtin-zigzag"]);
+
 const VIP_KEYS = new Set(
-  FORGE_INDICATORS.flatMap((entry) => [
+  FORGE_INDICATORS.filter((entry) => !SHARED_STUDY_IDS.has(entry.id)).flatMap((entry) => [
     entry.id.toLowerCase(),
     entry.name.toLowerCase(),
     entry.studyId.toLowerCase(),
@@ -649,19 +652,40 @@ const VIP_KEYS = new Set(
   ]),
 );
 
+const PINNED_FAVORITES = [WILLIAMS_FRACTALS_STUDY_NAME, ZIGZAG_STUDY_NAME];
+
 /** True for a Forge VIP study name, catalog id, or metainfo id. */
 export function isVipForgeIndicator(name: string): boolean {
   const key = name.trim().toLowerCase();
   return key.length > 0 && VIP_KEYS.has(key);
 }
 
+/** Metainfo id for a catalog name, so the header menu can add a custom study. */
+export function studyIdForName(name: string): string {
+  const key = name.trim().toLowerCase();
+  const entry = ALL_INDICATORS.find(
+    (item) =>
+      item.name.toLowerCase() === key
+      || item.studyId.toLowerCase() === key
+      || item.id.toLowerCase() === key,
+  );
+  return entry?.studyId ?? name;
+}
+
 /** Product charts have no Forge VIP studies. Dev and team keep the full set. */
 export function indicatorsForThisSite(): readonly ForgeIndicatorEntry[] {
   if (isDevSite()) return ALL_INDICATORS;
-  return ALL_INDICATORS.filter((entry) => entry.section !== "forge");
+  return ALL_INDICATORS.filter((entry) => entry.section !== "forge" || SHARED_STUDY_IDS.has(entry.id)).map(
+    (entry) => (SHARED_STUDY_IDS.has(entry.id) ? { ...entry, section: "builtin" as const } : entry),
+  );
 }
 
 export function favoritesForThisSite(names: readonly string[]): string[] {
-  if (isDevSite()) return [...names];
-  return names.filter((name) => !isVipForgeIndicator(name));
+  const kept = isDevSite() ? [...names] : names.filter((name) => !isVipForgeIndicator(name));
+  for (const name of [...PINNED_FAVORITES].reverse()) {
+    const index = kept.findIndex((item) => item.toLowerCase() === name.toLowerCase());
+    if (index >= 0) kept.splice(index, 1);
+    kept.unshift(name);
+  }
+  return kept;
 }
