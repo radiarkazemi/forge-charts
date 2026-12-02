@@ -1,3 +1,5 @@
+import { parseInterval, type Interval } from "@/domain";
+
 /**
  * First-paint bar counts by timeframe. 4H/1H/1D viewports are months wide;
  * capping them at ~240 bars left weeks of empty time on the axis (gold 4H
@@ -8,9 +10,61 @@
 export const FIRST_HISTORY_PAGE = 240;
 /** Extra bars when the user scrolls left. */
 export const SCROLL_HISTORY_PAGE = 2_400;
+/** 3M / 6M / 12M. Forty quarters is about a decade, not a century. */
+export const MULTI_MONTH_BARS = 40;
+
+/** Nominal length of a 3M / 6M / 12M candle, or null for every other resolution. */
+export function multiMonthStep(interval: string): number | null {
+  const parsed = parseInterval(interval as Interval);
+  if (parsed.unit !== "months" || parsed.count <= 1) return null;
+  return parsed.seconds;
+}
+
+/** Viewport the chart may show for a multi-month resolution. */
+export function multiMonthViewport(
+  interval: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): { from: number; to: number } | null {
+  const step = multiMonthStep(interval);
+  if (step == null) return null;
+  return { from: nowSec - step * MULTI_MONTH_BARS, to: nowSec + 86_400 };
+}
+
+/**
+ * A multi-month view wider than {@link MULTI_MONTH_BARS} is what froze the chart.
+ * Returns the capped viewport, or null when the current one can stay.
+ */
+export function cappedMultiMonthRange(
+  interval: string,
+  from: number,
+  to: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): { from: number; to: number } | null {
+  const view = multiMonthViewport(interval, nowSec);
+  if (!view) return null;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to - from > (view.to - view.from) * 1.25) return view;
+  return null;
+}
+
+/** One history request may not span more than one multi-month page. */
+export function clampMultiMonthRequest(
+  stepSec: number,
+  from: number,
+  to: number,
+  countBack: number,
+): { from: number; to: number; countBack: number } {
+  if (!(stepSec >= 60 * 86_400)) return { from, to, countBack };
+  const count = Math.min(MULTI_MONTH_BARS, Math.max(1, Math.floor(countBack) || MULTI_MONTH_BARS));
+  const span = count * stepSec;
+  const nextFrom = to > from && to - from > span ? to - span : from;
+  return { from: nextFrom, to, countBack: count };
+}
 
 /** How many bars the first 4H/1H/1D page must include to fill a 6M-style viewport. */
 export function firstHistoryPage(stepSec: number): number {
+  // 3M / 6M / 12M. 600 of those bars is more than a century, and the library
+  // tries to build every one before the chart can appear.
+  if (stepSec >= 60 * 86_400) return MULTI_MONTH_BARS;
   if (stepSec >= 86_400) return 600;
   if (stepSec >= 14_400) return 1_200;
   if (stepSec >= 3_600) return 2_400;

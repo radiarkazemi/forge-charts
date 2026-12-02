@@ -2,7 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
-import { firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
 import { canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
@@ -171,6 +171,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private readonly seriesTail = new Map<string, number>();
   /** Last bar OHLC, so a live tick updates the candle that is already drawn. */
   private readonly seriesHead = new Map<string, Bar>();
+  /** Stops a 3M/6M/12M chart from requesting history again on every frame. */
+  private readonly monthBurst = new Map<string, { at: number; n: number; bars: Bar[] }>();
   private readonly quoteTimers = new Map<string, ReturnType<typeof setInterval>>();
 
   /** When set, history past this unix-second is hidden and live ticks are muted. */
@@ -494,10 +496,26 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       let from = asUnixSec(periodParams.from, 0);
       let to = asUnixSec(periodParams.to, nowSec + 60);
       let countBack = periodParams.countBack;
+      const stepNow = barStep(String(resolution));
+      const multiMonth = stepNow >= 60 * 86_400;
+      const burstKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+      if (multiMonth) {
+        const burst = this.monthBurst.get(burstKey);
+        const nowMs = Date.now();
+        if (burst && nowMs - burst.at < 8_000 && burst.n >= 3 && burst.bars.length) {
+          onResult(burst.bars.map((bar) => toTvBar(bar, stepNow)), { noData: true });
+          return;
+        }
+      }
       if (periodParams.firstDataRequest) {
         markTfSwitch();
-        const step = barStep(String(resolution));
-        countBack = firstHistoryPage(step);
+        countBack = firstHistoryPage(stepNow);
+      }
+      if (multiMonth) {
+        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
+        from = clamped.from;
+        to = clamped.to;
+        countBack = clamped.countBack;
       }
       if (cutoffOn) {
         if (from > cutoff!) {
@@ -508,12 +526,20 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           to = Math.min(to, cutoff! + 1);
         }
       }
+      if (multiMonth) {
+        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
+        from = clamped.from;
+        to = clamped.to;
+        countBack = clamped.countBack;
+      }
 
-      const { bars, providerId, isSynthetic } = await this.fetchCovering(symbol, String(resolution), {
-        from,
-        to,
-        countBack,
-      });
+      const { bars, providerId, isSynthetic } = multiMonth
+        ? await this.marketData.fetchHistory(symbol, String(resolution), { from, to, countBack })
+        : await this.fetchCovering(symbol, String(resolution), {
+            from,
+            to,
+            countBack,
+          });
 
       if (periodParams.firstDataRequest) {
         this.source.set({ ticker: symbol.ticker, providerId, isSynthetic });
@@ -551,7 +577,18 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           this.seriesHead.set(tailKey, painted[painted.length - 1]!);
         }
       }
-      onResult(painted.map((bar) => toTvBar(bar, step)), { noData: false });
+      const tvBars = painted.map((bar) => toTvBar(bar, step));
+      const monthDone = multiMonth && painted.length < (countBack || 1);
+      if (multiMonth) {
+        const prev = this.monthBurst.get(burstKey);
+        const nowMs = Date.now();
+        this.monthBurst.set(burstKey, {
+          at: nowMs,
+          n: prev && nowMs - prev.at < 8_000 ? prev.n + 1 : 1,
+          bars: painted,
+        });
+      }
+      onResult(tvBars, { noData: monthDone });
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }

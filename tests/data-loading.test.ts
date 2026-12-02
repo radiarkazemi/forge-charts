@@ -4,7 +4,13 @@ import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
 import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
-import { firstHistoryPage, historyFetchLimit } from "@/infrastructure/market-data/history-page";
+import {
+  cappedMultiMonthRange,
+  clampMultiMonthRequest,
+  firstHistoryPage,
+  historyFetchLimit,
+  multiMonthViewport,
+} from "@/infrastructure/market-data/history-page";
 import {
   aggregateBars,
   liveSecondUpdate,
@@ -154,7 +160,24 @@ describe("history page size", () => {
     expect(firstHistoryPage(300)).toBe(1_800);
     expect(firstHistoryPage(1_800)).toBe(800);
     expect(firstHistoryPage(14_400)).toBe(1_200);
+    expect(firstHistoryPage(86_400)).toBe(600);
+    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(40);
     expect(historyFetchLimit(300, 14_400)).toBe(1_200);
+  });
+
+  it("refuses a century-wide 3M request and leaves a normal chart alone", () => {
+    const now = 1_800_000_000;
+    const view = multiMonthViewport("3M", now);
+    expect(view).not.toBeNull();
+    expect((view!.to - view!.from) / (3 * 30 * 86_400)).toBeCloseTo(40, 0);
+    expect(multiMonthViewport("15", now)).toBeNull();
+    expect(cappedMultiMonthRange("3M", now - 86_400, now, now)).toBeNull();
+    expect(cappedMultiMonthRange("3M", 0, now, now)).toEqual(view);
+    const century = clampMultiMonthRequest(3 * 30 * 86_400, 0, now, 5_000);
+    expect(century.countBack).toBe(40);
+    expect(century.from).toBeGreaterThan(now - 41 * 3 * 30 * 86_400);
+    const page = clampMultiMonthRequest(300, now - 86_400, now, 300);
+    expect(page).toEqual({ from: now - 86_400, to: now, countBack: 300 });
   });
 });
 

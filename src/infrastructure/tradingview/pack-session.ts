@@ -29,6 +29,43 @@ function tickerOf(value: unknown): string {
   return short.replace(/[^A-Z0-9!]/g, "");
 }
 
+const MULTI_MONTH = new Set(["3M", "6M", "12M"]);
+
+function chartUsesMultiMonth(chart: Record<string, unknown>): boolean {
+  const panes = chart.panes;
+  if (!Array.isArray(panes)) return false;
+  for (const pane of panes) {
+    const sources = (pane as { sources?: unknown[] } | null)?.sources;
+    if (!Array.isArray(sources)) continue;
+    for (const source of sources) {
+      const interval = (source as { state?: { interval?: unknown } } | null)?.state?.interval;
+      if (typeof interval === "string" && MULTI_MONTH.has(interval)) return true;
+    }
+  }
+  return false;
+}
+
+/** A saved 3M/6M/12M chart can store a tiny bar spacing and a huge right offset. Restoring that asks the library to build tens of thousands of candles and the page never appears. */
+function lightenMultiMonthChart(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) lightenMultiMonthChart(item);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  const record = node as Record<string, unknown>;
+  if (Array.isArray(record.panes) && chartUsesMultiMonth(record)) {
+    const scale = record.timeScale;
+    if (scale && typeof scale === "object") {
+      const timeScale = scale as Record<string, unknown>;
+      const spacing = Number(timeScale.m_barSpacing);
+      if (!Number.isFinite(spacing) || spacing < 8) timeScale.m_barSpacing = 8;
+      const right = Number(timeScale.m_rightOffset);
+      if (!Number.isFinite(right) || right < 0 || right > 12) timeScale.m_rightOffset = 10;
+    }
+  }
+  for (const value of Object.values(record)) lightenMultiMonthChart(value);
+}
+
 function restoreSession(node: unknown): void {
   if (Array.isArray(node)) {
     for (const item of node) restoreSession(item);
@@ -47,6 +84,7 @@ export function packLibrarySessionJson(json: string): string {
   try {
     const parsed = JSON.parse(json) as unknown;
     restoreSession(parsed);
+    lightenMultiMonthChart(parsed);
     return JSON.stringify(parsed);
   } catch {
     return json;
