@@ -1,9 +1,11 @@
 /**
- * Zigzag — same settings as TradingView's Zigzag indicator (ZigZag library).
+ * Zigzag, matching TradingView's Zigzag indicator.
  *
- * A pivot needs `floor(depth / 2)` bars on each side. A reversal is kept only
- * when price has moved at least `deviation` percent from the previous pivot.
- * The live leg is a dashed projection until those right-hand bars have closed.
+ * Pivot legs are split in half, rounding down. A high must beat every bar on
+ * the left and be at least as high as every bar on the right. A low is the
+ * opposite. An opposite pivot is kept when the move is at least the deviation
+ * percent. A later pivot in the same direction replaces the last point when
+ * it is more extreme. The dashed leg is only the current unconfirmed pivot.
  */
 
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
@@ -63,6 +65,7 @@ export type ZigzagDrawCmd =
       readonly p1: number;
       readonly text: string;
       readonly color: string;
+      readonly above: boolean;
     };
 
 export function pivotLeg(depth: number): number {
@@ -89,24 +92,83 @@ interface RawPivot {
   readonly isHigh: boolean;
 }
 
+function windowOk(bars: readonly ZigzagBar[], index: number, leg: number, side: "left" | "right"): boolean {
+  if (side === "left") return index - leg >= 0;
+  return index + leg < bars.length;
+}
+
+/** Confirmed pivots use a full right side. Projected ones only need the bars that exist. */
+function isPivot(
+  bars: readonly ZigzagBar[],
+  index: number,
+  leg: number,
+  isHigh: boolean,
+  confirmed: boolean,
+): boolean {
+  if (!windowOk(bars, index, leg, "left")) return false;
+  const rightEnd = confirmed ? leg : Math.min(leg, bars.length - 1 - index);
+  if (confirmed && rightEnd < leg) return false;
+  const mid = bars[index]!;
+  for (let j = 1; j <= leg; j += 1) {
+    const left = bars[index - j]!;
+    if (isHigh ? !(mid.high > left.high) : !(mid.low < left.low)) return false;
+  }
+  for (let j = 1; j <= rightEnd; j += 1) {
+    const right = bars[index + j]!;
+    if (isHigh ? !(mid.high >= right.high) : !(mid.low <= right.low)) return false;
+  }
+  return true;
+}
+
 function rawPivots(bars: readonly ZigzagBar[], leg: number): RawPivot[] {
   const out: RawPivot[] = [];
   if (bars.length < leg * 2 + 1) return out;
   for (let i = leg; i < bars.length - leg; i += 1) {
     const mid = bars[i]!;
-    let isHigh = true;
-    let isLow = true;
-    for (let j = 1; j <= leg; j += 1) {
-      const left = bars[i - j]!;
-      const right = bars[i + j]!;
-      if (!(mid.high > left.high && mid.high > right.high)) isHigh = false;
-      if (!(mid.low < left.low && mid.low < right.low)) isLow = false;
-      if (!isHigh && !isLow) break;
+    if (isPivot(bars, i, leg, true, true)) {
+      out.push({ index: i, time: mid.time, price: mid.high, isHigh: true });
     }
-    if (isHigh) out.push({ index: i, time: mid.time, price: mid.high, isHigh: true });
-    if (isLow) out.push({ index: i, time: mid.time, price: mid.low, isHigh: false });
+    if (isPivot(bars, i, leg, false, true)) {
+      out.push({ index: i, time: mid.time, price: mid.low, isHigh: false });
+    }
   }
   return out;
+}
+
+function oppositePrice(bar: ZigzagBar, lastIsHigh: boolean): number {
+  return lastIsHigh ? bar.low : bar.high;
+}
+
+function sameDirectionExtreme(bar: ZigzagBar, lastIsHigh: boolean): number {
+  return lastIsHigh ? bar.high : bar.low;
+}
+
+/** A later same-direction extreme arrived before a large enough reversal. */
+function pointInvalidated(bars: readonly ZigzagBar[], last: ZigzagPoint, deviationPct: number): boolean {
+  for (let i = last.index + 1; i < bars.length; i += 1) {
+    const bar = bars[i]!;
+    if (reversalReached(last.price, oppositePrice(bar, last.isHigh), deviationPct)) return false;
+    const extreme = sameDirectionExtreme(bar, last.isHigh);
+    const beyond = last.isHigh ? extreme > last.price : extreme < last.price;
+    if (beyond) return true;
+  }
+  return false;
+}
+
+function projectedPivot(bars: readonly ZigzagBar[], last: ZigzagPoint, leg: number, deviationPct: number): RawPivot | null {
+  let best: RawPivot | null = null;
+  for (let i = Math.max(last.index + 1, leg); i < bars.length; i += 1) {
+    if (bars.length - 1 - i >= leg) continue;
+    const wantHigh = !last.isHigh;
+    if (!isPivot(bars, i, leg, wantHigh, false)) continue;
+    const price = wantHigh ? bars[i]!.high : bars[i]!.low;
+    if (!reversalReached(last.price, price, deviationPct)) continue;
+    const better =
+      !best || (wantHigh ? price > best.price || (price === best.price && i > best.index) : price < best.price || (price === best.price && i > best.index));
+    if (!better) continue;
+    best = { index: i, time: bars[i]!.time, price, isHigh: wantHigh };
+  }
+  return best;
 }
 
 export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInputs): ZigzagPoint[] {
@@ -131,7 +193,7 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
     }
     const last = points[points.length - 1]!;
     if (pivot.isHigh === last.isHigh) {
-      const moreExtreme = pivot.isHigh ? pivot.price >= last.price : pivot.price <= last.price;
+      const moreExtreme = pivot.isHigh ? pivot.price > last.price : pivot.price < last.price;
       if (moreExtreme) {
         points.pop();
         pushPoint(pivot, false);
@@ -142,33 +204,14 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
     pushPoint(pivot, false);
   }
 
-  if (inputs.project && points.length > 0 && bars.length > 0) {
-    const last = points[points.length - 1]!;
-    let bestIndex = -1;
-    let bestPrice = last.isHigh ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
-    for (let i = last.index + 1; i < bars.length; i += 1) {
-      const price = last.isHigh ? bars[i]!.low : bars[i]!.high;
-      const better = last.isHigh ? price < bestPrice : price > bestPrice;
-      if (!better) continue;
-      bestPrice = price;
-      bestIndex = i;
+  if (inputs.project) {
+    while (points.length > 0 && pointInvalidated(bars, points[points.length - 1]!, deviation)) {
+      points.pop();
     }
-    const alreadyThere = bestIndex >= 0 && points.some((point) => point.index === bestIndex);
-    if (
-      bestIndex >= 0 &&
-      !alreadyThere &&
-      reversalReached(last.price, bestPrice, deviation)
-    ) {
-      const confirmed = bestIndex <= bars.length - 1 - leg;
-      pushPoint(
-        {
-          index: bestIndex,
-          time: bars[bestIndex]!.time,
-          price: bestPrice,
-          isHigh: !last.isHigh,
-        },
-        !confirmed,
-      );
+    const last = points[points.length - 1];
+    if (last) {
+      const projected = projectedPivot(bars, last, leg, deviation);
+      if (projected && !points.some((point) => point.index === projected.index)) pushPoint(projected, true);
     }
   }
 
@@ -235,7 +278,8 @@ export function zigzagDrawCmds(
         t1: candleCenterTime(bars, point.index, step),
         p1: point.price,
         text,
-        color: inputs.lineColor,
+        color: point.isHigh ? "#089981" : "#F23645",
+        above: point.isHigh,
       });
     }
   }
@@ -291,12 +335,12 @@ export async function paintZigzag(
               fillBackground: false,
               drawBorder: false,
               horzLabelsAlign: "center",
-              vertLabelsAlign: "middle",
+              vertLabelsAlign: cmd.above ? "bottom" : "top",
             },
           },
         );
         if (id) {
-          pinTextOnPoint(chart, id);
+          pinTextOnPoint(chart, id, cmd.above ? "bottom" : "top");
           ids.push(id);
         }
       }

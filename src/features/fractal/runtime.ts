@@ -107,6 +107,11 @@ export type FractalDrawCmd =
       readonly p1: number;
       readonly color: string;
       readonly fontSize: number;
+    }
+  | {
+      readonly kind: "triangle";
+      readonly points: readonly { readonly time: number; readonly price: number }[];
+      readonly color: string;
     };
 
 function atrAt(bars: readonly FractalBar[], i: number, len: number): number {
@@ -190,6 +195,43 @@ export function markerOffsetAtr(raw: number): number {
   return Math.min(5, raw);
 }
 
+function arrowHeight(bars: readonly FractalBar[]): number {
+  const ranges: number[] = [];
+  for (const bar of bars) {
+    const range = bar.high - bar.low;
+    if (range > 0) ranges.push(range);
+  }
+  if (ranges.length === 0) {
+    const price = Math.abs(bars[bars.length - 1]?.close ?? 1);
+    return Math.max(price * 0.0008, 1e-8);
+  }
+  ranges.sort((a, b) => a - b);
+  return ranges[Math.floor((ranges.length - 1) / 2)]! * 0.22;
+}
+
+/**
+ * Three corners of an arrow whose center sits on `price`.
+ * `dir` 1 points up (a low). `dir` -1 points down (a high).
+ * The centroid of the triangle is exactly (`time`, `price`).
+ */
+export function arrowTriangle(
+  time: number,
+  price: number,
+  step: number,
+  height: number,
+  dir: 1 | -1,
+): { time: number; price: number }[] {
+  const halfWidth = Math.max(1, Math.floor(step * 0.16));
+  const rise = Math.max(height, Math.abs(price) * 1e-6);
+  const base = price - dir * rise;
+  const tip = price + dir * rise * 2;
+  return [
+    { time: time - halfWidth, price: base },
+    { time: time + halfWidth, price: base },
+    { time, price: tip },
+  ];
+}
+
 function markerPrice(bars: readonly FractalBar[], marker: FractalMarker, inputs: FractalInputs): number {
   const gap = markerOffsetAtr(inputs.offsetAtr);
   if (gap <= 0) return marker.price;
@@ -244,15 +286,7 @@ export function fractalDrawCmds(
       });
     }
     if (mode === 3) {
-      cmds.push({
-        kind: "label",
-        t1: time,
-        p1: price,
-        text: m.kind === "high" ? "▼" : "▲",
-        color,
-        fontSize: fontSize + 2,
-        badge: false,
-      });
+      cmds.push({ kind: "triangle", points: arrowTriangle(time, price, step, arrowHeight(bars), dir), color });
     }
     if (mode === 4) {
       cmds.push({ kind: "dot", t1: time, p1: price, color, fontSize });
@@ -288,7 +322,23 @@ export async function paintFractal(
   for (let i = 0; i < cmds.length; i += 1) {
     const cmd = cmds[i]!;
     try {
-      if (cmd.kind === "arrow") {
+      if (cmd.kind === "triangle" && cmd.points.length === 3) {
+        const id = await chart.createMultipointShape(
+          cmd.points.map((point) => ({ time: point.time as never, price: point.price })),
+          {
+            ...common,
+            shape: "triangle" as never,
+            overrides: {
+              color: cmd.color,
+              backgroundColor: cmd.color,
+              fillBackground: true,
+              linewidth: 1,
+              transparency: 0,
+            },
+          },
+        );
+        if (id) ids.push(id);
+      } else if (cmd.kind === "arrow") {
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
           {

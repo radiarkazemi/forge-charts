@@ -31,15 +31,16 @@ export function candleCenterTime(
   return time + Math.floor(Math.max(0, step) / 2);
 }
 
-/** Text tools default to a top-left anchor. Center the glyph on the point. */
+/** Text tools default to a top-left anchor. Pin the glyph on the point. */
 export function pinTextOnPoint(
   chart: { getShapeById?: (id: unknown) => { setProperties?: (props: object) => void } },
   id: unknown,
+  vertLabelsAlign: "middle" | "top" | "bottom" = "middle",
 ): void {
   try {
     chart.getShapeById?.(id)?.setProperties?.({
       horzLabelsAlign: "center",
-      vertLabelsAlign: "middle",
+      vertLabelsAlign,
     });
   } catch {
     /* shape already gone */
