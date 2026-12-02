@@ -745,6 +745,13 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       .then((Widget) => {
         if (cancelled) return;
         const saved = isPrimary ? packSavedChartState(readAutosave(storage)) : undefined;
+        if (isPrimary && saved) {
+          try {
+            storage.set(autosaveKey, saved);
+          } catch {
+            /* keep the in-memory copy even if storage is full */
+          }
+        }
         try {
           mount(Widget, saved);
         } catch {
