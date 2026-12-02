@@ -234,6 +234,11 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     let unmountGapReload: (() => void) | null = null;
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
+    const rememberChart = (state: object): object => {
+      const safe = packSavedChartState(state) ?? state;
+      storage.set(autosaveKey, safe);
+      return safe;
+    };
 
     seedDealingRangeTemplate(storage);
     purgeStickySymbolSearchFilters();
@@ -331,7 +336,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               try {
                 controller.removeVolumeStudy();
                 if (isPrimary && readyWidget) {
-                  readyWidget.save((state) => storage.set(autosaveKey, state));
+                  readyWidget.save((state) => {
+                    if (state && typeof state === "object") rememberChart(state);
+                  });
                 }
               } catch {
                 /* ignore */
@@ -384,9 +391,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                   // study templates and drawings when history temporarily returns noData.
                   const charts = (state as { charts?: unknown }).charts;
                   if (Array.isArray(charts) && charts.length === 0) return;
-                  storage.set(autosaveKey, state);
+                  const safe = rememberChart(state);
                   try {
-                    storage.set(AUTOSAVE_BAK_KEY, state);
+                    storage.set(AUTOSAVE_BAK_KEY, safe);
                   } catch {
                     /* ignore */
                   }
@@ -520,9 +527,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 widget.save(
                   (state) => {
                     if (!state || typeof state !== "object") return;
-                    storage.set(autosaveKey, state);
+                    const safe = rememberChart(state);
                     try {
-                      storage.set(AUTOSAVE_BAK_KEY, state);
+                      storage.set(AUTOSAVE_BAK_KEY, safe);
                     } catch {
                       /* ignore */
                     }
@@ -781,7 +788,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       if (isPrimary && widget && !profilePersistHeld()) {
         try {
           widget.save(
-            (state) => storage.set(autosaveKey, state),
+            (state) => {
+              if (state && typeof state === "object") rememberChart(state);
+            },
             storage.get("forge.tv.drawingsSeparate.v1", null) ? { includeDrawings: false } : undefined,
           );
         } catch {

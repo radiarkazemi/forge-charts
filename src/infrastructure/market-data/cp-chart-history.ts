@@ -2,7 +2,7 @@ import { intervalSeconds, parseInterval, type Bar, type BarRange, type Interval 
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateSessionBars, onSessionGrid } from "./broker-session";
-import { historyFetchLimit, historyTimeoutMs } from "./history-page";
+import { historyFetchLimit, historyTimeoutMs, MULTI_MONTH_BARS } from "./history-page";
 
 /** VPS cp_fetcher chart_ws HTTP (nginx `/crypto-chart/` → :8003). */
 const CHART_HISTORY_BASE = "/crypto-chart/history";
@@ -148,7 +148,7 @@ export async function fetchCpChartHistory(
 
   const parsed = parseInterval(interval);
   if (parsed.unit === "months" && parsed.count > 1) {
-    const periods = Math.min(48, Math.max(8, range.countBack));
+    const periods = Math.min(MULTI_MONTH_BARS, Math.max(8, range.countBack));
     const dailyNeed = Math.min(4_000, Math.max(400, parsed.count * 31 * periods));
     const daily = await fetchCpChartHistory(
       apiSymbol,

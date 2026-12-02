@@ -58,9 +58,9 @@ function lightenMultiMonthChart(node: unknown): void {
     if (scale && typeof scale === "object") {
       const timeScale = scale as Record<string, unknown>;
       const spacing = Number(timeScale.m_barSpacing);
-      if (!Number.isFinite(spacing) || spacing < 6) timeScale.m_barSpacing = 8;
+      if (!Number.isFinite(spacing) || spacing < 8) timeScale.m_barSpacing = 8;
       const right = Number(timeScale.m_rightOffset);
-      if (!Number.isFinite(right) || right < 0 || right > 80) timeScale.m_rightOffset = 10;
+      if (!Number.isFinite(right) || right < 0 || right > 12) timeScale.m_rightOffset = 10;
     }
   }
   for (const value of Object.values(record)) lightenMultiMonthChart(value);

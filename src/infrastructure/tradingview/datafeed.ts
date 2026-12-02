@@ -2,7 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
-import { firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
 import { canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
@@ -502,7 +502,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (multiMonth) {
         const burst = this.monthBurst.get(burstKey);
         const nowMs = Date.now();
-        if (burst && nowMs - burst.at < 8_000 && burst.n >= 4 && burst.bars.length) {
+        if (burst && nowMs - burst.at < 8_000 && burst.n >= 3 && burst.bars.length) {
           onResult(burst.bars.map((bar) => toTvBar(bar, stepNow)), { noData: true });
           return;
         }
@@ -511,7 +511,12 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         markTfSwitch();
         countBack = firstHistoryPage(stepNow);
       }
-      if (multiMonth) countBack = Math.min(countBack || 40, 48);
+      if (multiMonth) {
+        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
+        from = clamped.from;
+        to = clamped.to;
+        countBack = clamped.countBack;
+      }
       if (cutoffOn) {
         if (from > cutoff!) {
           to = cutoff! + 1;
@@ -521,7 +526,12 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           to = Math.min(to, cutoff! + 1);
         }
       }
-      if (multiMonth) countBack = Math.min(countBack || 40, 48);
+      if (multiMonth) {
+        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
+        from = clamped.from;
+        to = clamped.to;
+        countBack = clamped.countBack;
+      }
 
       const { bars, providerId, isSynthetic } = multiMonth
         ? await this.marketData.fetchHistory(symbol, String(resolution), { from, to, countBack })
