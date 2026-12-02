@@ -187,6 +187,31 @@ async function loadDirectory() {
   } catch (error) {
     accessError = error.message || "unavailable";
   }
+  try {
+    const response = await fetch('/api/forge-profile/v1/people', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken()}` },
+    });
+    if (response.ok) {
+      const data = await response.json();
+      for (const person of data.people || []) {
+        const username = String(person.username || '').trim().toLowerCase();
+        if (!username) continue;
+        names.set(username, person.displayName || names.get(username) || '');
+        accessUsers.push({
+          username,
+          displayName: person.displayName || '',
+          status: 'user',
+          site: person.site === 'development' ? 'development' : 'product',
+          seenAt: person.lastSeen || person.createdAt || 0,
+          attempts: Number(person.signups) || 0,
+          sessions: Number(person.logins) || 0,
+        });
+      }
+    }
+  } catch {
+    /* sign-ups recorded on the product host are unreachable from here */
+  }
   const hashes = new Map();
   for (const username of names.keys()) hashes.set(await sha256Hex(username), username);
   for (const profile of profiles) {
@@ -486,19 +511,10 @@ function collectPeople() {
       sessions: user.sessions,
     });
   }
-  for (const account of browserAccounts()) {
-    if (!isPersonAccount(account.username)) continue;
-    touch(account.username, {
-      displayName: account.displayName,
-      status: "browser",
-      registered: true,
-      site: "browser",
-      seenAt: account.createdAt,
-    });
-  }
   for (const profile of directoryProfiles) {
     const owner = profileOwner(profile);
-    if (!owner) continue;
+    // A chart title is not an account. Only a real sign-in name owns layers.
+    if (!owner || !owner.registered) continue;
     let key = owner.key;
     if (key.startsWith("name:")) {
       const folded = owner.label.toLowerCase();
@@ -597,7 +613,7 @@ function renderPeople(rerender) {
     <div class="table-controls"><input type="search" id="user-search" placeholder="Search name or account" aria-label="Search users">
     <select id="user-filter" aria-label="Filter users"><option value="">Everyone</option>${Object.entries(userStatus).filter(([key]) => counts[key]).map(([key, [label]]) => `<option value="${key}">${esc(label)} (${counts[key]})</option>`).join("")}</select></div></div>
     <div class="table-scroll"><table><thead><tr><th>Name</th><th>Account</th><th>Site</th><th>Role</th><th>Layers</th><th>Last seen</th><th></th></tr></thead><tbody id="user-rows"></tbody></table></div>
-    <p class="section-note" id="directory-result">${accessError ? `The access list did not load (${esc(accessError)}). ` : ""}Everyone with a saved chart is listed once. A symbol such as XAUUSD is not a user. Safety answers are not shown.</p></section>`);
+    <p class="section-note" id="directory-result">${accessError ? `The access list did not load (${esc(accessError)}). ` : ""}This list is people who signed up or signed in. A chart title is not a user. Safety answers are not shown.</p></section>`);
   const body = document.querySelector("#user-rows");
   const search = document.querySelector("#user-search");
   const filter = document.querySelector("#user-filter");
