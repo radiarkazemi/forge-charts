@@ -429,30 +429,32 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
     charts_storage_api_version: "1.1",
     client_id: "forge-charts",
     user_id: secondary ? `local-pane-${input.symbol}` : "local",
-    custom_indicators_getter: (PineJS) =>
-      Promise.resolve([
-        createBosMssIndicator(PineJS as never) as CustomIndicator,
-        createOrderBlockCisdIndicator(PineJS as never) as CustomIndicator,
-        createIfvgBprIndicator(PineJS as never) as CustomIndicator,
-        createIrlErlIndicator(PineJS as never) as CustomIndicator,
-        createRealSwingsIndicator(PineJS as never) as CustomIndicator,
-        createFractalIgorIndicator(PineJS as never) as CustomIndicator,
-        createWilliamsFractalsIndicator(PineJS as never) as CustomIndicator,
-        createZigzagIndicator(PineJS as never) as CustomIndicator,
-        createDealingRangesIndicator(PineJS as never) as CustomIndicator,
-        createStructureIntelligenceIndicator(PineJS as never) as CustomIndicator,
-        createSessionsIndicator(PineJS as never) as CustomIndicator,
-        ...(isDevSite()
-          ? [
-              createFractalTimeIndicator(PineJS as never) as CustomIndicator,
-              createSweepSetupIndicator(PineJS as never) as CustomIndicator,
-            ]
-          : []),
-        createHtfCandlesIndicator(PineJS as never) as CustomIndicator,
-        createReplayMentorIndicator(PineJS as never) as CustomIndicator,
-        createForgeTradingAssistantIndicator(PineJS as never) as CustomIndicator,
-        createForgeCertaintyIndicator(PineJS as never) as CustomIndicator,
-        createWatermarkIndicator(PineJS as never) as CustomIndicator,
-      ]),
+    custom_indicators_getter: (PineJS) => {
+      const pine = PineJS as never;
+      const technicals = [
+        createWilliamsFractalsIndicator(pine) as CustomIndicator,
+        createZigzagIndicator(pine) as CustomIndicator,
+      ];
+      if (!isDevSite()) return Promise.resolve(technicals);
+      return Promise.resolve([
+        ...technicals,
+        createBosMssIndicator(pine) as CustomIndicator,
+        createOrderBlockCisdIndicator(pine) as CustomIndicator,
+        createIfvgBprIndicator(pine) as CustomIndicator,
+        createIrlErlIndicator(pine) as CustomIndicator,
+        createRealSwingsIndicator(pine) as CustomIndicator,
+        createFractalIgorIndicator(pine) as CustomIndicator,
+        createDealingRangesIndicator(pine) as CustomIndicator,
+        createStructureIntelligenceIndicator(pine) as CustomIndicator,
+        createSessionsIndicator(pine) as CustomIndicator,
+        createFractalTimeIndicator(pine) as CustomIndicator,
+        createSweepSetupIndicator(pine) as CustomIndicator,
+        createHtfCandlesIndicator(pine) as CustomIndicator,
+        createReplayMentorIndicator(pine) as CustomIndicator,
+        createForgeTradingAssistantIndicator(pine) as CustomIndicator,
+        createForgeCertaintyIndicator(pine) as CustomIndicator,
+        createWatermarkIndicator(pine) as CustomIndicator,
+      ]);
+    },
   };
 }

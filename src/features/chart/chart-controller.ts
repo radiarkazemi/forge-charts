@@ -29,6 +29,8 @@ import { ZIGZAG_STUDY_ID } from "@/features/chart/zigzag-indicator";
 import { SWEEP_SETUP_STUDY_ID } from "@/features/chart/sweep-setup-indicator";
 import { SI_STUDY_ID } from "@/features/chart/structure-intelligence-indicator";
 import { WATERMARK_STUDY_ID } from "@/features/chart/watermark-indicator";
+import { isVipForgeIndicator } from "@/features/chart/forge-indicators-catalog";
+import { isDevSite } from "@/dev-site";
 import { allowNativeIndicatorsOnce } from "@/features/chart/indicators-intercept";
 import { invalidateChartExportCache } from "@/features/chart/chart-export-cache";
 import { markTfSwitch } from "@/infrastructure/market-data/history-page";
@@ -615,6 +617,23 @@ export class ChartController {
     }
   }
 
+  /** Drop saved Forge VIP studies on the product chart. Dev keeps them. */
+  removeProductVipStudies(): void {
+    if (isDevSite() || !this.widget) return;
+    const count = this.widget.chartsCount?.() ?? 1;
+    for (let index = 0; index < count; index += 1) {
+      try {
+        const chart = this.widget.chart(index);
+        for (const study of chart.getAllStudies?.() ?? []) {
+          if (study.id == null || !isVipForgeIndicator(String(study.name ?? ""))) continue;
+          chart.removeEntity(study.id, { disableUndo: true });
+        }
+      } catch {
+        /* chart not ready */
+      }
+    }
+  }
+
   /** Remove the default Volume pane so it does not load at startup. */
   removeVolumeStudy(): void {
     try {
@@ -1025,6 +1044,7 @@ export class ChartController {
   ): void {
     const chart = this.activeChart();
     if (!chart) return;
+    if (!isDevSite() && isVipForgeIndicator(name)) return;
     const fallback =
       name.includes("@")
         ? (name.split("@")[0] ?? name)
@@ -1104,6 +1124,9 @@ export class ChartController {
   async addIndicator(studyId: string, displayName?: string): Promise<boolean> {
     const chart = this.activeChart();
     if (!chart) return false;
+    if (!isDevSite() && (isVipForgeIndicator(studyId) || (displayName != null && isVipForgeIndicator(displayName)))) {
+      return false;
+    }
     const tryCreate = async (name: string) => {
       try {
         const id = await chart.createStudy(name, false, false);
