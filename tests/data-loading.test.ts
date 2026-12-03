@@ -3,6 +3,7 @@ import { intervalSeconds, parseInterval, resampleBars, type Bar, type SymbolInfo
 import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
+import { adoptBrokerCandle } from "@/infrastructure/market-data/session-bars";
 import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import {
   cappedMultiMonthRange,
@@ -363,6 +364,57 @@ describe("chart history and the live candle", () => {
     expect(ticks[0]?.high).toBeGreaterThanOrEqual(3462);
     expect(ticks[0]?.low).toBeLessThanOrEqual(3452);
     vi.restoreAllMocks();
+  });
+
+  it("replaces a spike wick when the broker candle for that bucket arrives", async () => {
+    const wednesday = Date.parse("2026-12-02T16:00:30Z");
+    vi.spyOn(Date, "now").mockReturnValue(wednesday);
+    const now = Math.floor(wednesday / 1000);
+    const wall = now - (now % 60);
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(wall, 3606, 3679, 3570, 3660)], live);
+    await load(datafeed, "1", wall + 120);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "1" as never, (bar) => ticks.push(bar as unknown as Bar), "spike");
+    live.push(bar(wall, 3699, 3720, 3570, 3660));
+    live.push(bar(wall, 3606, 3679, 3570, 3660));
+    const last = ticks[ticks.length - 1];
+    expect(last?.time).toBe(wall * 1000);
+    expect(ticks.every((row) => row.time === wall * 1000)).toBe(true);
+    expect(last?.open).toBe(3606);
+    expect(last?.high).toBe(3679);
+    expect(last?.low).toBe(3570);
+    expect(last?.close).toBe(3660);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a quote two minutes ahead on the current candle", async () => {
+    const wednesday = Date.parse("2026-12-02T16:00:30Z");
+    vi.spyOn(Date, "now").mockReturnValue(wednesday);
+    const now = Math.floor(wednesday / 1000);
+    const wall = now - (now % 60);
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(wall, 100, 102, 99, 101)], live);
+    await load(datafeed, "1", wall + 180);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "1" as never, (bar) => ticks.push(bar as unknown as Bar), "ahead");
+    live.push(bar(wall + 120, 100, 500, 90, 110));
+    expect(ticks).toHaveLength(1);
+    expect(ticks[0]?.time).toBe(wall * 1000);
+    expect(ticks[0]?.close).toBe(110);
+    expect(ticks[0]?.high).toBe(110);
+    expect(ticks[0]?.open).toBe(100);
+    vi.restoreAllMocks();
+  });
+
+  it("drops a live wick the broker candle does not have", () => {
+    const live = bar(1_700_000_000, 3699, 3720, 3570, 3660);
+    const broker = bar(1_700_000_000, 3606, 3679, 3570, 3660);
+    const next = adoptBrokerCandle(live, broker);
+    expect(next.open).toBe(3606);
+    expect(next.high).toBe(3679);
+    expect(next.low).toBe(3570);
+    expect(next.close).toBe(3660);
   });
 });
 
