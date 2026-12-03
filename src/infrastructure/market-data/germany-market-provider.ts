@@ -12,6 +12,7 @@ import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
 import { adoptBrokerCandle } from "./session-bars";
+import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
@@ -315,16 +316,39 @@ function applyTick(
   sessionOpen: number | null = null,
   dailyOpenHour = 17,
 ): Bar {
-  const nowSec = Math.floor(Date.now() / 1000);
+  if (Number.isFinite(tsSec)) noteBrokerTime(tsSec);
+  const nowSec = brokerNowSec();
   const wallBucket = fxDaily
     ? alignFxSessionDailyTime(nowSec, dailyOpenHour)
     : sessionOpen != null
       ? alignSessionBarTime(nowSec, step, sessionOpen)
       : alignTime(nowSec, step);
-  void tsSec;
   const vol = Math.max(0, volumeDelta);
-  // Always the wall-clock forming bar. Quote `t` is often the previous period
-  // or a future period-close; Charting Library ignores those updates.
+  // Until the broker clock is known, keep updating the open candle. Rolling on
+  // the computer clock opens the next minute early (countdown stuck near 52s).
+  if (!brokerClockReady() && current) {
+    return {
+      time: current.time,
+      open: current.open,
+      high: Math.max(current.high, price),
+      low: Math.min(current.low, price),
+      close: price,
+      volume: Math.max(0, current.volume + vol),
+    };
+  }
+  // A fast computer clock steps into the next minute before the broker.
+  // Pull that candle back onto the broker minute.
+  if (current && current.time > wallBucket && current.time - wallBucket < step * 2) {
+    return {
+      time: wallBucket,
+      open: current.open,
+      high: Math.max(current.high, price),
+      low: Math.min(current.low, price),
+      close: price,
+      volume: Math.max(0, current.volume + vol),
+    };
+  }
+  // Quote `t` is often the previous period or a future period-close.
   if (!current || current.time !== wallBucket) {
     const open = current && current.time < wallBucket ? current.close : price;
     return {
@@ -940,7 +964,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const wallBucketAt = (tsSec: number) => alignOpen(tsSec);
 
     const emit = (bar: Bar) => {
-      const wall = wallBucketAt(Math.floor(Date.now() / 1000));
+      const wall = wallBucketAt(brokerNowSec());
       const next = bar.time > wall ? { ...bar, time: wall } : bar;
       current = next;
       // A wick can change while the close prints the same price again. Dropping
@@ -987,8 +1011,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         });
         const last = seed[seed.length - 1];
         if (!last) return;
-        const nowSec = Math.floor(Date.now() / 1000);
-        const wallBucket = alignOpen(nowSec);
+        const wallBucket = alignOpen(brokerNowSec());
         const t = Math.min(alignOpen(last.time), wallBucket);
         // Read through a call so a tick that landed during fetchBars is visible.
         const quoteArrived = () => lastTickMs > 0;
@@ -1057,7 +1080,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         // Daily FX must use the New York 17:00 open. 4H must use the broker
         // session. Midnight-flooring either one drew a second candle.
         const bucketOf = (ts: number) => alignOpen(ts);
-        const wallBucket = bucketOf(Math.floor(Date.now() / 1000));
+        const wallBucket = bucketOf(brokerNowSec());
         let openTime = bucketOf(bar.time);
         // Refuse future buckets — only the current wall-clock candle may form.
         if (openTime > wallBucket) openTime = wallBucket;
@@ -1234,9 +1257,18 @@ export class GermanyMarketProvider implements MarketDataProvider {
     let lastPrice = Number.NaN;
     const paintLive = (price: number) => {
       if (!Number.isFinite(price) || !isMarketSessionOpen(symbol)) return;
-      const nowSec = Math.floor(Date.now() / 1000);
+      const nowSec = brokerClockReady() ? brokerNowSec() : Math.floor(Date.now() / 1000);
       const bucket = nowSec - (nowSec % Math.max(1, step));
-      if (!liveBar || liveBar.time !== bucket) {
+      if (!brokerClockReady() && liveBar) {
+        liveBar = {
+          time: liveBar.time,
+          open: liveBar.open,
+          high: Math.max(liveBar.high, price),
+          low: Math.min(liveBar.low, price),
+          close: price,
+          volume: liveBar.volume,
+        };
+      } else if (!liveBar || liveBar.time !== bucket) {
         const open = liveBar && liveBar.time < bucket ? liveBar.close : price;
         liveBar = {
           time: bucket,
@@ -1277,7 +1309,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const adoptMinute = (bar: Bar) => {
       if (!isMarketSessionOpen(symbol)) return;
       const t = alignTime(bar.time, 60);
-      const wall = alignTime(Math.floor(Date.now() / 1000), 60);
+      const wall = alignTime(brokerNowSec(), 60);
       if (t > wall || t < wall - 60) return;
       if (!minute || t > minute.time) {
         minute = { ...bar, time: t };
@@ -1291,8 +1323,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       // The seconds slice was built from the spike. Rebuild it from the broker
       // minute so the wick matches the candle a refresh would draw.
       if (tickClose && liveBar && minute) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const slices = liveSecondUpdate(minute, step, nowSec, liveBar.time);
+        const slices = liveSecondUpdate(minute, step, brokerNowSec(), liveBar.time);
         const next = slices[slices.length - 1];
         if (next && next.time === liveBar.time) {
           const close = Number.isFinite(lastPrice) ? lastPrice : next.close;
