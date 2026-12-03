@@ -4,6 +4,7 @@ import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
 import { brokerNowSec, noteBrokerTime, resetBrokerClock, setBrokerOffset } from "@/infrastructure/market-data/broker-clock";
+import { alignSessionBarTime } from "@/infrastructure/market-data/broker-session";
 import { adoptBrokerCandle } from "@/infrastructure/market-data/session-bars";
 import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import {
@@ -270,6 +271,28 @@ describe("chart history and the live candle", () => {
       );
     });
   }
+
+  it("keeps the gold 4H candle on the session open so the countdown is still running", async () => {
+    resetBrokerClock();
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-03T10:05:00Z"));
+    const now = Math.floor(Date.now() / 1000);
+    const open = alignSessionBarTime(now, 14_400, 18);
+    const utcFloor = now - (now % 14_400);
+    expect(open).toBeLessThan(utcFloor);
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(open, 3681.68, 3718.39, 3647.96, 3716.09)], live);
+    const bars = await load(datafeed, "240", open + 14_400);
+    expect(bars.at(-1)?.time).toBe(open * 1000);
+    const left = open + 14_400 - now;
+    expect(left).toBeGreaterThan(0);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "240" as never, (bar) => ticks.push(bar as unknown as Bar), "gold-4h");
+    live.push(bar(open, 3681.68, 3718.39, 3647.96, 3716.2));
+    expect(ticks.at(-1)?.time).toBe(open * 1000);
+    expect(ticks.at(-1)?.time).not.toBe(utcFloor * 1000);
+    vi.restoreAllMocks();
+    resetBrokerClock();
+  });
 
   it("does not return a candle past the current bucket", async () => {
     vi.spyOn(Date, "now").mockReturnValue(SATURDAY);

@@ -4,6 +4,7 @@ import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-reposi
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
+import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
 import { adoptBrokerCandle, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
@@ -68,6 +69,20 @@ function barStep(resolution: string): number {
   } catch {
     return 300;
   }
+}
+
+/**
+ * Open of the candle that is forming now.
+ * 1m–1H use the clock. 2H–12H use the broker's New York session, so a gold
+ * 4H candle counts down to 06:00 New York and not to the next UTC block.
+ * The library countdown is this open plus the bar length, minus server time,
+ * and it draws nothing once that sum is already in the past.
+ */
+function liveBarOpen(symbol: SymbolInfo, resolution: string, nowSec: number, step: number): number {
+  const hour = intradaySessionOpenHour(symbol.exchange, symbol.ticker, resolution);
+  if (hour != null) return alignSessionBarTime(nowSec, step, hour);
+  const size = Math.max(1, step);
+  return nowSec - (nowSec % size);
 }
 
 const MAX_COVER_PAGES = 6;
@@ -576,7 +591,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         return;
       }
       const step = barStep(resolution);
-      const wall = nowSec - (nowSec % Math.max(1, step));
+      const wall = liveBarOpen(symbol, String(resolution), brokerNowSec(), step);
       let painted = ready;
       if (step < 86_400 && ready.length > 0) {
         // A bar past the current bucket makes the library drop every live
@@ -686,10 +701,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     let lastSent = 0;
     const seeded = this.seriesHead.get(tailKey);
     let forming: Bar | null = seeded && seeded.time === chartTime ? { ...seeded } : null;
-    const wallBucket = () => {
-      const now = brokerNowSec();
-      return now - (now % Math.max(1, step));
-    };
+    const wallBucket = () => liveBarOpen(symbol, resKey, brokerNowSec(), step);
     const pushBar = (bar: Bar) => {
       if (this.replayActive) return;
       // The library drops a bar older than the one it already cached, then
