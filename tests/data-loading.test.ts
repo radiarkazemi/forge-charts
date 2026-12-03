@@ -472,6 +472,60 @@ describe("chart history and the live candle", () => {
     expect(next.low).toBe(3570);
     expect(next.close).toBe(3660);
   });
+
+  it("does not collapse the forming candle when a quote is a single price", () => {
+    const live = bar(1_700_000_000, 3766, 3768, 3758, 3756);
+    const quote = bar(1_700_000_000, 3756, 3756, 3756, 3756);
+    const next = adoptBrokerCandle(live, quote);
+    expect(next.open).toBe(3766);
+    expect(next.high).toBe(3768);
+    expect(next.low).toBe(3756);
+    expect(next.close).toBe(3756);
+  });
+
+  it("keeps the broker range on the forming candle when a tick arrives", async () => {
+    const wednesday = Date.parse("2026-12-02T16:00:30Z");
+    vi.spyOn(Date, "now").mockReturnValue(wednesday);
+    setBrokerOffset(0);
+    const now = Math.floor(wednesday / 1000);
+    const wall = now - (now % 60);
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(wall, 3766, 3768, 3758, 3762)], live);
+    await load(datafeed, "1", wall + 120);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "1" as never, (row) => ticks.push(row as unknown as Bar), "smooth");
+    live.push(bar(wall, 3756, 3756, 3756, 3756));
+    const last = ticks[ticks.length - 1];
+    expect(last?.time).toBe(wall * 1000);
+    expect(last?.open).toBe(3766);
+    expect(last?.high).toBe(3768);
+    expect(last?.low).toBe(3756);
+    expect(last?.close).toBe(3756);
+    resetBrokerClock();
+    vi.restoreAllMocks();
+  });
+
+  it("reloads history when a closed candle does not match the broker bar", async () => {
+    const wednesday = Date.parse("2026-12-02T16:01:10Z");
+    vi.spyOn(Date, "now").mockReturnValue(wednesday);
+    setBrokerOffset(0);
+    const now = Math.floor(wednesday / 1000);
+    const wall = now - (now % 60);
+    const closed = wall - 60;
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(closed, 100, 110, 90, 105)], live);
+    await load(datafeed, "1", wall + 120);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "1" as never, (row) => ticks.push(row as unknown as Bar), "drift");
+    const reloaded = new Promise<string>((resolve) => {
+      datafeed.onHistoryGap((gap) => resolve(gap.resolution));
+    });
+    live.push(bar(wall, 105, 108, 104, 107));
+    live.push(bar(closed, 100, 140, 80, 105));
+    expect(await reloaded).toBe("1");
+    resetBrokerClock();
+    vi.restoreAllMocks();
+  });
 });
 
 describe("FOREXCOM gold history on the dev host", () => {

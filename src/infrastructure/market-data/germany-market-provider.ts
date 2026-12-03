@@ -966,7 +966,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const emit = (bar: Bar) => {
       const wall = wallBucketAt(brokerNowSec());
       const next = bar.time > wall ? { ...bar, time: wall } : bar;
-      current = next;
+      // A correction for a candle that already closed must reach the chart,
+      // but it must not rewind the candle that is forming.
+      if (!current || next.time >= current.time) current = next;
       // A wick can change while the close prints the same price again. Dropping
       // that update left the spike on screen until a refresh.
       if (
@@ -1015,13 +1017,21 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const t = Math.min(alignOpen(last.time), wallBucket);
         // Read through a call so a tick that landed during fetchBars is visible.
         const quoteArrived = () => lastTickMs > 0;
+        const brokerBar = { ...last, time: t };
         if (!quoteArrived()) {
-          emit({ ...last, time: t });
+          emit(brokerBar);
           return;
         }
         const forming = current as Bar | null;
-        if (forming && t === forming.time) {
-          emit(adoptBrokerCandle(forming, { ...last, time: t, close: forming.close }));
+        if (!forming) {
+          emit(brokerBar);
+          return;
+        }
+        // A tick that landed during the fetch must not leave a one-price
+        // candle in place of the broker bar. Same bucket, or one bucket
+        // ahead: the broker range is the candle.
+        if (forming.time === t || (forming.time > t && forming.time - t < step * 2)) {
+          emit(adoptBrokerCandle({ ...forming, time: t, close: forming.close }, { ...brokerBar, close: forming.close }));
         }
       } catch {
         /* ticks will create */
@@ -1095,29 +1105,22 @@ export class GermanyMarketProvider implements MarketDataProvider {
           return adoptBrokerCandle({ ...base, close }, { ...next, close });
         };
 
-        const bridged = (bar: Bar): Bar => {
-          if (!current || bar.time <= current.time || bar.time - current.time > step * 2) return bar;
-          const open = current.close;
-          return {
-            ...bar,
-            open,
-            high: Math.max(bar.high, open, bar.close),
-            low: Math.min(bar.low, open, bar.close),
-          };
-        };
-
-        // Live ticks own the forming close. Mongo/chart_ws may open the bucket
-        // or widen wicks, but must not snap the last price backward.
-        // A closed minute must not be streamed again. That rewrite pinned the
-        // 1m close to the wick low while the seconds charts had already moved on.
-        if (aligned.time < wallBucket) return;
+        // Live ticks own the forming close. The broker bar owns the open and
+        // the wicks. Rewriting the open to the previous close made a candle
+        // the source does not have.
+        // A just-closed bar still has to be delivered. Dropping it left the
+        // tick-built candle on screen until a refresh.
+        if (aligned.time < wallBucket) {
+          if (wallBucket - aligned.time <= step && aligned.high > aligned.low) emit(aligned);
+          return;
+        }
         const sharedTick = marketTickLatest.get(channel);
         const sharedFresh = sharedTick != null && Date.now() - sharedTick.at < 15_000;
         const ticksFresh =
           sharedFresh || (lastTickMs > 0 && Date.now() - lastTickMs < Math.max(8_000, quietMs));
         if (ticksFresh) {
           if (aligned.time === wallBucket && (!current || current.time < wallBucket)) {
-            emit(bridged(aligned));
+            emit(aligned);
             return;
           }
           if (current && aligned.time === current.time) {
@@ -1131,7 +1134,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         if (quiet) {
           if (aligned.time === wallBucket) {
             if (!current || current.time < wallBucket) {
-              emit(bridged(aligned));
+              emit(aligned);
             } else if (current.time === wallBucket) {
               emit(mergeSame(current, aligned, "mongo"));
             }
@@ -1143,7 +1146,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
 
         if (aligned.time > wallBucket) return;
         if (!current || aligned.time > current.time) {
-          emit(bridged(aligned));
+          emit(aligned);
           return;
         }
         if (aligned.time === current.time) {
@@ -1208,17 +1211,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const quiet = lastTickMs === 0 || Date.now() - lastTickMs > quietMs;
           if (quiet) return;
           if (!current || aligned.time > current.time) {
-            if (current && aligned.time - current.time <= step * 2) {
-              const open = current.close;
-              emit({
-                ...aligned,
-                open,
-                high: Math.max(aligned.high, open, aligned.close),
-                low: Math.min(aligned.low, open, aligned.close),
-              });
-              return;
-            }
-            emit(aligned);
+            if (!current || aligned.time - current.time <= step) emit(aligned);
             return;
           }
           if (aligned.time === current.time) {
