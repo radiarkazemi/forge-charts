@@ -483,16 +483,46 @@ describe("live FOREXCOM gold", () => {
 });
 
 describe("Gold Forge module", () => {
-  it("starts with the chart plus 15m, 1H, 4H, and daily", () => {
-    const map = new Map<string, unknown>(Object.entries(GOLD_FORGE_DEFAULTS));
+  it("draws only the latest range on the chart timeframe", () => {
+    const map = new Map<string, unknown>([
+      ...Object.entries(GOLD_FORGE_DEFAULTS),
+      ["htf1Enable", true],
+      ["htf2Enable", true],
+      ["htf3Enable", true],
+      ["htf4Enable", true],
+      ["maxRanges", 6],
+      ["showChartTf", false],
+    ]);
     const next = goldForgeOptionsFromMap(map);
     expect(next.showChartTf).toBe(true);
-    expect(next.slots.map((slot) => `${slot.htf}:${slot.enable}`)).toEqual([
-      "15:true",
-      "60:true",
-      "240:true",
-      "1D:true",
-    ]);
+    expect(next.maxRanges).toBe(1);
+    expect(next.hideNested).toBe(false);
+    expect(next.smartScales).toBe(false);
+    expect(next.slots.every((slot) => slot.enable === false)).toBe(true);
+
+    const points: Array<[number, number]> = [];
+    for (let i = 0; i < 5; i += 1) points.push([130, 124]);
+    points.push([140, 132]);
+    for (let i = 0; i < 6; i += 1) points.push([120, 112]);
+    points.push([110, 100]);
+    for (let i = 0; i < 6; i += 1) points.push([122, 114]);
+    points.push([125, 118]);
+    for (let i = 0; i < 6; i += 1) points.push([122, 117]);
+    points.push([118, 115]);
+    for (let i = 0; i < 6; i += 1) points.push([122, 116]);
+    const series = bars(points, Math.floor(Date.now() / 1000) - 86_400);
+    const now = series[series.length - 1]!.time + 1;
+    const paintOpts = { ...next, pivotLeft: 2, pivotRight: 2 };
+    const all = computeIctConfirmedRanges(series, { ...paintOpts, maxRanges: 20 }, now);
+    const latest = computeIctConfirmedRanges(series, paintOpts, now);
+    expect(all.length).toBeGreaterThan(1);
+    expect(latest).toHaveLength(1);
+    expect(latest[0]!.t1).toBe(all[all.length - 1]!.t1);
+    expect(latest[0]!.top).toBe(all[all.length - 1]!.top);
+    const painted = computeMultiTfDealingRanges(series, "15", paintOpts);
+    const solidTops = painted.filter((cmd) => cmd.kind === "line" && cmd.style === "solid" && cmd.p1 === latest[0]!.top);
+    expect(solidTops.length).toBeGreaterThan(0);
+    expect(painted.some((cmd) => cmd.kind === "line" && cmd.style === "solid" && cmd.p1 === 140)).toBe(false);
   });
 
   it("turns every dealing-range slot off when the module is off", () => {

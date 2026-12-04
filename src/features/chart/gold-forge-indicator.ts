@@ -1,15 +1,12 @@
 /**
  * Gold Forge — a Forge study that will hold several modules.
- * The first module is Dealing Range, painted by `useGoldForgeStudy`
- * with the same wick-to-wick engine as Dealing Ranges, on the chart
- * timeframe and on 15m, 1H, 4H, and daily by default.
+ * Dealing Range paints only the latest range on the chart timeframe.
+ * Switching timeframe replaces it with the latest range of the new timeframe.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
 import {
-  DR_HTF_SLOT_COUNT,
   MULTI_TF_DR_DEFAULTS,
-  type DrHtfPreset,
   type MultiTfDealingRangesOptions,
 } from "@/features/dealing-ranges/runtime";
 import { buildStylePlots, stylePlotNaNs } from "./study-style-plots";
@@ -27,32 +24,14 @@ import {
 export const GOLD_FORGE_STUDY_NAME = "Gold Forge";
 export const GOLD_FORGE_STUDY_ID = "GoldForge@tv-basicstudies-1";
 
-const HTF_OPTIONS: DrHtfPreset[] = ["5", "15", "30", "60", "240", "1D", "1W", "1M"];
-
-/** 15m, 1H, 4H, and daily start on. Each one is its own array slot. */
-const GOLD_FORGE_SLOTS: ReadonlyArray<{ enable: boolean; htf: DrHtfPreset }> = [
-  { enable: true, htf: "15" },
-  { enable: true, htf: "60" },
-  { enable: true, htf: "240" },
-  { enable: true, htf: "1D" },
-];
-
-const slotInputDefaults: Record<string, string | boolean> = {};
-for (let i = 0; i < DR_HTF_SLOT_COUNT; i += 1) {
-  const slot = GOLD_FORGE_SLOTS[i] ?? { enable: false, htf: "60" as DrHtfPreset };
-  const n = i + 1;
-  slotInputDefaults[`htf${n}Enable`] = slot.enable;
-  slotInputDefaults[`htf${n}`] = slot.htf;
-}
-
 export const GOLD_FORGE_DEFAULTS = {
   ...DEALING_RANGES_DEFAULTS,
-  ...slotInputDefaults,
   moduleDr: true,
   moduleStructure: true,
-  maxRanges: 4,
+  maxRanges: 1,
   showChartTf: true,
-  hideNested: true,
+  hideNested: false,
+  smartScales: false,
   showLabels: true,
 } as const;
 
@@ -115,38 +94,29 @@ const STYLE_SPECS = [
 
 const { plots, stylesMeta, stylesDefaults } = buildStylePlots(STYLE_SPECS);
 
-function slotInputs(index: number): Array<Record<string, unknown>> {
-  const slot = GOLD_FORGE_SLOTS[index] ?? { enable: false, htf: "60" as DrHtfPreset };
-  const n = index + 1;
-  return [
-    { id: `htf${n}Enable`, name: `HTF ${n} · Enable`, defval: slot.enable, type: "bool" },
-    {
-      id: `htf${n}`,
-      name: `HTF ${n} · Timeframe (5/15/30/60/240/1D/1W/1M)`,
-      defval: slot.htf,
-      type: "text",
-      options: HTF_OPTIONS,
-    },
-  ];
-}
-
-/** Dealing Range module off means every timeframe slot stays dark. */
+/**
+ * One dealing range: the latest swing on the chart timeframe.
+ * Saved studies that still have higher-timeframe slots turned on are ignored.
+ */
 export function goldForgeOptionsFromMap(map: Map<string, unknown>): MultiTfDealingRangesOptions {
   const base = dealingRangesOptionsFromMap(map);
+  const slots = base.slots.map((slot) => ({ ...slot, enable: false }));
   if (map.get("moduleDr") === false) {
-    return {
-      ...base,
-      showChartTf: false,
-      slots: base.slots.map((slot) => ({ ...slot, enable: false })),
-    };
+    return { ...base, showChartTf: false, maxRanges: 1, hideNested: false, slots };
   }
-  return base;
+  return {
+    ...base,
+    showChartTf: true,
+    maxRanges: 1,
+    hideNested: false,
+    smartScales: false,
+    slots,
+  };
 }
 
 // Charting Library passes PineJS into custom_indicators_getter; we only need Std.close.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => number } }): CustomIndicator {
-  const slots = Array.from({ length: DR_HTF_SLOT_COUNT }, (_, i) => slotInputs(i)).flat();
   return {
     name: GOLD_FORGE_STUDY_NAME,
     metainfo: {
@@ -179,33 +149,12 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           type: "bool",
         },
         {
-          id: "maxRanges",
-          name: "Ranges per timeframe",
-          defval: GOLD_FORGE_DEFAULTS.maxRanges,
-          type: "integer",
-          min: 1,
-          max: 20,
-        },
-        {
           id: "lookbackDays",
           name: "Lookback days",
           defval: GOLD_FORGE_DEFAULTS.lookbackDays,
           type: "integer",
           min: 1,
           max: 3650,
-        },
-        {
-          id: "showChartTf",
-          name: "Draw on chart timeframe",
-          defval: GOLD_FORGE_DEFAULTS.showChartTf,
-          type: "bool",
-        },
-        ...slots,
-        {
-          id: "hideNested",
-          name: "Hide nested ranges (keep the larger one)",
-          defval: GOLD_FORGE_DEFAULTS.hideNested,
-          type: "bool",
         },
         {
           id: "showLabels",
