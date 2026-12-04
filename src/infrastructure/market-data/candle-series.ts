@@ -1,4 +1,5 @@
 import { isFxDailyBreak, type Bar, type Interval, type SymbolInfo } from "@/domain";
+import { alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
 import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
@@ -50,9 +51,13 @@ export function presentCandleSeries(
 ): Bar[] {
   const collapsed = collapseDailyBars(symbol, resolution, bars);
   if (symbol.exchange.toUpperCase() === "TSE") return collapsed;
-  const aligned = fillSingleHourGaps(collapsed, stepSec);
+  const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, String(resolution));
+  const align = sessionOpen == null ? undefined : (time: number) => alignSessionBarTime(time, stepSec, sessionOpen);
+  const aligned = fillSingleHourGaps(collapsed, stepSec, 0, align);
   if (stepSec <= 0 || stepSec >= 86_400) return aligned;
-  const filled = mergeSessionBars(aligned, stepSec);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sessionWall = sessionOpen == null ? undefined : alignSessionBarTime(nowSec, stepSec, sessionOpen);
+  const filled = mergeSessionBars(aligned, stepSec, sessionWall);
   const session = (symbol.session || "").toLowerCase();
   const traded = dropClosedSessionBars(symbol, filled);
   const openSession =

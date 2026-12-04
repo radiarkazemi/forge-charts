@@ -182,6 +182,29 @@ describe("candle shaping", () => {
     expect(resampleBars([], 300)).toEqual([]);
   });
 
+  it("keeps a gold 4H candle on the New York open so the countdown still has time", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-03T10:05:00Z"));
+    const open = Math.floor(Date.parse("2026-12-03T07:00:00Z") / 1000);
+    const shown = presentCandleSeries(gold, "240", [bar(open, 3681.68, 3718.39, 3647.96, 3716.09)], 14_400);
+    expect(shown.map((row) => row.time)).toEqual([open]);
+    const now = Math.floor(Date.now() / 1000);
+    const left = open + 14_400 - now;
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(14_400);
+    vi.restoreAllMocks();
+  });
+
+  it("does not pull the current 4H candle onto a UTC block that has already closed", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-03T07:30:00Z"));
+    const open = Math.floor(Date.parse("2026-12-03T07:00:00Z") / 1000);
+    const utcFloor = open - (open % 14_400);
+    expect(utcFloor).toBeLessThan(open);
+    const shown = presentCandleSeries(gold, "240", [bar(open, 3681, 3690, 3670, 3685)], 14_400);
+    expect(shown.at(-1)?.time).toBe(open);
+    expect(shown.at(-1)?.time).not.toBe(utcFloor);
+    vi.restoreAllMocks();
+  });
+
   it("snaps an off-grid print onto its candle and does not invent the missing minute", () => {
     const rows = fillSingleHourGaps([bar(125, 3, 4, 2, 3.5), bar(60, 1, 2, 1, 1.5), bar(61, 1.5, 5, 1, 4)], 60);
     expect(rows.map((row) => row.time)).toEqual([60, 120]);

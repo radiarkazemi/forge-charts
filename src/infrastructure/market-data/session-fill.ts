@@ -5,7 +5,7 @@ import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
  * did not send stays empty: a holiday, an early close, or a dropped print is
  * a gap on the chart, never a copied candle.
  */
-export function mergeSessionBars(bars: readonly Bar[], stepSec: number): Bar[] {
+export function mergeSessionBars(bars: readonly Bar[], stepSec: number, wallSec?: number): Bar[] {
   if (bars.length < 2 || stepSec < 1) return [...bars];
   // Daily and higher keep the candles the feed sent. Copying the previous
   // close onto a missing day is the flat candle on the daily chart.
@@ -13,7 +13,10 @@ export function mergeSessionBars(bars: readonly Bar[], stepSec: number): Bar[] {
   const ordered = [...bars].sort((a, b) => a.time - b.time);
   const out: Bar[] = [];
   const nowSec = Math.floor(Date.now() / 1000);
-  const wall = Math.floor(nowSec / stepSec) * stepSec;
+  // Callers on a New York session pass that candle's open. A UTC floor
+  // sits before the session open for the first hour of several 4H candles
+  // and would pull the live candle back onto a closed window.
+  const wall = wallSec ?? Math.floor(nowSec / stepSec) * stepSec;
   const lastAllowed = Math.min(ordered[ordered.length - 1]!.time, wall);
 
   for (let i = 0; i < ordered.length; i += 1) {
