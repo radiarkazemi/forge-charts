@@ -1,7 +1,6 @@
 import { createStore, type Store, type ThemeMode } from "@/application";
 import type { Interval } from "@/domain";
 import {
-  chartOverrides,
   type CrossHairMovedEventParams,
   type EntityId,
   type IChartingLibraryWidget,
@@ -1308,7 +1307,15 @@ export class ChartController {
   private async applyTheme(mode: ThemeMode): Promise<void> {
     if (!this.widget) return;
     await this.widget.changeTheme(mode);
-    this.widget.applyOverrides(chartOverrides(mode) ?? {});
+    // Do not paint the theme's candle colors over a color the user chose.
+    try {
+      this.widget.applyOverrides({
+        "mainSeriesProperties.showCountdown": true,
+        "mainSeriesProperties.showPriceLine": true,
+      });
+    } catch {
+      /* chart tearing down */
+    }
   }
 
   private activeChart(): IChartWidgetApi | null {

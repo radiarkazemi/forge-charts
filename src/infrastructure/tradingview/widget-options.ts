@@ -293,6 +293,30 @@ const TIME_FRAMES: TimeFrameItem[] = [
   { text: "100y", resolution: "1M" as ResolutionString, description: "All", title: "All" },
 ];
 
+/** Countdown and the price line. Colors are not pinned: a saved candle or theme must stay. */
+export function pinnedChartOverrides(): NonNullable<ChartingLibraryWidgetOptions["overrides"]> {
+  return {
+    "mainSeriesProperties.showCountdown": true,
+    "mainSeriesProperties.showPriceLine": true,
+    "mainSeriesProperties.priceLineWidth": 1,
+    "scalesProperties.showSeriesLastValue": true,
+  };
+}
+
+/**
+ * First visit only. A saved chart already has the user's candle colors and
+ * theme; putting those keys in `overrides` paints them back to the defaults
+ * on every refresh and every timeframe change.
+ */
+export function widgetAppearanceOverrides(
+  theme: ThemeMode,
+  restoreSaved: boolean,
+): ChartingLibraryWidgetOptions["overrides"] {
+  const pinned = pinnedChartOverrides();
+  if (restoreSaved) return pinned;
+  return { ...chartOverrides(theme), ...pinned };
+}
+
 /** Chart-canvas overrides derived from the shared design tokens. */
 export function chartOverrides(theme: ThemeMode): ChartingLibraryWidgetOptions["overrides"] {
   const t = TOKENS[theme];
@@ -411,15 +435,11 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
     ...(input.settingsAdapter ? { settings_adapter: input.settingsAdapter } : {}),
     time_frames: TIME_FRAMES,
     loading_screen: { backgroundColor: tokens.background, foregroundColor: tokens.accent },
-    overrides: chartOverrides(input.theme),
+    overrides: widgetAppearanceOverrides(input.theme, Boolean(input.savedState)),
     // Beat localStorage / autosave that may have turned countdown off.
-    settings_overrides: {
-      "mainSeriesProperties.showCountdown": true,
-      "mainSeriesProperties.showPriceLine": true,
-      "mainSeriesProperties.priceLineColor": input.theme === "dark" ? "#d1d4dc" : "#000000",
-      "mainSeriesProperties.priceLineWidth": 1,
-      "scalesProperties.showSeriesLastValue": true,
-    },
+    // Candle colors and the theme are not listed: settings_overrides win over
+    // the saved chart and were putting yellow / the default theme back.
+    settings_overrides: pinnedChartOverrides(),
     studies_overrides: studiesOverrides(input.theme),
     save_load_adapter: input.saveLoadAdapter,
     // Only the primary pane restores autosaved single-chart state.
