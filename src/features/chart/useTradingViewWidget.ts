@@ -3,6 +3,7 @@ import type { ChartLayoutId, KeyValueStorage, ThemeMode, UserProfile } from "@/a
 import type { Interval } from "@/domain";
 import {
   buildWidgetOptions,
+  chartOverrides,
   scopeDatafeed,
   loadChartingLibrary,
   seedDrawingFavorites,
@@ -31,6 +32,14 @@ import {
   purgeStickySymbolSearchFilters,
 } from "./symbol-search-defaults";
 import { mountIndicatorsIntercept } from "./indicators-intercept";
+import {
+  forgetDrawingStyle,
+  readDrawingStyles,
+  sameDrawingSymbol,
+  stampLineToolStyles,
+  stylesEqual,
+  writeDrawingStyle,
+} from "@/infrastructure/tradingview/drawing-styles";
 import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
 import { isDevSite } from "@/dev-site";
@@ -296,13 +305,55 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         window.clearTimeout(readyTimer);
         controller.attach(widget);
         controller.restoreAutoScale();
+        if (!savedState) {
+          try {
+            widget.applyOverrides(chartOverrides(initial.theme) ?? {});
+          } catch {
+            /* chart tearing down */
+          }
+        }
+        const restoreDrawingStyles = () => {
+          if (cancelled || !widget) return;
+          try {
+            const chart = widget.activeChart();
+            let symbol = "";
+            try {
+              const ext = chart.symbolExt();
+              symbol = ext?.ticker || chart.symbol();
+            } catch {
+              symbol = chart.symbol();
+            }
+            const styles = readDrawingStyles(storage);
+            for (const info of chart.getAllShapes()) {
+              const entry = styles[String(info.id)];
+              if (!entry || !sameDrawingSymbol(entry.symbol, symbol)) continue;
+              try {
+                const shape = chart.getShapeById(info.id);
+                const current = (shape.getProperties() ?? {}) as Record<string, unknown>;
+                if (stylesEqual(current, entry.props)) continue;
+                shape.setProperties(entry.props);
+              } catch {
+                /* shape is not on this chart yet */
+              }
+            }
+          } catch {
+            /* drawings are not ready */
+          }
+        };
         try {
           const chart = widget.activeChart();
           chart.onSymbolChanged().subscribe(null, () => controller.restoreAutoScale());
-          chart.onIntervalChanged().subscribe(null, () => controller.restoreAutoScale());
+          chart.onIntervalChanged().subscribe(null, () => {
+            controller.restoreAutoScale();
+            window.setTimeout(restoreDrawingStyles, 60);
+            window.setTimeout(restoreDrawingStyles, 400);
+            window.setTimeout(restoreDrawingStyles, 1200);
+          });
         } catch {
           /* ignore */
         }
+        window.setTimeout(restoreDrawingStyles, 700);
+        window.setTimeout(restoreDrawingStyles, 1800);
         if (!isDevSite()) {
           const stripVip = () => controller.removeProductVipStudies();
           stripVip();
@@ -431,11 +482,29 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           let drawingSyncTimer: number | undefined;
           let ignoreDrawingsUntil = 0;
           let drawGen = 0;
+          const rememberShapeStyle = (sourceId: string) => {
+            if (!widget) return;
+            try {
+              const chart = widget.activeChart();
+              const props = chart.getShapeById(sourceId as never).getProperties() as Record<string, unknown>;
+              let symbol = "";
+              try {
+                const ext = chart.symbolExt();
+                symbol = ext?.ticker || chart.symbol();
+              } catch {
+                symbol = chart.symbol();
+              }
+              writeDrawingStyle(storage, sourceId, symbol, props ?? {});
+            } catch {
+              /* the shape was removed before its style could be read */
+            }
+          };
           const syncDrawingsNow = () => {
             if (cancelled || !widget || Date.now() < ignoreDrawingsUntil) return;
             try {
               const drawn = widget.activeChart().getLineToolsState();
               if (!drawn?.sources) return;
+              stampLineToolStyles(drawn, readDrawingStyles(storage));
               void (saveLoadAdapter as LocalSaveLoadAdapter).saveFullLineToolsState(drawn);
             } catch {
               /* separate drawing storage is not available on this library build */
@@ -470,6 +539,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               if (Date.now() < ignoreDrawingsUntil) return;
               if (eventType === "remove") {
                 drawGen += 1;
+                forgetDrawingStyle(storage, String(sourceId));
                 try {
                   (saveLoadAdapter as LocalSaveLoadAdapter).forgetLineTool(String(sourceId));
                 } catch {
@@ -484,6 +554,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                   /* a brand new drawing has nothing to revive */
                 }
               }
+              if (eventType === "properties_changed" || eventType === "create") {
+                rememberShapeStyle(String(sourceId));
+              }
               schedulePersist();
               window.clearTimeout(drawingSyncTimer);
               drawingSyncTimer = window.setTimeout(syncDrawingsNow, 350);
@@ -492,7 +565,22 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           } catch {
             /* older CL builds */
           }
-          const onLeave = () => persistNow();
+          const onLeave = () => {
+            syncDrawingsNow();
+            persistNow();
+          };
+          const watchSelectedStyle = window.setInterval(() => {
+            if (cancelled || !widget || Date.now() < ignoreDrawingsUntil) return;
+            try {
+              const chart = widget.activeChart() as {
+                selection?: () => { allSources?: () => string[] };
+              };
+              const selected = chart.selection?.().allSources?.() ?? [];
+              for (const id of selected) rememberShapeStyle(String(id));
+            } catch {
+              /* selection is not available on this library build */
+            }
+          }, 700);
           const onVisibility = () => {
             if (document.visibilityState === "hidden") persistNow();
           };
@@ -500,6 +588,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           window.addEventListener("beforeunload", onLeave);
           document.addEventListener("visibilitychange", onVisibility);
           (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave = () => {
+            window.clearInterval(watchSelectedStyle);
             window.clearTimeout(persistTimer);
             window.clearTimeout(drawingSyncTimer);
             window.removeEventListener(DRAWINGS_UPDATED_EVENT, paintRemoteDrawings);
