@@ -9,6 +9,7 @@ import {
 import type { OrcaBar } from "../src/features/pine/orca-runtime";
 import { aggregateSessionBars, alignSessionBarTime } from "../src/infrastructure/market-data/broker-session";
 import { alignFxSessionDailyTime } from "../src/infrastructure/market-data/cp-chart-history";
+import { DEALING_RANGES_DEFAULTS, dealingRangesOptionsFromMap } from "../src/features/chart/dealing-ranges-indicator";
 import { GOLD_FORGE_DEFAULTS, goldForgeOptionsFromMap } from "../src/features/chart/gold-forge-indicator";
 import type { ConfirmedDealingRange } from "../src/features/pine/orca-runtime";
 
@@ -23,6 +24,7 @@ function opts(patch: Partial<MultiTfDealingRangesOptions> = {}): MultiTfDealingR
     maxRanges: 4,
     lookbackDays: 400,
     requireBosConfirm: false,
+    handbook: true,
     ...patch,
   };
 }
@@ -498,6 +500,7 @@ describe("Gold Forge module", () => {
     expect(next.maxRanges).toBe(1);
     expect(next.hideNested).toBe(false);
     expect(next.smartScales).toBe(false);
+    expect(next.handbook).toBe(true);
     expect(next.slots.every((slot) => slot.enable === false)).toBe(true);
 
     const points: Array<[number, number]> = [];
@@ -534,6 +537,24 @@ describe("Gold Forge module", () => {
     ]);
     const next = goldForgeOptionsFromMap(map);
     expect(next.showChartTf).toBe(false);
+    expect(next.handbook).toBe(true);
     expect(next.slots.every((slot) => slot.enable === false)).toBe(true);
+  });
+});
+
+describe("Dealing Ranges indicator", () => {
+  it("keeps the original swing borders and does not draw the 50% return line", () => {
+    const ict = dealingRangesOptionsFromMap(new Map(Object.entries(DEALING_RANGES_DEFAULTS)));
+    expect(ict.handbook).toBeFalsy();
+    const series = bearishHeld();
+    const now = series[series.length - 1]!.time + 1;
+    const shared = { smartScales: false, pivotLeft: 2, pivotRight: 2, minRangePct: 0, maxRanges: 4, lookbackDays: 400 };
+    const original = computeIctConfirmedRanges(series, { ...ict, ...shared }, now).find((range) => !range.bullish);
+    const handbook = computeIctConfirmedRanges(series, opts(), now).find((range) => !range.bullish);
+    expect(handbook!.bot).toBe(88);
+    expect(original!.bot).not.toBe(88);
+    expect(original!.ote618).toBeCloseTo(original!.top - (original!.top - original!.bot) * 0.618, 6);
+    const painted = computeMultiTfDealingRanges(series, "5", { ...ict, ...shared, showChartTf: true, slots: [] });
+    expect(painted.some((cmd) => cmd.color === "#F5C451")).toBe(false);
   });
 });

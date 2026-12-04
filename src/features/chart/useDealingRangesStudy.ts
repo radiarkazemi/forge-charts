@@ -63,6 +63,8 @@ interface RangeStudySpec {
   readonly logTag: string;
   /** BOS, MSS, false MSS, and the Market Profile row. */
   readonly structure?: boolean;
+  /** Align 4H and daily ranges to the broker session. Gold Forge only. */
+  readonly sessionCandles?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -78,6 +80,7 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   optionsFromMap: goldForgeOptionsFromMap,
   logTag: "gold-forge",
   structure: true,
+  sessionCandles: true,
 };
 
 function chartSessionOpenHour(widget: {
@@ -283,10 +286,10 @@ function useRangeStudy(
         if (spec.structure && publishProfile) publishGoldProfile(null);
         return;
       }
-      const opts = {
-        ...(readOptions(studyId) ?? spec.optionsFromMap(new Map(Object.entries(spec.defaults)))),
-        sessionOpenHour: chartSessionOpenHour(widget),
-      };
+      const read = readOptions(studyId) ?? spec.optionsFromMap(new Map(Object.entries(spec.defaults)));
+      const opts = spec.sessionCandles
+        ? { ...read, sessionOpenHour: chartSessionOpenHour(widget) }
+        : read;
       const key = JSON.stringify({ symbol, interval, opts, studies: studyIds });
       if (!force && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
         return;

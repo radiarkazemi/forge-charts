@@ -102,10 +102,15 @@ export interface MultiTfDealingRangesOptions extends DealingRangesStyle {
   readonly dailyOpenMode: DailyOpenMode;
   readonly timezoneOffset: number;
   /**
-   * Broker session open (New York hour). 4H and daily ranges use this grid
-   * so they sit on the same candles as the chart. Null keeps the clock bucket.
+   * Broker session open (New York hour). Used only when `handbook` is on.
+   * The Dealing Ranges indicator leaves this unset and keeps its own candles.
    */
-  readonly sessionOpenHour: number | null;
+  readonly sessionOpenHour?: number | null;
+  /**
+   * Gold Forge dealing range. Wick borders, side-aware OTE, the 50% return
+   * line, and session candles. The Dealing Ranges indicator leaves this off.
+   */
+  readonly handbook?: boolean;
 }
 
 /** Defaults: chart TF on; HTF slots available but off until chosen. */
@@ -139,6 +144,7 @@ export const MULTI_TF_DR_DEFAULTS: MultiTfDealingRangesOptions = {
   dailyOpenMode: "midnight",
   timezoneOffset: 0,
   sessionOpenHour: null,
+  handbook: false,
   discountColor: "#089981",
   premiumColor: "#F23645",
   midColor: "#D1D4DC",
@@ -355,26 +361,32 @@ function extremeStillRunning(
 
 function makeRange(
   side: 1 | -1,
+  firstPrice: number,
   firstBar: number,
+  secondPrice: number,
   secondBar: number,
   bars: readonly OrcaBar[],
   confirmBar: number,
+  handbook: boolean,
 ): ConfirmedDealingRange {
-  const { top: topP, bot: botP } = legWicks(bars, firstBar, secondBar);
+  const wick = handbook ? legWicks(bars, firstBar, secondBar) : null;
+  const topP = wick ? wick.top : Math.max(firstPrice, secondPrice);
+  const botP = wick ? wick.bot : Math.min(firstPrice, secondPrice);
   const mid = (topP + botP) / 2;
   const rng = topP - botP;
   const bullish = side === 1;
   const earlierBar = Math.min(firstBar, secondBar);
-  // Bullish OTE sits in discount (measured down from the high).
-  // Bearish OTE sits in premium (measured up from the low).
+  // Handbook: bullish OTE in discount, bearish OTE in premium.
+  // The Dealing Ranges indicator keeps both measured down from the high.
+  const oteFromHigh = !handbook || bullish;
   return {
     bullish,
     name: bullish ? "Bullish DR" : "Bearish DR",
     top: topP,
     bot: botP,
     mid,
-    ote618: bullish ? topP - rng * 0.618 : botP + rng * 0.618,
-    ote786: bullish ? topP - rng * 0.786 : botP + rng * 0.786,
+    ote618: oteFromHigh ? topP - rng * 0.618 : botP + rng * 0.618,
+    ote786: oteFromHigh ? topP - rng * 0.786 : botP + rng * 0.786,
     t0: bars[earlierBar]!.time,
     t1: bars[confirmBar]!.time,
     confirmBar,
@@ -392,6 +404,7 @@ export function computeIctConfirmedRangesAtScale(
     | "breakOnWick"
     | "minRangePct"
     | "requireBosConfirm"
+    | "handbook"
   >,
   left: number,
   right: number,
@@ -417,7 +430,18 @@ export function computeIctConfirmedRangesAtScale(
       pending = null;
       return;
     }
-    completed.push(makeRange(pending.side, pending.firstBar, pending.secondBar, bars, confirmBar));
+    completed.push(
+      makeRange(
+        pending.side,
+        pending.firstPrice,
+        pending.firstBar,
+        pending.secondPrice,
+        pending.secondBar,
+        bars,
+        confirmBar,
+        opts.handbook === true,
+      ),
+    );
     pending = null;
   };
 
@@ -450,8 +474,12 @@ export function computeIctConfirmedRangesAtScale(
     if (!leg) continue;
 
     if (!opts.requireBosConfirm) {
-      // The newest leg is not a range while price is still extending its extreme.
-      if (s === swings.length - 1 && extremeStillRunning(bars, leg.secondBar, leg.side, leg.secondPrice)) {
+      // Handbook only: the newest leg stays hidden while a later wick still extends it.
+      if (
+        opts.handbook === true &&
+        s === swings.length - 1 &&
+        extremeStillRunning(bars, leg.secondBar, leg.side, leg.secondPrice)
+      ) {
         continue;
       }
       pending = leg;
@@ -541,6 +569,7 @@ export function computeIctConfirmedRanges(
     | "requireBosConfirm"
     | "smartScales"
     | "scalesText"
+    | "handbook"
   > & { readonly hideNested?: boolean },
   nowSec = Math.floor(Date.now() / 1000),
 ): ConfirmedDealingRange[] {
@@ -584,11 +613,14 @@ export function computeIctConfirmedRanges(
     .filter((r) => r.t1 >= fromSec && r.t1 <= toSec)
     .sort((a, b) => a.t1 - b.t1);
 
-  // Drop boxes inside a larger range first, then keep the newest survivors.
-  // Slicing first used to throw away the main range and leave the nested ones.
-  completed = filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
   const maxN = Math.max(1, Math.min(20, Math.floor(opts.maxRanges)));
-  return completed.slice(-maxN);
+  if (opts.handbook === true) {
+    // Drop boxes inside a larger range first, then keep the newest survivors.
+    completed = filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
+    return completed.slice(-maxN);
+  }
+  completed = completed.slice(-maxN);
+  return filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
 }
 
 /** Gold line at equilibrium, drawn from the candle that came back to 50%. */
@@ -918,6 +950,7 @@ export function computeMultiTfDealingRanges(
   const lastT = chartBars[chartBars.length - 1]!.time;
   const cmds: DrawCmd[] = [];
 
+  const handbook = opts.handbook === true;
   const pushRanges = (
     ranges: readonly ConfirmedDealingRange[],
     tfLabel: string,
@@ -925,7 +958,13 @@ export function computeMultiTfDealingRanges(
   ) => {
     for (const dr of ranges) {
       const end = opts.extendToLast ? lastT : Math.max(dr.t1, dr.t0 + 1);
-      cmds.push(...dealingRangeHalfCmds(dr, opts, { tEnd: end, tfLabel, bars: source }));
+      cmds.push(
+        ...dealingRangeHalfCmds(dr, opts, {
+          tEnd: end,
+          tfLabel,
+          bars: handbook ? source : undefined,
+        }),
+      );
     }
   };
 
@@ -943,7 +982,14 @@ export function computeMultiTfDealingRanges(
     if (seen.has(sec)) continue;
     seen.add(sec);
 
-    const orcaBars = rollDealingBars(chartBars, slot.htf, opts);
+    const orcaBars = handbook
+      ? rollDealingBars(chartBars, slot.htf, opts)
+      : aggregateHtfBars(
+          chartBars.map((bar) => ({ ...toMarketBar(bar) })),
+          slot.htf,
+          opts.dailyOpenMode,
+          opts.timezoneOffset,
+        ).map((bar) => fromMarketBar(bar));
     if (orcaBars.length < 20) continue;
     pushRanges(computeIctConfirmedRanges(orcaBars, opts), htfLabel(slot.htf), orcaBars);
   }

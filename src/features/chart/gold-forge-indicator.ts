@@ -102,7 +102,7 @@ export function goldForgeOptionsFromMap(map: Map<string, unknown>): MultiTfDeali
   const base = dealingRangesOptionsFromMap(map);
   const slots = base.slots.map((slot) => ({ ...slot, enable: false }));
   if (map.get("moduleDr") === false) {
-    return { ...base, showChartTf: false, maxRanges: 1, hideNested: false, slots };
+    return { ...base, showChartTf: false, maxRanges: 1, hideNested: false, handbook: true, slots };
   }
   return {
     ...base,
@@ -110,6 +110,7 @@ export function goldForgeOptionsFromMap(map: Map<string, unknown>): MultiTfDeali
     maxRanges: 1,
     hideNested: false,
     smartScales: false,
+    handbook: true,
     slots,
   };
 }
