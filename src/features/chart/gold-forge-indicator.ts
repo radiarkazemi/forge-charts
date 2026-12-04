@@ -3,7 +3,7 @@
  * Dealing Range paints only the latest range on the chart timeframe.
  * Switching timeframe replaces it with the latest range of the new timeframe.
  * Liquidity paints the resting day, week, month, session, 4H, equal, and higher-timeframe levels.
- * FVG, IFVG, BPR, order block chains, and CISD show only what is still in play.
+ * FVG, IFVG, BPR, order block, and CISD show only what is still in play.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";

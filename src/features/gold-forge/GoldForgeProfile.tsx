@@ -1,8 +1,7 @@
 /**
  * Gold Forge table.
  * Market Profile follows the chart timeframe's last real BOS / MSS.
- * Delivery follows the latest CISD. Order Blocks names the chains that hold
- * and the chain that broke last, which the candles alone do not show.
+ * Delivery follows the latest CISD.
  */
 
 import { useSyncExternalStore, type ReactElement } from "react";
@@ -39,11 +38,6 @@ export function GoldForgeProfile(): ReactElement | null {
   const state = useProfile();
   const flow = useFlow();
   if (!state) return null;
-  const blocks = flow
-    ? [flow.demand ? `${flow.demand} holds` : "", flow.supply ? `${flow.supply} holds` : "", flow.broken ?? ""]
-      .filter(Boolean)
-      .join(" · ")
-    : "";
 
   return (
     <Box
@@ -86,7 +80,6 @@ export function GoldForgeProfile(): ReactElement | null {
               tone={flow.delivery.dir === 1 ? BULL : BEAR}
             />
           ) : null}
-          {blocks ? <Row name="Order Blocks" value={blocks} tone="#D1D4DC" /> : null}
         </tbody>
       </Box>
     </Box>

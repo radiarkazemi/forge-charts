@@ -3,12 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { OrcaBar } from "../src/features/pine/orca-runtime";
 import {
   arrayDrawCmds,
-  chainLabel,
-  chainOrderBlocks,
   detectCisd,
   detectGoldArrays,
   detectOrderBlocks,
   goldFlowFrom,
+  holdingOrderBlocks,
 } from "../src/features/gold-forge/arrays";
 
 function bar(time: number, open: number, high: number, low: number, close: number): OrcaBar {
@@ -76,43 +75,17 @@ describe("FVG, IFVG, and BPR", () => {
   });
 });
 
-describe("order block chains on the Dec 4 gold session", () => {
+describe("order blocks on the Dec 4 gold session", () => {
   const bars = fixture();
-  const chains = chainOrderBlocks(bars, detectOrderBlocks(bars));
+  const blocks = detectOrderBlocks(bars);
 
-  it("finds the six-block supply chain under the 3789.9 highs and its break at 16:35", () => {
-    const supply = chains.find((chain) => chain.dir === -1 && nyTime(chain.t0) === "14:20");
-    expect(supply).toBeTruthy();
-    expect(supply!.members.map((member) => nyTime(member.t0)).sort()).toEqual([
-      "14:20",
-      "15:00",
-      "15:15",
-      "15:35",
-      "15:45",
-      "15:55",
-    ]);
-    expect(supply!.hi).toBe(3789.875);
-    expect(nyTime(supply!.brokenAt!)).toBe("16:35");
-    const breakBar = bars.find((item) => item.time === supply!.brokenAt)!;
-    expect(breakBar.close).toBeGreaterThan(supply!.hi);
-    for (const item of bars) {
-      if (item.time <= supply!.members[supply!.members.length - 1]!.t0 || item.time >= supply!.brokenAt!) continue;
-      expect(item.close).toBeLessThanOrEqual(supply!.hi);
-    }
-  });
-
-  it("keeps the five-block demand chain under the range as holding", () => {
-    const demand = chains.find((chain) => chain.dir === 1 && nyTime(chain.t0) === "14:30");
-    expect(demand).toBeTruthy();
-    expect(demand!.members).toHaveLength(5);
-    expect(demand!.lo).toBe(3776.555);
-    expect(demand!.brokenAt).toBeNull();
-    const firstConfirm = Math.min(...demand!.members.map((member) => member.confirmIndex));
-    expect(bars.slice(firstConfirm + 1).every((item) => item.close >= demand!.lo)).toBe(true);
+  it("finds the six supply blocks under the 3789.9 highs", () => {
+    const supply = blocks.filter((block) => block.dir === -1).map((block) => nyTime(block.t0));
+    expect(supply).toEqual(expect.arrayContaining(["14:20", "15:00", "15:15", "15:35", "15:45", "15:55"]));
   });
 
   it("confirms each block with a close past its whole candle", () => {
-    for (const block of detectOrderBlocks(bars)) {
+    for (const block of blocks) {
       const close = bars[block.confirmIndex]!.close;
       if (block.dir === 1) expect(close).toBeGreaterThan(block.hi);
       else expect(close).toBeLessThan(block.lo);
@@ -120,9 +93,12 @@ describe("order block chains on the Dec 4 gold session", () => {
     }
   });
 
-  it("clears an old supply block once price closes above it", () => {
-    const old = chains.find((chain) => chain.dir === -1 && nyTime(chain.t0) === "12:20");
-    expect(old?.brokenAt).not.toBeNull();
+  it("drops every supply block once the 16:35 close goes above them", () => {
+    const holding = holdingOrderBlocks(bars, blocks);
+    expect(holding.some((block) => block.dir === -1)).toBe(false);
+    for (const block of holding) {
+      expect(bars.slice(block.confirmIndex + 1).every((item) => item.close >= block.lo)).toBe(true);
+    }
   });
 });
 
@@ -156,19 +132,21 @@ describe("what Gold Forge draws for the Dec 4 session", () => {
   const arrays = detectGoldArrays(bars, "5");
   const cmds = arrayDrawCmds(arrays, bars[bars.length - 1]!.time);
 
-  it("draws the holding demand chain, the broken supply chain, and both CISD levels", () => {
-    expect(arrays.chains.map(chainLabel)).toContain("Demand ×5");
-    expect(arrays.chains.filter((chain) => chain.dir === 1).length).toBeLessThanOrEqual(2);
-    expect(arrays.broken && chainLabel(arrays.broken)).toBe("Supply ×6");
-    expect(cmds.some((cmd) => cmd.text === "Supply ×6 broken")).toBe(true);
-    expect(cmds.filter((cmd) => cmd.text === "CISD+" || cmd.text === "CISD−")).toHaveLength(2);
+  it("draws only single order blocks and the two CISD levels, without chains", () => {
+    expect(arrays.blocks.map((block) => nyTime(block.t0))).toEqual(["16:40", "16:25"]);
+    for (const [index, block] of arrays.blocks.entries()) {
+      for (const other of arrays.blocks.slice(index + 1)) {
+        if (other.dir === block.dir) expect(other.lo > block.hi || other.hi < block.lo).toBe(true);
+      }
+    }
+    const labels = cmds.map((cmd) => cmd.text).filter(Boolean);
+    expect(labels.filter((text) => text === "OB+")).toHaveLength(2);
+    expect(labels.some((text) => /Demand|Supply|broken/.test(text!))).toBe(false);
+    expect(labels.filter((text) => text === "CISD+" || text === "CISD−")).toHaveLength(2);
     expect(cmds.length).toBeLessThanOrEqual(24);
   });
 
-  it("fills the table with delivery and order blocks", () => {
-    const flow = goldFlowFrom(arrays);
-    expect(flow.delivery).toEqual({ dir: 1, price: 3786.36 });
-    expect(flow.demand).toBe("Demand ×5");
-    expect(flow.broken).toBe("Supply ×6 broken");
+  it("puts the latest CISD in the table", () => {
+    expect(goldFlowFrom(arrays)).toEqual({ delivery: { dir: 1, price: 3786.36 } });
   });
 });
