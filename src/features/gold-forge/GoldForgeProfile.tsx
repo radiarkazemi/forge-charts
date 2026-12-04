@@ -25,7 +25,7 @@ export function GoldForgeProfile(): ReactElement | null {
       sx={{
         position: "absolute",
         zIndex: 6,
-        top: 8,
+        top: 50,
         right: 72,
         pointerEvents: "none",
         bgcolor: "rgba(18, 18, 18, 0.94)",
