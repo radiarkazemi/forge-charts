@@ -3,6 +3,7 @@ import { intervalSeconds, parseInterval, resampleBars, type Bar, type SymbolInfo
 import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
+import { brokerNowSec, noteBrokerTime, resetBrokerClock, setBrokerOffset } from "@/infrastructure/market-data/broker-clock";
 import { adoptBrokerCandle } from "@/infrastructure/market-data/session-bars";
 import { mergeSessionBars } from "@/infrastructure/market-data/session-fill";
 import {
@@ -405,6 +406,38 @@ describe("chart history and the live candle", () => {
     expect(ticks[0]?.high).toBe(110);
     expect(ticks[0]?.open).toBe(100);
     vi.restoreAllMocks();
+  });
+
+  it("does not open the next minute while the broker minute still has time", async () => {
+    // Computer clock is 8 seconds fast: local 16:00:08, broker still at 16:00:00.
+    const local = Date.parse("2026-12-02T16:00:08Z");
+    vi.spyOn(Date, "now").mockReturnValue(local);
+    setBrokerOffset(-8);
+    const now = Math.floor(local / 1000);
+    const brokerMinute = brokerNowSec(local) - (brokerNowSec(local) % 60);
+    expect(brokerMinute + 60 - brokerNowSec(local)).toBe(60);
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed([bar(brokerMinute, 100, 102, 99, 101)], live);
+    await load(datafeed, "1", brokerMinute + 180);
+    const ticks: Bar[] = [];
+    datafeed.subscribeBars(librarySymbol, "1" as never, (bar) => ticks.push(bar as unknown as Bar), "clock");
+    live.push(bar(brokerMinute + 60, 101, 130, 101, 120));
+    expect(ticks).toHaveLength(1);
+    expect(ticks[0]?.time).toBe(brokerMinute * 1000);
+    expect(ticks[0]?.close).toBe(120);
+    expect(ticks[0]?.high).toBe(120);
+    resetBrokerClock();
+    vi.restoreAllMocks();
+  });
+
+  it("ignores a candle-open stamp when learning the broker clock", () => {
+    resetBrokerClock();
+    setBrokerOffset(0);
+    noteBrokerTime(1_700_000_040, 1_700_000_048_000);
+    expect(brokerNowSec(1_700_000_048_000)).toBe(1_700_000_048);
+    noteBrokerTime(1_700_000_043.5, 1_700_000_048_000);
+    expect(brokerNowSec(1_700_000_048_000)).toBeLessThan(1_700_000_048);
+    resetBrokerClock();
   });
 
   it("drops a live wick the broker candle does not have", () => {

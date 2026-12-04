@@ -3,6 +3,7 @@ import { createStore, type MarketDataService, type Store, type SymbolRepository,
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { adoptBrokerCandle, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
@@ -686,7 +687,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const seeded = this.seriesHead.get(tailKey);
     let forming: Bar | null = seeded && seeded.time === chartTime ? { ...seeded } : null;
     const wallBucket = () => {
-      const now = Math.floor(Date.now() / 1000);
+      const now = brokerNowSec();
       return now - (now % Math.max(1, step));
     };
     const pushBar = (bar: Bar) => {
@@ -725,11 +726,12 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         forming = head && head.time === known ? { ...head } : null;
       }
       const wall = wallBucket();
-      const nowSec = Math.floor(Date.now() / 1000);
+      const nowSec = brokerNowSec();
       // The provider already chose the broker bucket (session open for 2H–1D,
-      // UTC for the rest). A stamp past "now" is the next candle arriving
-      // early; painting it stuck every later price on that false bar.
+      // UTC for the rest). A stamp past the broker clock is the next candle
+      // arriving early; painting it stuck every later price on that false bar.
       let target = Number.isFinite(bar.time) && bar.time > 0 ? bar.time : wall;
+      if (!daily && !brokerClockReady() && chartTime > 0) target = chartTime;
       if (!daily && target > nowSec) target = wall;
       if (!daily && chartTime <= 0 && target < wall) target = wall;
       if (chartTime > 0 && target !== chartTime) {
@@ -849,7 +851,16 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         return;
       }
     }
-    callback(Math.floor(Date.now() / 1000));
+    // The library stores this offset once. Wait for the broker clock so the
+    // countdown hits zero when the broker minute opens, not when the PC does.
+    let reported = false;
+    const report = () => {
+      if (reported) return;
+      reported = true;
+      callback(brokerNowSec());
+    };
+    globalThis.setTimeout(report, 2_000);
+    void ensureBrokerClock().finally(report);
   }
 
   dispose(): void {
