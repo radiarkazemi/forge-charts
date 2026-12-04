@@ -1,118 +1,150 @@
 /**
- * High-resistance and low-resistance liquidity runs on the latest dealing range.
+ * HRLR and LRLR from the handbook, lesson 3.6.
  *
- * The run with the market profile, started from the correct half of the range,
- * is low resistance when no unfilled opposing fair value gap sits between
- * price and that edge. The run against the profile is high resistance.
- * Chasing from the wrong half, or through an unfilled opposing gap, is also
- * high resistance. Both edges are labeled. A clean market shows one LR and one HR.
+ * Two consecutive swings on the same side of the chart timeframe:
+ * - HRLR: price trades through the earlier swing and closes back to its prior side.
+ *   A close that stays beyond and keeps going is a continuation, not a high-resistance run.
+ * - LRLR: the next swing turns before it reaches the earlier one.
+ *   A lower high or a higher low is that swing failure.
+ *
+ * The labels apply to both directions. Only confirmed swings are used, and only
+ * the latest few of each kind are drawn.
  */
 
-import { computeIctConfirmedRanges, type MultiTfDealingRangesOptions } from "@/features/dealing-ranges/runtime";
-import type { ConfirmedDealingRange, DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
-import type { MarketProfile } from "./structure";
+import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
+import { goldStructurePivot } from "./structure";
 
-export type Resistance = "LR" | "HR";
+export type RunKind = "HRLR" | "LRLR";
+export type RunSide = "buy" | "sell";
 
-export interface ResistanceMark {
-  readonly edge: "high" | "low";
-  readonly resistance: Resistance;
+export interface RunMark {
+  readonly kind: RunKind;
+  readonly side: RunSide;
+  readonly price: number;
+  readonly time: number;
+}
+
+const HRLR_COLOR = "#F23645";
+const LRLR_COLOR = "#089981";
+const KEEP = 3;
+
+interface Swing {
+  readonly index: number;
+  readonly time: number;
   readonly price: number;
 }
 
-export interface ResistancePair {
-  readonly high: ResistanceMark;
-  readonly low: ResistanceMark;
+function tolerance(price: number): number {
+  return Math.max(Math.abs(price) * 0.00015, 0.05);
 }
 
-const LR_COLOR = "#089981";
-const HR_COLOR = "#F23645";
-
-interface Gap {
-  readonly opposingUp: boolean;
-  readonly top: number;
-  readonly bot: number;
-}
-
-function opposingGaps(bars: readonly OrcaBar[]): Gap[] {
-  const gaps: Gap[] = [];
-  for (let i = 2; i < bars.length; i += 1) {
-    const first = bars[i - 2]!;
-    const third = bars[i]!;
-    if (third.low > first.high) {
-      const bot = first.high;
-      const top = third.low;
-      const filled = bars.slice(i + 1).some((bar) => bar.low <= bot);
-      if (!filled) gaps.push({ opposingUp: false, top, bot });
-    } else if (third.high < first.low) {
-      const top = first.low;
-      const bot = third.high;
-      const filled = bars.slice(i + 1).some((bar) => bar.high >= top);
-      if (!filled) gaps.push({ opposingUp: true, top, bot });
+function swings(bars: readonly OrcaBar[], wing: number, side: RunSide): Swing[] {
+  const out: Swing[] = [];
+  for (let i = wing * 2; i < bars.length; i += 1) {
+    const mid = i - wing;
+    const price = side === "buy" ? bars[mid]!.high : bars[mid]!.low;
+    let ok = true;
+    for (let j = mid - wing; j <= mid + wing; j += 1) {
+      if (j === mid) continue;
+      const other = side === "buy" ? bars[j]!.high : bars[j]!.low;
+      if (side === "buy" ? other >= price : other <= price) {
+        ok = false;
+        break;
+      }
     }
+    if (ok) out.push({ index: mid, time: bars[mid]!.time, price });
   }
-  return gaps;
-}
-
-function pathBlocked(gaps: readonly Gap[], close: number, target: number, goingUp: boolean): boolean {
-  const lower = Math.min(close, target);
-  const upper = Math.max(close, target);
-  return gaps.some((gap) => {
-    if (goingUp !== gap.opposingUp) return false;
-    return gap.bot < upper && gap.top > lower;
-  });
-}
-
-function drawIsUp(profile: MarketProfile | null, range: ConfirmedDealingRange): boolean {
-  if (profile === "Bullish") return true;
-  if (profile === "Bearish") return false;
-  return range.bullish;
+  return out;
 }
 
 /**
- * LR only on the profile's edge, and only from the correct half with a clear path.
- * Discount (at or below equilibrium) for a run up. Premium (at or above equilibrium) for a run down.
+ * The first reclaim after a pierce. Two closes beyond the level, without a
+ * close back, are a continuation and are left unmarked.
  */
-export function classifyRangeResistance(
+function sweepBack(
   bars: readonly OrcaBar[],
-  range: ConfirmedDealingRange,
-  profile: MarketProfile | null,
-): ResistancePair {
-  const close = bars.length > 0 ? bars[bars.length - 1]!.close : range.mid;
-  const up = drawIsUp(profile, range);
-  const gaps = opposingGaps(bars);
-  const wrongHalf = up ? close > range.mid : close < range.mid;
-  const blocked = pathBlocked(gaps, close, up ? range.top : range.bot, up);
-  const withTrend: Resistance = wrongHalf || blocked ? "HR" : "LR";
-  return {
-    high: { edge: "high", resistance: up ? withTrend : "HR", price: range.top },
-    low: { edge: "low", resistance: up ? "HR" : withTrend, price: range.bot },
-  };
+  fromIndex: number,
+  endIndex: number,
+  side: RunSide,
+  level: number,
+): { price: number; time: number } | null {
+  const tol = tolerance(level);
+  let extreme: { price: number; time: number } | null = null;
+  let pierced = false;
+  let closesBeyond = 0;
+  const last = Math.min(endIndex, bars.length - 1);
+  for (let i = fromIndex + 1; i <= last; i += 1) {
+    const bar = bars[i]!;
+    const beyond = side === "buy" ? bar.high > level + tol : bar.low < level - tol;
+    if (beyond) {
+      pierced = true;
+      const price = side === "buy" ? bar.high : bar.low;
+      if (!extreme || (side === "buy" ? price > extreme.price : price < extreme.price)) {
+        extreme = { price, time: bar.time };
+      }
+    }
+    if (!pierced) continue;
+    const closedBeyond = side === "buy" ? bar.close > level : bar.close < level;
+    const closedBack = side === "buy" ? bar.close < level : bar.close > level;
+    if (closedBack) return extreme;
+    if (closedBeyond) {
+      closesBeyond += 1;
+      if (closesBeyond >= 2) return null;
+    } else {
+      closesBeyond = 0;
+    }
+  }
+  return null;
 }
 
-export function detectGoldHrlr(
-  bars: readonly OrcaBar[],
-  opts: MultiTfDealingRangesOptions,
-  profile: MarketProfile | null,
-): ResistancePair | null {
-  if (bars.length < 2 || !opts.showChartTf) return null;
-  const now = bars[bars.length - 1]!.time + 1;
-  const ranges = computeIctConfirmedRanges(bars, opts, now);
-  const range = ranges[ranges.length - 1];
-  if (!range) return null;
-  return classifyRangeResistance(bars, range, profile);
+function marksFor(bars: readonly OrcaBar[], found: readonly Swing[], side: RunSide): RunMark[] {
+  const marks: RunMark[] = [];
+  for (let i = 1; i < found.length; i += 1) {
+    const earlier = found[i - 1]!;
+    const later = found[i]!;
+    const end = found[i + 1]?.index ?? bars.length - 1;
+    const swept = sweepBack(bars, earlier.index, end, side, earlier.price);
+    if (swept) {
+      marks.push({ kind: "HRLR", side, price: swept.price, time: swept.time });
+      continue;
+    }
+    const tol = tolerance(earlier.price);
+    const failed = side === "buy"
+      ? later.price < earlier.price - tol
+      : later.price > earlier.price + tol;
+    if (failed) {
+      marks.push({ kind: "LRLR", side, price: later.price, time: later.time });
+    }
+  }
+  return marks;
 }
 
-export function hrlrDrawCmds(pair: ResistancePair, lastTime: number): DrawCmd[] {
-  return [pair.high, pair.low].map((mark) => {
-    const color = mark.resistance === "LR" ? LR_COLOR : HR_COLOR;
+export function detectGoldHrlr(bars: readonly OrcaBar[], interval: string): RunMark[] {
+  if (bars.length < 8) return [];
+  const wing = goldStructurePivot(interval);
+  if (bars.length < wing * 2 + 3) return [];
+  const marks = [
+    ...marksFor(bars, swings(bars, wing, "buy"), "buy"),
+    ...marksFor(bars, swings(bars, wing, "sell"), "sell"),
+  ].sort((a, b) => a.time - b.time || a.price - b.price);
+  const kept: RunMark[] = [];
+  for (const kind of ["HRLR", "LRLR"] as const) {
+    const ofKind = marks.filter((mark) => mark.kind === kind);
+    kept.push(...ofKind.slice(-KEEP));
+  }
+  return kept.sort((a, b) => a.time - b.time || a.price - b.price);
+}
+
+export function hrlrDrawCmds(marks: readonly RunMark[]): DrawCmd[] {
+  return marks.map((mark) => {
+    const color = mark.kind === "HRLR" ? HRLR_COLOR : LRLR_COLOR;
     return {
       kind: "label" as const,
-      t1: lastTime,
+      t1: mark.time,
       p1: mark.price,
       color,
       fill: color,
-      text: mark.resistance,
+      text: mark.kind,
     };
   });
 }

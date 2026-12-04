@@ -324,7 +324,7 @@ function useRangeStudy(
         const structureOn = spec.structure === true && moduleOn(studyApi, "moduleStructure");
         const liquidityOn = spec.liquidity === true && moduleOn(studyApi, "moduleLiquidity");
         const hrlrOn = spec.hrlr === true && moduleOn(studyApi, "moduleHrlr");
-        const structure = structureOn || liquidityOn || hrlrOn
+        const structure = structureOn || liquidityOn
           ? detectGoldStructure(bars, goldStructurePivot(String(interval)))
           : null;
         if (spec.structure && publishProfile) {
@@ -346,13 +346,11 @@ function useRangeStudy(
         const liqCmds = liquidity
           ? liquidityDrawCmds(liquidity, bars[bars.length - 1]!.time, intervalSeconds(String(interval)))
           : [];
-        const hrlr = hrlrOn
-          ? detectGoldHrlr(bars, opts, structure?.profile ?? null)
-          : null;
-        const hrlrCmds = hrlr ? hrlrDrawCmds(hrlr, bars[bars.length - 1]!.time) : [];
+        const hrlr = hrlrOn ? detectGoldHrlr(bars, String(interval)) : [];
+        const hrlrCmds = hrlrDrawCmds(hrlr);
         const lastStruct = structCmds[structCmds.length - 1];
         const lastLiq = liqCmds[liqCmds.length - 1];
-        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${hrlrCmds.map((cmd) => cmd.text).join(",")}`;
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${hrlrCmds.map((cmd) => `${cmd.text}@${cmd.t1}@${cmd.p1}`).join(",")}`;
         if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
@@ -378,14 +376,14 @@ function useRangeStudy(
             ? ([] as EntityId[])
             : await paintOrcaOnChart(api, liqCmds, {
                 ownerStudyId: studyId,
-                maxCmds: 8,
+                maxCmds: 24,
               });
         const hrlrIds =
           hrlrCmds.length === 0
             ? ([] as EntityId[])
             : await paintOrcaOnChart(api, hrlrCmds, {
                 ownerStudyId: studyId,
-                maxCmds: 4,
+                maxCmds: 8,
               });
         const ids = [...rangeIds, ...structIds, ...liqIds, ...hrlrIds];
         if (cancelled || myGen !== genRef.current) {

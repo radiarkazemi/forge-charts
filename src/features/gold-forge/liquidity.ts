@@ -1,16 +1,16 @@
 /**
- * Gold Forge liquidity.
+ * Gold Forge liquidity, from handbook lesson 3.3.
  *
- * Resting pools only, so the chart stays readable:
- * the previous completed session day's high and low, and the previous
- * completed 4H candle's high and low. A level leaves once a later candle
- * trades through it. The latest collection is one mark: Sweep when the
- * wick takes it and the close comes back, Taken when the close accepts beyond.
+ * Resting levels only. A level leaves once a later candle trades through it.
+ * The map is the previous completed day, week, and month, the previous 4H
+ * candle, the last completed Asia, London, and New York sessions, the nearest
+ * unswept higher-timeframe swing, and nearby equal highs or lows. Prices that
+ * match share one line and keep every name.
  *
+ * The latest collection is one mark: Sweep when the wick takes the level and
+ * the close comes back, Taken when the close accepts beyond it.
  * In a bullish profile the highs are the draw and the lows are the fuel.
  * In a bearish profile the lows are the draw and the highs are the fuel.
- * Equal highs and lows, or the nearest unswept swing, show only when that
- * side has no daily and no 4H pool left.
  */
 
 import { intervalSeconds, type Bar } from "@/domain";
@@ -20,7 +20,7 @@ import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
 import { goldStructurePivot, type MarketProfile } from "./structure";
 
 export type LiquiditySide = "buy" | "sell";
-export type LiquidityKind = "daily" | "4h" | "equal" | "swing";
+export type LiquidityKind = "month" | "week" | "daily" | "4h" | "session" | "htf" | "equal";
 export type LiquidityRole = "draw" | "fuel" | "pool";
 export type LiquidityTouch = "sweep" | "taken";
 
@@ -30,8 +30,8 @@ export interface LiquidityLevel {
   readonly price: number;
   readonly time: number;
   readonly role: LiquidityRole;
-  /** A second pool at the same price, folded into this line. */
-  readonly also: readonly ("4h" | "equal")[];
+  /** Handbook names that share this price, highest period first. */
+  readonly names: readonly string[];
 }
 
 export interface LiquidityEvent {
@@ -254,28 +254,216 @@ function equalPool(
   return null;
 }
 
-function nearestSwing(
-  bars: readonly OrcaBar[],
-  side: LiquiditySide,
-  wing: number,
-  lastClose: number,
-): { price: number; time: number; fromTime: number } | null {
-  const found = swings(bars, wing, side).filter((swing) =>
-    side === "buy" ? swing.price > lastClose : swing.price < lastClose,
-  );
-  let best: Swing | null = null;
-  for (const swing of found) {
-    const fromTime = bars[swing.index + 1]?.time ?? swing.time + 1;
-    if (firstTouch(bars, fromTime, side, swing.price, "swing")) continue;
-    if (!best || Math.abs(swing.price - lastClose) < Math.abs(best.price - lastClose)) best = swing;
-  }
-  if (!best) return null;
+const NY = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const SESSIONS = [
+  { name: "Asia", start: 20 * 60, end: 24 * 60 },
+  { name: "London", start: 3 * 60, end: 12 * 60 },
+  { name: "NY", start: 8 * 60, end: 17 * 60 },
+] as const;
+
+interface NyClock {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly weekday: number;
+  readonly minutes: number;
+}
+
+function nyClock(timeSec: number): NyClock {
+  const parts = NY.formatToParts(new Date(timeSec * 1000));
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  let hour = Number(pick("hour"));
+  if (hour === 24) hour = 0;
+  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(pick("weekday"));
   return {
-    price: best.price,
-    time: best.time,
-    fromTime: bars[best.index + 1]?.time ?? best.time + 1,
+    year: Number(pick("year")),
+    month: Number(pick("month")),
+    day: Number(pick("day")),
+    weekday,
+    minutes: hour * 60 + Number(pick("minute")),
   };
 }
+
+function dateAfter(a: NyClock, b: NyClock): boolean {
+  if (a.year !== b.year) return a.year > b.year;
+  if (a.month !== b.month) return a.month > b.month;
+  return a.day > b.day;
+}
+
+function sameDate(a: NyClock, b: NyClock): boolean {
+  return a.year === b.year && a.month === b.month && a.day === b.day;
+}
+
+function weekKey(timeSec: number): string {
+  const ny = nyClock(timeSec);
+  const sunday = new Date(Date.UTC(ny.year, ny.month - 1, ny.day) - ny.weekday * 86_400_000);
+  return `${sunday.getUTCFullYear()}-${sunday.getUTCMonth() + 1}-${sunday.getUTCDate()}`;
+}
+
+function monthKey(timeSec: number): string {
+  const ny = nyClock(timeSec);
+  return `${ny.year}-${ny.month}`;
+}
+
+interface PeriodExtreme {
+  readonly high: number;
+  readonly low: number;
+  readonly time: number;
+  readonly fromTime: number;
+}
+
+/** Previous completed group. The last group is still forming and is not a level. */
+function previousGroup(candles: readonly OrcaBar[], keyOf: (time: number) => string): PeriodExtreme | null {
+  if (candles.length < 2) return null;
+  const groups: { key: string; high: number; low: number; time: number }[] = [];
+  for (const candle of candles) {
+    const key = keyOf(candle.time);
+    const last = groups[groups.length - 1];
+    if (!last || last.key !== key) {
+      groups.push({ key, high: candle.high, low: candle.low, time: candle.time });
+    } else {
+      groups[groups.length - 1] = {
+        key,
+        high: Math.max(last.high, candle.high),
+        low: Math.min(last.low, candle.low),
+        time: last.time,
+      };
+    }
+  }
+  if (groups.length < 2) return null;
+  const prev = groups[groups.length - 2]!;
+  return { high: prev.high, low: prev.low, time: prev.time, fromTime: groups[groups.length - 1]!.time };
+}
+
+interface SessionExtreme {
+  readonly name: string;
+  readonly high: number;
+  readonly low: number;
+  readonly highTime: number;
+  readonly lowTime: number;
+  readonly fromTime: number;
+}
+
+function completedSessions(bars: readonly OrcaBar[]): SessionExtreme[] {
+  const lastBar = bars[bars.length - 1];
+  if (!lastBar) return [];
+  const lastNy = nyClock(lastBar.time);
+  const open = new Map<string, {
+    name: string;
+    date: NyClock;
+    high: number;
+    low: number;
+    highTime: number;
+    lowTime: number;
+    lastTime: number;
+  }>();
+  for (const bar of bars) {
+    const ny = nyClock(bar.time);
+    for (const session of SESSIONS) {
+      if (ny.minutes < session.start || ny.minutes >= session.end) continue;
+      const id = `${session.name}|${ny.year}-${ny.month}-${ny.day}`;
+      const cur = open.get(id);
+      if (!cur) {
+        open.set(id, {
+          name: session.name,
+          date: ny,
+          high: bar.high,
+          low: bar.low,
+          highTime: bar.time,
+          lowTime: bar.time,
+          lastTime: bar.time,
+        });
+      } else {
+        if (bar.high >= cur.high) {
+          cur.high = bar.high;
+          cur.highTime = bar.time;
+        }
+        if (bar.low <= cur.low) {
+          cur.low = bar.low;
+          cur.lowTime = bar.time;
+        }
+        cur.lastTime = bar.time;
+      }
+    }
+  }
+  const latest = new Map<string, SessionExtreme & { lastTime: number }>();
+  for (const occ of open.values()) {
+    const session = SESSIONS.find((item) => item.name === occ.name);
+    if (!session) continue;
+    const done = dateAfter(lastNy, occ.date) || (sameDate(lastNy, occ.date) && lastNy.minutes >= session.end);
+    if (!done) continue;
+    const prev = latest.get(occ.name);
+    if (prev && prev.lastTime >= occ.lastTime) continue;
+    latest.set(occ.name, {
+      name: occ.name,
+      high: occ.high,
+      low: occ.low,
+      highTime: occ.highTime,
+      lowTime: occ.lowTime,
+      fromTime: occ.lastTime + 1,
+      lastTime: occ.lastTime,
+    });
+  }
+  return [...latest.values()];
+}
+
+function htfSeries(
+  bars: readonly OrcaBar[],
+  chartSec: number,
+  sessionOpenHour: number | null,
+): OrcaBar[] {
+  if (chartSec <= 60) return rolledCandles(bars, chartSec, 15 * 60, sessionOpenHour);
+  if (chartSec <= 5 * 60) return rolledCandles(bars, chartSec, 60 * 60, sessionOpenHour);
+  if (chartSec <= 15 * 60) return rolledCandles(bars, chartSec, FOUR_H, sessionOpenHour);
+  if (chartSec <= 60 * 60) return rolledCandles(bars, chartSec, DAY, sessionOpenHour);
+  if (chartSec <= FOUR_H) {
+    const days = rolledCandles(bars, chartSec, DAY, sessionOpenHour);
+    return groupCandles(days.length > 1 ? days : bars, weekKey);
+  }
+  if (chartSec <= DAY) return groupCandles(bars, monthKey);
+  return [];
+}
+
+function groupCandles(candles: readonly OrcaBar[], keyOf: (time: number) => string): OrcaBar[] {
+  const out: OrcaBar[] = [];
+  for (const candle of candles) {
+    const key = keyOf(candle.time);
+    const last = out[out.length - 1];
+    if (!last || keyOf(last.time) !== key) {
+      out.push({ ...candle });
+      continue;
+    }
+    out[out.length - 1] = {
+      time: last.time,
+      open: last.open,
+      high: Math.max(last.high, candle.high),
+      low: Math.min(last.low, candle.low),
+      close: candle.close,
+      volume: (last.volume ?? 0) + (candle.volume ?? 0),
+    };
+  }
+  return out;
+}
+
+const KIND_RANK: Record<LiquidityKind, number> = {
+  month: 7,
+  week: 6,
+  daily: 5,
+  "4h": 4,
+  htf: 3,
+  session: 2,
+  equal: 1,
+};
 
 function roleFor(side: LiquiditySide, profile: MarketProfile | null): LiquidityRole {
   if (profile === "Bullish") return side === "buy" ? "draw" : "fuel";
@@ -283,36 +471,39 @@ function roleFor(side: LiquiditySide, profile: MarketProfile | null): LiquidityR
   return "pool";
 }
 
-function pushSide(
-  levels: LiquidityLevel[],
+interface DraftLevel {
+  side: LiquiditySide;
+  kind: LiquidityKind;
+  price: number;
+  time: number;
+  role: LiquidityRole;
+  names: string[];
+}
+
+function place(
+  levels: DraftLevel[],
   side: LiquiditySide,
+  kind: LiquidityKind,
+  name: string,
+  price: number,
+  time: number,
   profile: MarketProfile | null,
-  daily: { price: number; time: number } | null,
-  four: { price: number; time: number } | null,
-  equal: { price: number; time: number } | null,
-  swing: { price: number; time: number } | null,
 ): void {
-  const role = roleFor(side, profile);
-  if (daily) {
-    const also: ("4h" | "equal")[] = [];
-    if (four && samePrice(four.price, daily.price)) also.push("4h");
-    if (equal && samePrice(equal.price, daily.price)) also.push("equal");
-    levels.push({ side, kind: "daily", price: daily.price, time: daily.time, role, also });
-  }
-  if (four && !(daily && samePrice(four.price, daily.price))) {
-    const also: ("4h" | "equal")[] = [];
-    if (equal && samePrice(equal.price, four.price)) also.push("equal");
-    levels.push({ side, kind: "4h", price: four.price, time: four.time, role, also });
-  }
-  const htf = daily != null || four != null;
-  if (htf) return;
-  if (equal) {
-    levels.push({ side, kind: "equal", price: equal.price, time: equal.time, role, also: [] });
+  const found = levels.find((level) => level.side === side && samePrice(level.price, price));
+  if (found) {
+    if (!found.names.includes(name)) found.names.push(name);
+    if (KIND_RANK[kind] > KIND_RANK[found.kind]) found.kind = kind;
+    if (time < found.time) found.time = time;
     return;
   }
-  if (swing) {
-    levels.push({ side, kind: "swing", price: swing.price, time: swing.time, role, also: [] });
-  }
+  levels.push({
+    side,
+    kind,
+    price,
+    time,
+    role: roleFor(side, profile),
+    names: [name],
+  });
 }
 
 export function detectGoldLiquidity(
@@ -327,20 +518,47 @@ export function detectGoldLiquidity(
   const dailyCandles = rolledCandles(bars, chartSec, DAY, sessionOpenHour);
   const fourCandles = rolledCandles(bars, chartSec, FOUR_H, sessionOpenHour);
   const dailyRef = referenceFrom(dailyCandles, dailyCandles.length - 2);
+  const week = previousGroup(dailyCandles, weekKey);
+  const month = previousGroup(dailyCandles, monthKey);
+  const sessions = chartSec <= 60 * 60 ? completedSessions(bars) : [];
+  const higher = htfSeries(bars, chartSec, sessionOpenHour);
   const wing = goldStructurePivot(interval);
-
-  const levels: LiquidityLevel[] = [];
+  const drafts: DraftLevel[] = [];
   const touches: TouchHit[] = [];
 
-  for (const side of ["buy", "sell"] as const) {
-    const dailyPrice = dailyRef ? (side === "buy" ? dailyRef.candle.high : dailyRef.candle.low) : null;
-    const dailyTouch = dailyRef && dailyPrice != null
-      ? firstTouch(bars, dailyRef.fromTime, side, dailyPrice, "daily")
-      : null;
-    if (dailyTouch) touches.push(dailyTouch);
+  const consider = (
+    side: LiquiditySide,
+    kind: LiquidityKind,
+    name: string,
+    price: number,
+    time: number,
+    fromTime: number,
+  ) => {
+    const hit = firstTouch(bars, fromTime, side, price, kind);
+    if (hit) {
+      touches.push(hit);
+      return;
+    }
+    if (side === "buy" && price <= lastClose) return;
+    if (side === "sell" && price >= lastClose) return;
+    place(drafts, side, kind, name, price, time, profile);
+  };
 
-    let fourResting: { price: number; time: number } | null = null;
+  for (const side of ["buy", "sell"] as const) {
+    const pick = (extreme: { high: number; low: number }) => (side === "buy" ? extreme.high : extreme.low);
+    if (month) {
+      consider(side, "month", side === "buy" ? "PMH" : "PML", pick(month), month.time, month.fromTime);
+    }
+    if (week) {
+      consider(side, "week", side === "buy" ? "PWH" : "PWL", pick(week), week.time, week.fromTime);
+    }
+    if (dailyRef) {
+      const price = side === "buy" ? dailyRef.candle.high : dailyRef.candle.low;
+      consider(side, "daily", side === "buy" ? "PDH" : "PDL", price, dailyRef.candle.time, dailyRef.fromTime);
+    }
+
     let fourHit: TouchHit | null = null;
+    let fourResting: { price: number; time: number } | null = null;
     const oldest = Math.max(0, fourCandles.length - 1 - 6);
     for (let i = fourCandles.length - 2; i >= oldest; i -= 1) {
       const ref = referenceFrom(fourCandles, i);
@@ -356,61 +574,82 @@ export function detectGoldLiquidity(
       if (!fourResting) fourResting = { price, time: ref.candle.time };
     }
     if (fourHit) touches.push(fourHit);
+    if (fourResting) {
+      place(drafts, side, "4h", side === "buy" ? "4H High" : "4H Low", fourResting.price, fourResting.time, profile);
+    }
+
+    for (const session of sessions) {
+      const price = side === "buy" ? session.high : session.low;
+      const time = side === "buy" ? session.highTime : session.lowTime;
+      consider(
+        side,
+        "session",
+        side === "buy" ? `${session.name} High` : `${session.name} Low`,
+        price,
+        time,
+        session.fromTime,
+      );
+    }
+
+    const htfSwings = swings(higher, 2, side);
+    let htfBest: Swing | null = null;
+    for (const swing of htfSwings) {
+      if (side === "buy" ? swing.price <= lastClose : swing.price >= lastClose) continue;
+      const fromTime = higher[swing.index + 1]?.time ?? swing.time + 1;
+      const hit = firstTouch(bars, fromTime, side, swing.price, "htf");
+      if (hit) {
+        touches.push(hit);
+        continue;
+      }
+      if (!htfBest || Math.abs(swing.price - lastClose) < Math.abs(htfBest.price - lastClose)) htfBest = swing;
+    }
+    if (htfBest) {
+      place(drafts, side, "htf", side === "buy" ? "HTF High" : "HTF Low", htfBest.price, htfBest.time, profile);
+    }
 
     const equal = equalPool(bars, side, wing);
-    const equalTouch = equal ? firstTouch(bars, equal.fromTime, side, equal.price, "equal") : null;
-    if (equalTouch) touches.push(equalTouch);
-    const equalResting = equal && !equalTouch ? equal : null;
-    const swing = nearestSwing(bars, side, wing, lastClose);
-
-    pushSide(
-      levels,
-      side,
-      profile,
-      dailyRef && dailyPrice != null && !dailyTouch ? { price: dailyPrice, time: dailyRef.candle.time } : null,
-      fourResting,
-      equalResting,
-      swing,
-    );
+    if (equal) {
+      consider(side, "equal", side === "buy" ? "EQH" : "EQL", equal.price, equal.time, equal.fromTime);
+    }
   }
 
-  const rank: Record<LiquidityKind, number> = { daily: 3, "4h": 2, equal: 1, swing: 0 };
   let event: LiquidityEvent | null = null;
   for (const hit of touches) {
     const newer = !event || hit.time > event.time;
     const samePool = event != null
       && hit.time === event.time
       && samePrice(hit.price, event.price)
-      && rank[hit.kind] > rank[event.kind];
+      && KIND_RANK[hit.kind] > KIND_RANK[event.kind];
     if (newer || samePool) {
       event = { side: hit.side, kind: hit.kind, price: hit.price, time: hit.time, touch: hit.touch };
     }
   }
-  return { levels, event };
+  return {
+    levels: drafts.map((level) => ({ ...level, names: [...level.names] })),
+    event,
+  };
 }
 
-function poolName(level: Pick<LiquidityLevel, "side" | "kind">): string {
-  if (level.kind === "daily") return level.side === "buy" ? "Daily High" : "Daily Low";
-  if (level.kind === "4h") return level.side === "buy" ? "4H High" : "4H Low";
-  if (level.kind === "equal") return level.side === "buy" ? "EQH" : "EQL";
-  return level.side === "buy" ? "Swing High" : "Swing Low";
+function eventName(event: Pick<LiquidityEvent, "side" | "kind">): string {
+  if (event.kind === "month") return event.side === "buy" ? "PMH" : "PML";
+  if (event.kind === "week") return event.side === "buy" ? "PWH" : "PWL";
+  if (event.kind === "daily") return event.side === "buy" ? "PDH" : "PDL";
+  if (event.kind === "4h") return event.side === "buy" ? "4H High" : "4H Low";
+  if (event.kind === "htf") return event.side === "buy" ? "HTF High" : "HTF Low";
+  if (event.kind === "session") return event.side === "buy" ? "Session High" : "Session Low";
+  return event.side === "buy" ? "EQH" : "EQL";
 }
 
 function levelText(level: LiquidityLevel): string {
-  const extra = [
-    level.also.includes("4h") ? "4H" : "",
-    level.also.includes("equal") ? (level.side === "buy" ? "EQH" : "EQL") : "",
-  ].filter(Boolean);
   const role = level.role === "draw" ? "Draw" : level.role === "fuel" ? "Fuel" : "";
-  return [poolName(level), ...extra, role].filter(Boolean).join(" · ");
+  return [...level.names, role].filter(Boolean).join(" · ");
 }
 
 function eventText(event: LiquidityEvent): string {
-  const name = poolName(event);
-  return event.touch === "sweep" ? `Sweep · ${name}` : `Taken · ${name}`;
+  return event.touch === "sweep" ? `Sweep · ${eventName(event)}` : `Taken · ${eventName(event)}`;
 }
 
-/** At most four resting lines and one collection mark. */
+/** One line per resting price, plus the latest collection. */
 export function liquidityDrawCmds(
   map: LiquidityMap,
   lastTime: number,

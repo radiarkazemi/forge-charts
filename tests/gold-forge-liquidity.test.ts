@@ -30,11 +30,12 @@ describe("Gold Forge liquidity", () => {
     expect(dailyHigh?.price).toBe(2100);
     expect(dailyHigh?.time).toBe(prevOpen);
     expect(dailyHigh?.role).toBe("fuel");
+    expect(dailyHigh?.names).toContain("PDH");
     expect(dailyLow?.price).toBe(1900);
     expect(dailyLow?.role).toBe("draw");
+    expect(dailyLow?.names).toContain("PDL");
     expect(fourHigh?.price).toBe(2050);
     expect(fourLow?.price).toBe(1960);
-    expect(map.levels).toHaveLength(4);
     expect(map.levels.some((level) => level.price === 2002 && level.kind === "daily")).toBe(false);
 
     const four = aggregateSessionBars(
@@ -47,9 +48,9 @@ describe("Gold Forge liquidity", () => {
     expect(alignSessionBarTime(fourHigh!.time, 4 * 3600, 18)).toBe(fourHigh!.time);
 
     const cmds = liquidityDrawCmds(map, bars[bars.length - 1]!.time, 3600);
-    expect(cmds.filter((cmd) => cmd.style === "dashed")).toHaveLength(4);
-    expect(cmds.some((cmd) => cmd.text === "Daily High · Fuel")).toBe(true);
-    expect(cmds.some((cmd) => cmd.text === "Daily Low · Draw")).toBe(true);
+    expect(cmds.filter((cmd) => cmd.style === "dashed").length).toBeGreaterThanOrEqual(4);
+    expect(cmds.some((cmd) => cmd.text?.includes("PDH") && cmd.text.includes("Fuel"))).toBe(true);
+    expect(cmds.some((cmd) => cmd.text?.includes("PDL") && cmd.text.includes("Draw"))).toBe(true);
   });
 
   it("marks a wick that closes back as a sweep and takes the level off", () => {
@@ -75,7 +76,7 @@ describe("Gold Forge liquidity", () => {
     expect(sweptDay.levels.some((level) => level.price === 2100)).toBe(false);
     expect(sweptDay.event).toMatchObject({ kind: "daily", side: "buy", price: 2100, touch: "sweep" });
     const cmds = liquidityDrawCmds(sweptDay, bars[bars.length - 1]!.time, 3600);
-    expect(cmds.filter((cmd) => cmd.text === "Sweep · Daily High")).toHaveLength(1);
+    expect(cmds.filter((cmd) => cmd.text === "Sweep · PDH")).toHaveLength(1);
   });
 
   it("does not invent a 4H pool on a daily chart", () => {
@@ -90,7 +91,7 @@ describe("Gold Forge liquidity", () => {
     expect(map.event).toMatchObject({ kind: "daily", side: "buy", price: 103, touch: "sweep" });
   });
 
-  it("shows equal highs only after the daily and 4H pools are gone", () => {
+  it("shows equal highs from nearby swings even without a higher pool", () => {
     const start = Math.floor(1_700_000_000 / 86_400) * 86_400;
     const rows: OrcaBar[] = [];
     const push = (n: number, high: number, low: number, close: number) => {
@@ -141,8 +142,8 @@ describe("live gold liquidity", () => {
     expect(bars.length).toBeGreaterThan(40);
 
     const map = detectGoldLiquidity(bars, "60", 18, "Bearish");
-    expect(map.levels.length).toBeLessThanOrEqual(4);
     expect(map.levels.length).toBeGreaterThan(0);
+    expect(map.levels.length).toBeLessThanOrEqual(18);
 
     const four = aggregateSessionBars(
       bars.map((bar) => ({ ...bar, volume: 0 })),
