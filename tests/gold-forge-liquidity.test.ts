@@ -116,6 +116,50 @@ describe("Gold Forge liquidity", () => {
     expect(eq?.role).toBe("draw");
     expect(map.levels.some((level) => level.kind === "daily" || level.kind === "4h")).toBe(false);
   });
+
+  it("uses the previous completed week, not the week still forming", () => {
+    const open = alignFxSessionDailyTime(1_796_376_600, 18);
+    let cursor = open;
+    const dayOpens: number[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      dayOpens.unshift(cursor);
+      cursor = alignFxSessionDailyTime(cursor - 12 * 3600, 18);
+    }
+    const forming = new Set(dayOpens.slice(-3));
+    const bars: OrcaBar[] = [];
+    for (const day of dayOpens) {
+      const weekHigh = forming.has(day) ? 2200 : 2300;
+      const weekLow = forming.has(day) ? 1850 : 1700;
+      bars.push(hour(day, weekHigh, weekLow, 2000));
+      bars.push(hour(day + 3600, weekHigh - 10, weekLow + 10, 2000));
+    }
+    const map = detectGoldLiquidity(bars, "60", 18, null);
+    expect(map.levels.find((level) => level.names.includes("PWH"))?.price).toBe(2300);
+    expect(map.levels.find((level) => level.names.includes("PWL"))?.price).toBe(1700);
+    expect(map.levels.some((level) => level.names.includes("PWH") && level.price === 2200)).toBe(false);
+  });
+
+  it("keeps the previous completed Asia high and low", () => {
+    let asia = 1_796_400_000;
+    for (let i = 0; i < 48; i += 1) {
+      const clock = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(new Date(asia * 1000));
+      const hourOf = Number(clock.find((part) => part.type === "hour")?.value);
+      if (hourOf === 21) break;
+      asia += 3600;
+    }
+    const bars: OrcaBar[] = [];
+    for (let step = 0; step < 8; step += 1) {
+      const time = asia + step * 3600;
+      bars.push(hour(time, step === 1 ? 2222 : 2000, step === 2 ? 1888 : 1950, 1980));
+    }
+    const map = detectGoldLiquidity(bars, "60", 18, null);
+    expect(map.levels.find((level) => level.names.includes("Asia High"))?.price).toBe(2222);
+    expect(map.levels.find((level) => level.names.includes("Asia Low"))?.price).toBe(1888);
+  });
 });
 
 describe("live gold liquidity", () => {
