@@ -102,6 +102,25 @@ export function keepSessionOpen(currentOpen: number, incomingOpen: number, high:
   return Number.isFinite(currentOpen) && currentOpen > 0 ? currentOpen : incomingOpen;
 }
 
+/**
+ * A fast swing can print a tick the broker never kept. That wick used to stay
+ * until a refresh reloaded history. The broker candle replaces it, and the
+ * latest price still has to sit inside the bar.
+ */
+export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
+  const close = Number.isFinite(live.close) ? live.close : broker.close;
+  const high = Math.max(broker.high, close);
+  const low = Math.min(broker.low, close);
+  return {
+    time: broker.time,
+    open: keepSessionOpen(broker.open, live.open, high, low),
+    high,
+    low,
+    close,
+    volume: broker.volume > 0 ? broker.volume : live.volume,
+  };
+}
+
 export function canonicalizeBar(symbol: SymbolInfo, interval: Interval | string, bar: Bar): Bar {
   if (!isDailyInterval(interval)) return bar;
   const time = sessionDailyOpen(symbol, bar.time);

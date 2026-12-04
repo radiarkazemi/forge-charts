@@ -10,7 +10,8 @@ import {
 } from "./cp-chart-history";
 import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
-import { aggregateBars, presentSecondBars } from "./synthesize-seconds";
+import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
+import { adoptBrokerCandle } from "./session-bars";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
@@ -926,6 +927,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const disposers: Unsubscribe[] = [];
     let current: Bar | null = null;
     let lastEmittedClose = Number.NaN;
+    let lastEmittedHigh = Number.NaN;
+    let lastEmittedLow = Number.NaN;
+    let lastEmittedOpen = Number.NaN;
     let lastEmittedTime = -1;
     let lastTickMs = 0;
     let lastSocketMs = 0;
@@ -933,18 +937,30 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // TV quote volume is the session total. Keep only the increment so a busy
     // 5m print is not copied, at the same size, onto the 4h candle.
     const quoteVolume: VolumeCursor = { last: null };
+    const wallBucketAt = (tsSec: number) => alignOpen(tsSec);
 
     const emit = (bar: Bar) => {
       const wall = wallBucketAt(Math.floor(Date.now() / 1000));
       const next = bar.time > wall ? { ...bar, time: wall } : bar;
       current = next;
-      if (next.time === lastEmittedTime && next.close === lastEmittedClose) return;
+      // A wick can change while the close prints the same price again. Dropping
+      // that update left the spike on screen until a refresh.
+      if (
+        next.time === lastEmittedTime &&
+        next.open === lastEmittedOpen &&
+        next.high === lastEmittedHigh &&
+        next.low === lastEmittedLow &&
+        next.close === lastEmittedClose
+      ) {
+        return;
+      }
       lastEmittedTime = next.time;
+      lastEmittedOpen = next.open;
+      lastEmittedHigh = next.high;
+      lastEmittedLow = next.low;
       lastEmittedClose = next.close;
       onBar(next);
     };
-
-    const wallBucketAt = (tsSec: number) => alignOpen(tsSec);
 
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       // Market closed → no new forming candles (TradingView freezes the series).
@@ -970,25 +986,19 @@ export class GermanyMarketProvider implements MarketDataProvider {
           countBack: 3,
         });
         const last = seed[seed.length - 1];
-        if (last && lastTickMs === 0) {
-          const nowSec = Math.floor(Date.now() / 1000);
-          const wallBucket = alignOpen(nowSec);
-          const t = Math.min(alignOpen(last.time), wallBucket);
+        if (!last) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const wallBucket = alignOpen(nowSec);
+        const t = Math.min(alignOpen(last.time), wallBucket);
+        // Read through a call so a tick that landed during fetchBars is visible.
+        const quoteArrived = () => lastTickMs > 0;
+        if (!quoteArrived()) {
           emit({ ...last, time: t });
-        } else if (last && current) {
-          const nowSec = Math.floor(Date.now() / 1000);
-          const wallBucket = alignOpen(nowSec);
-          const t = Math.min(alignOpen(last.time), wallBucket);
-          if (t === current.time) {
-            emit({
-              time: current.time,
-              open: last.open || current.open,
-              high: Math.max(last.high, current.high),
-              low: Math.min(last.low, current.low),
-              close: current.close,
-              volume: Math.max(last.volume, current.volume),
-            });
-          }
+          return;
+        }
+        const forming = current as Bar | null;
+        if (forming && t === forming.time) {
+          emit(adoptBrokerCandle(forming, { ...last, time: t, close: forming.close }));
         }
       } catch {
         /* ticks will create */
@@ -1055,16 +1065,12 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const quietMs = Math.min(8_000, Math.max(5_000, step * 1_000));
         const quiet = lastTickMs === 0 || Date.now() - lastTickMs > quietMs;
 
-        const mergeSame = (base: Bar, next: Bar, closeFrom: "tick" | "mongo"): Bar => ({
-          time: next.time,
-          open: base.open || next.open,
-          high: Math.max(base.high, next.high, closeFrom === "tick" ? base.close : next.close),
-          low: Math.min(base.low, next.low, closeFrom === "tick" ? base.close : next.close),
-          close: closeFrom === "tick" ? base.close : next.close,
+        const mergeSame = (base: Bar, next: Bar, closeFrom: "tick" | "mongo"): Bar => {
+          const close = closeFrom === "tick" ? base.close : next.close;
           // Server OHLC volume is per candle. A 0 from FX keeps the summed
           // quote deltas already accumulated on `base`.
-          volume: next.volume > 0 ? next.volume : base.volume,
-        });
+          return adoptBrokerCandle({ ...base, close }, { ...next, close });
+        };
 
         const bridged = (bar: Bar): Bar => {
           if (!current || bar.time <= current.time || bar.time - current.time > step * 2) return bar;
@@ -1193,14 +1199,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
             return;
           }
           if (aligned.time === current.time) {
-            emit({
-              time: aligned.time,
-              open: aligned.open,
-              high: Math.max(aligned.high, current.high, current.close),
-              low: Math.min(aligned.low, current.low, current.close),
-              close: current.close,
-              volume: Math.max(aligned.volume, current.volume),
-            });
+            emit(adoptBrokerCandle(current, { ...aligned, close: current.close }));
           }
         } catch {
           /* ignore */
@@ -1257,7 +1256,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
           volume: liveBar.volume,
         };
       }
-      const key = `${liveBar.time}:${liveBar.close}`;
+      const key = `${liveBar.time}:${liveBar.open}:${liveBar.high}:${liveBar.low}:${liveBar.close}`;
       if (key === lastEmittedKey) return;
       lastEmittedKey = key;
       onBar(liveBar);
@@ -1284,16 +1283,31 @@ export class GermanyMarketProvider implements MarketDataProvider {
         minute = { ...bar, time: t };
         tickClose = false;
       } else if (t === minute.time) {
-        minute = {
-          time: t,
-          open: bar.open,
-          high: Math.max(bar.high, minute.high),
-          low: Math.min(bar.low, minute.low),
-          close: tickClose ? minute.close : bar.close,
-          volume: bar.volume > 0 ? bar.volume : minute.volume,
-        };
+        const close = tickClose ? minute.close : bar.close;
+        minute = adoptBrokerCandle({ ...minute, close }, { ...bar, time: t, close });
       } else {
         return;
+      }
+      // The seconds slice was built from the spike. Rebuild it from the broker
+      // minute so the wick matches the candle a refresh would draw.
+      if (tickClose && liveBar && minute) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const slices = liveSecondUpdate(minute, step, nowSec, liveBar.time);
+        const next = slices[slices.length - 1];
+        if (next && next.time === liveBar.time) {
+          const close = Number.isFinite(lastPrice) ? lastPrice : next.close;
+          liveBar = {
+            ...next,
+            close,
+            high: Math.max(next.high, close),
+            low: Math.min(next.low, close),
+          };
+          const key = `${liveBar.time}:${liveBar.open}:${liveBar.high}:${liveBar.low}:${liveBar.close}`;
+          if (key !== lastEmittedKey) {
+            lastEmittedKey = key;
+            onBar(liveBar);
+          }
+        }
       }
       if (!tickClose && Number.isFinite(minute.close)) paintLive(minute.close);
     };

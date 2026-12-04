@@ -3,7 +3,7 @@ import { createStore, type MarketDataService, type Store, type SymbolRepository,
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
-import { canonicalizeBar, keepSessionOpen } from "@/infrastructure/market-data/session-bars";
+import { adoptBrokerCandle, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
   emptyTseSeries,
@@ -725,22 +725,29 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         forming = head && head.time === known ? { ...head } : null;
       }
       const wall = wallBucket();
-      // Intraday buckets share the UTC grid. Daily/weekly FX bars sit on the
-      // New York session open (17:00), not UTC midnight. Painting midnight
-      // opens the next day, and the candle on screen never takes the tick.
-      let target = daily && Number.isFinite(bar.time) && bar.time > 0 ? bar.time : wall;
+      const nowSec = Math.floor(Date.now() / 1000);
+      // The provider already chose the broker bucket (session open for 2H–1D,
+      // UTC for the rest). A stamp past "now" is the next candle arriving
+      // early; painting it stuck every later price on that false bar.
+      let target = Number.isFinite(bar.time) && bar.time > 0 ? bar.time : wall;
+      if (!daily && target > nowSec) target = wall;
+      if (!daily && chartTime <= 0 && target < wall) target = wall;
       if (chartTime > 0 && target !== chartTime) {
         const delta = target - chartTime;
         if (delta < 0 || (delta > 0 && delta < step)) target = chartTime;
-        else if (!daily && step >= 60 && delta > step) {
-          this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+        else if (!daily && delta > step) {
+          const fillSeconds = step < 60 && delta <= step * 3;
+          if (!fillSeconds) {
+            this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+            target = chartTime;
+          }
         }
       }
       if (!forming || forming.time !== target) {
         const open =
           forming && target - forming.time <= step * 2 && target >= forming.time
             ? forming.close
-            : bar.time >= target
+            : bar.time === target
               ? bar.open
               : price;
         forming = {
@@ -751,7 +758,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           close: price,
           volume: bar.volume,
         };
-      } else if (bar.time < target) {
+      } else if (bar.time !== target) {
+        // A late quote, or a stamp we refused to turn into its own candle.
+        // Follow the price. Do not import that other bucket's wick.
         forming = {
           time: target,
           open: forming.open,
@@ -761,14 +770,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           volume: forming.volume,
         };
       } else {
-        const high = Math.max(forming.high, bar.high, price);
-        const low = Math.min(forming.low, bar.low, price);
+        const adopted = adoptBrokerCandle({ ...forming, close: price }, { ...bar, close: price });
         forming = {
+          ...adopted,
           time: target,
-          open: keepSessionOpen(forming.open, bar.open, high, low),
-          high,
-          low,
-          close: price,
           volume: Math.max(forming.volume, bar.volume),
         };
       }
