@@ -5,7 +5,7 @@ import { presentCandleSeries } from "@/infrastructure/market-data/candle-series"
 import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
-import { adoptBrokerCandle, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
+import { adoptBrokerCandle, candleDrifted, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
 import {
   appendLive,
   emptyTseSeries,
@@ -675,6 +675,39 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     }, GAP_RELOAD_DELAY_MS);
   }
 
+  /**
+   * A candle we already handed the library does not match the broker bar.
+   * The library cannot repaint anything behind the last candle, so the pane
+   * reloads history — the same correction a manual refresh does.
+   */
+  private requestResync(
+    symbol: SymbolInfo,
+    resolution: string,
+    resetCache: (() => void) | undefined,
+  ): void {
+    if (this.replayActive || this.gapListeners.size === 0) return;
+    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+    const now = Date.now();
+    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
+    this.gapReloadAt.set(key, now);
+    globalThis.setTimeout(() => {
+      if (this.replayActive) return;
+      try {
+        resetCache?.();
+      } catch {
+        /* ignore */
+      }
+      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
+      for (const listener of this.gapListeners) {
+        try {
+          listener(gap);
+        } catch {
+          /* ignore */
+        }
+      }
+    }, GAP_RELOAD_DELAY_MS);
+  }
+
   subscribeBars(
     symbolInfo: LibrarySymbolInfo,
     resolution: ResolutionString,
@@ -701,6 +734,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     let lastSent = 0;
     const seeded = this.seriesHead.get(tailKey);
     let forming: Bar | null = seeded && seeded.time === chartTime ? { ...seeded } : null;
+    const paintedByTime = new Map<number, Bar>();
+    if (forming) paintedByTime.set(forming.time, forming);
     const wallBucket = () => liveBarOpen(symbol, resKey, brokerNowSec(), step);
     const pushBar = (bar: Bar) => {
       if (this.replayActive) return;
@@ -716,6 +751,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         onTick(toTvBar(packed, step));
         chartTime = safe.time;
         lastSent = safe.time;
+        paintedByTime.set(safe.time, safe);
         this.seriesTail.set(tailKey, safe.time);
         this.seriesHead.set(tailKey, safe);
       } catch {
@@ -729,6 +765,23 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (multiMonth && (this.seriesTail.get(tailKey) ?? 0) <= 0) return;
       const price = bar.close;
       if (!Number.isFinite(price)) return;
+      // A broker bar for a candle we already closed. If that candle does not
+      // match, reload history. Do not paint its close onto the candle that is
+      // forming now — that pinned the live price back to the old wick.
+      if (
+        !daily &&
+        chartTime > 0 &&
+        bar.time > 0 &&
+        bar.time < chartTime &&
+        chartTime - bar.time <= step * 2 &&
+        bar.high > bar.low
+      ) {
+        const painted = paintedByTime.get(bar.time);
+        if (painted) {
+          if (candleDrifted(painted, bar)) this.requestResync(symbol, resKey, onResetCacheNeeded);
+          return;
+        }
+      }
       const known = this.seriesTail.get(tailKey) ?? 0;
       // History can arrive after the first tick. Follow it only when it is
       // not behind a candle the library has already accepted.

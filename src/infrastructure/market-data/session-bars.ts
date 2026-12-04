@@ -106,9 +106,24 @@ export function keepSessionOpen(currentOpen: number, incomingOpen: number, high:
  * A fast swing can print a tick the broker never kept. That wick used to stay
  * until a refresh reloaded history. The broker candle replaces it, and the
  * latest price still has to sit inside the bar.
+ *
+ * A one-price quote is not that candle. Treating it as one collapsed the
+ * forming bar to a dot and left the last print floating off the series.
  */
 export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
   const close = Number.isFinite(live.close) ? live.close : broker.close;
+  if (!(broker.high > broker.low)) {
+    const high = Math.max(live.high, close);
+    const low = Math.min(live.low, close);
+    return {
+      time: broker.time || live.time,
+      open: keepSessionOpen(live.open, broker.open, high, low),
+      high,
+      low,
+      close,
+      volume: broker.volume > 0 ? broker.volume : live.volume,
+    };
+  }
   const high = Math.max(broker.high, close);
   const low = Math.min(broker.low, close);
   return {
@@ -119,6 +134,18 @@ export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
     close,
     volume: broker.volume > 0 ? broker.volume : live.volume,
   };
+}
+
+/** A closed candle we painted is not the broker candle. Gold tolerates about a dollar. */
+export function candleDrifted(painted: Bar, broker: Bar): boolean {
+  const scale = Math.max(Math.abs(broker.close), Math.abs(painted.close), 1);
+  const tol = Math.max(scale * 0.0002, 0.5);
+  return (
+    Math.abs(painted.open - broker.open) > tol ||
+    Math.abs(painted.high - broker.high) > tol ||
+    Math.abs(painted.low - broker.low) > tol ||
+    Math.abs(painted.close - broker.close) > tol
+  );
 }
 
 export function canonicalizeBar(symbol: SymbolInfo, interval: Interval | string, bar: Bar): Bar {
