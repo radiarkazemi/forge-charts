@@ -562,7 +562,7 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     name: GOLD_FORGE_STUDY_NAME,
     studyId: GOLD_FORGE_STUDY_ID,
     author: "Forge VIP",
-    shortDescription: "Dealing range, BOS / MSS, liquidity, and market profile",
+    shortDescription: "Dealing range, BOS / MSS, liquidity, HR / LR, and market profile",
     tags: ["gold", "forge", "dealing", "range", "mtf"],
     favorite: true,
     usesLabel: "Forge VIP",

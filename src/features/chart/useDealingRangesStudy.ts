@@ -12,6 +12,7 @@ import { useBoundChartState } from "./study-controller-bind";
 import type { EntityId } from "@/infrastructure/tradingview";
 import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
 import { intervalSeconds } from "@/domain";
+import { detectGoldHrlr, hrlrDrawCmds } from "@/features/gold-forge/hrlr";
 import { detectGoldLiquidity, liquidityDrawCmds } from "@/features/gold-forge/liquidity";
 import {
   detectGoldStructure,
@@ -69,6 +70,8 @@ interface RangeStudySpec {
   readonly sessionCandles?: boolean;
   /** Resting daily and 4H liquidity, plus the latest sweep. Gold Forge only. */
   readonly liquidity?: boolean;
+  /** High-resistance and low-resistance runs on the latest dealing range. */
+  readonly hrlr?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -86,6 +89,7 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   structure: true,
   sessionCandles: true,
   liquidity: true,
+  hrlr: true,
 };
 
 function chartSessionOpenHour(widget: {
@@ -319,7 +323,8 @@ function useRangeStudy(
         const cmds = computeMultiTfDealingRanges(bars, String(interval), opts);
         const structureOn = spec.structure === true && moduleOn(studyApi, "moduleStructure");
         const liquidityOn = spec.liquidity === true && moduleOn(studyApi, "moduleLiquidity");
-        const structure = structureOn || liquidityOn
+        const hrlrOn = spec.hrlr === true && moduleOn(studyApi, "moduleHrlr");
+        const structure = structureOn || liquidityOn || hrlrOn
           ? detectGoldStructure(bars, goldStructurePivot(String(interval)))
           : null;
         if (spec.structure && publishProfile) {
@@ -341,9 +346,13 @@ function useRangeStudy(
         const liqCmds = liquidity
           ? liquidityDrawCmds(liquidity, bars[bars.length - 1]!.time, intervalSeconds(String(interval)))
           : [];
+        const hrlr = hrlrOn
+          ? detectGoldHrlr(bars, opts, structure?.profile ?? null)
+          : null;
+        const hrlrCmds = hrlr ? hrlrDrawCmds(hrlr, bars[bars.length - 1]!.time) : [];
         const lastStruct = structCmds[structCmds.length - 1];
         const lastLiq = liqCmds[liqCmds.length - 1];
-        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}`;
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${hrlrCmds.map((cmd) => cmd.text).join(",")}`;
         if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
@@ -371,7 +380,14 @@ function useRangeStudy(
                 ownerStudyId: studyId,
                 maxCmds: 8,
               });
-        const ids = [...rangeIds, ...structIds, ...liqIds];
+        const hrlrIds =
+          hrlrCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, hrlrCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 4,
+              });
+        const ids = [...rangeIds, ...structIds, ...liqIds, ...hrlrIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {

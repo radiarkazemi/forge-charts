@@ -3,6 +3,7 @@
  * Dealing Range paints only the latest range on the chart timeframe.
  * Switching timeframe replaces it with the latest range of the new timeframe.
  * Liquidity paints the resting daily and 4H high and low, and the latest sweep.
+ * HR / LR marks the two edges of that range: low resistance with the profile, high resistance against it.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -30,6 +31,7 @@ export const GOLD_FORGE_DEFAULTS = {
   moduleDr: true,
   moduleStructure: true,
   moduleLiquidity: true,
+  moduleHrlr: true,
   maxRanges: 1,
   showChartTf: true,
   hideNested: false,
@@ -127,7 +129,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
       id: GOLD_FORGE_STUDY_ID as never,
       name: GOLD_FORGE_STUDY_NAME,
       description: GOLD_FORGE_STUDY_NAME,
-      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity",
+      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · HR / LR",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -155,6 +157,12 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           id: "moduleLiquidity",
           name: "Liquidity",
           defval: GOLD_FORGE_DEFAULTS.moduleLiquidity,
+          type: "bool",
+        },
+        {
+          id: "moduleHrlr",
+          name: "HR / LR",
+          defval: GOLD_FORGE_DEFAULTS.moduleHrlr,
           type: "bool",
         },
         {
