@@ -12,7 +12,7 @@ import { useBoundChartState } from "./study-controller-bind";
 import type { EntityId } from "@/infrastructure/tradingview";
 import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
 import { intervalSeconds } from "@/domain";
-import { arrayDrawCmds, detectGoldArrays } from "@/features/gold-forge/arrays";
+import { arrayDrawCmds, detectGoldArrays, goldFlowFrom, publishGoldFlow } from "@/features/gold-forge/arrays";
 import { detectGoldLiquidity, liquidityDrawCmds } from "@/features/gold-forge/liquidity";
 import {
   detectGoldStructure,
@@ -91,6 +91,11 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   liquidity: true,
   arrays: true,
 };
+
+function clearGoldHud(): void {
+  publishGoldProfile(null);
+  publishGoldFlow(null);
+}
 
 function chartSessionOpenHour(widget: {
   activeChart?: () => { symbolExt?: () => { exchange?: string; ticker?: string; name?: string } } | null;
@@ -282,7 +287,7 @@ function useRangeStudy(
         clearDrawings();
         lastKeyRef.current = "";
         lastFpRef.current = "";
-        if (spec.structure && publishProfile) publishGoldProfile(null);
+        if (spec.structure && publishProfile) clearGoldHud();
         return;
       }
 
@@ -293,7 +298,7 @@ function useRangeStudy(
         clearDrawings();
         lastKeyRef.current = `hidden:${symbol}:${interval}`;
         lastFpRef.current = "";
-        if (spec.structure && publishProfile) publishGoldProfile(null);
+        if (spec.structure && publishProfile) clearGoldHud();
         return;
       }
       const read = readOptions(studyId) ?? spec.optionsFromMap(new Map(Object.entries(spec.defaults)));
@@ -346,8 +351,9 @@ function useRangeStudy(
         const liqCmds = liquidity
           ? liquidityDrawCmds(liquidity, bars[bars.length - 1]!.time, intervalSeconds(String(interval)))
           : [];
-        const arrayZones = arraysOn ? detectGoldArrays(bars) : [];
-        const arrayCmds = arrayDrawCmds(arrayZones, bars[bars.length - 1]!.time);
+        const arrays = arraysOn ? detectGoldArrays(bars, String(interval)) : null;
+        if (spec.arrays && publishProfile) publishGoldFlow(arrays ? goldFlowFrom(arrays) : null);
+        const arrayCmds = arrays ? arrayDrawCmds(arrays, bars[bars.length - 1]!.time) : [];
         const lastStruct = structCmds[structCmds.length - 1];
         const lastLiq = liqCmds[liqCmds.length - 1];
         const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
@@ -383,7 +389,7 @@ function useRangeStudy(
             ? ([] as EntityId[])
             : await paintOrcaOnChart(api, arrayCmds, {
                 ownerStudyId: studyId,
-                maxCmds: 16,
+                maxCmds: 24,
               });
         const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds];
         if (cancelled || myGen !== genRef.current) {
@@ -449,7 +455,7 @@ function useRangeStudy(
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
-          if (spec.structure && publishProfile) publishGoldProfile(null);
+          if (spec.structure && publishProfile) clearGoldHud();
           return;
         }
       }
@@ -485,7 +491,7 @@ function useRangeStudy(
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
-          if (spec.structure && publishProfile) publishGoldProfile(null);
+          if (spec.structure && publishProfile) clearGoldHud();
         }
         return;
       }
@@ -497,7 +503,7 @@ function useRangeStudy(
             clearDrawings();
             lastKeyRef.current = "hidden:presence";
             lastFpRef.current = "";
-            if (spec.structure && publishProfile) publishGoldProfile(null);
+            if (spec.structure && publishProfile) clearGoldHud();
           }
           return;
         }
@@ -531,7 +537,7 @@ function useRangeStudy(
       clearDrawings();
       lastKeyRef.current = "";
       lastFpRef.current = "";
-      if (spec.structure && publishProfile) publishGoldProfile(null);
+      if (spec.structure && publishProfile) clearGoldHud();
     };
   }, [chart, ready, symbol, interval, spec, publishProfile]);
 }

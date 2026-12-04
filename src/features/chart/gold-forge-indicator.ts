@@ -3,7 +3,7 @@
  * Dealing Range paints only the latest range on the chart timeframe.
  * Switching timeframe replaces it with the latest range of the new timeframe.
  * Liquidity paints the resting day, week, month, session, 4H, equal, and higher-timeframe levels.
- * FVG, IFVG, BPR, and the order block show only the live zones.
+ * FVG, IFVG, BPR, order block chains, and CISD show only what is still in play.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -129,7 +129,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
       id: GOLD_FORGE_STUDY_ID as never,
       name: GOLD_FORGE_STUDY_NAME,
       description: GOLD_FORGE_STUDY_NAME,
-      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · FVG · OB",
+      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · FVG · OB · CISD",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -161,7 +161,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
         },
         {
           id: "moduleArrays",
-          name: "FVG / IFVG / BPR / OB",
+          name: "FVG / IFVG / BPR / OB / CISD",
           defval: GOLD_FORGE_DEFAULTS.moduleArrays,
           type: "bool",
         },
