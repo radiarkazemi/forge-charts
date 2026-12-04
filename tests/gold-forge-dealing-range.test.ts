@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeIctConfirmedRanges,
   computeMultiTfDealingRanges,
+  equilibriumReturnTime,
   MULTI_TF_DR_DEFAULTS,
   type MultiTfDealingRangesOptions,
 } from "../src/features/dealing-ranges/runtime";
@@ -117,6 +118,55 @@ describe("dealing range borders", () => {
     expect(kept).toHaveLength(1);
     expect(kept[0]!.top).toBe(140);
     expect(kept[0]!.bot).toBe(100);
+  });
+});
+
+describe("50% return", () => {
+  it("starts a solid line at the first bar that comes back to equilibrium", () => {
+    const points: Array<[number, number]> = [];
+    for (let i = 0; i < 5; i += 1) points.push([112, 108]);
+    points.push([110, 100]);
+    for (let i = 0; i < 6; i += 1) points.push([120, 112]);
+    points.push([140, 130]);
+    for (let i = 0; i < 10; i += 1) points.push([136, 128]);
+    const held = bars(points, Math.floor(Date.now() / 1000) - 86_400);
+    const now = held[held.length - 1]!.time + 1;
+    const before = computeIctConfirmedRanges(held, opts(), now);
+    const bull = before.find((range) => range.bullish);
+    expect(bull).toBeTruthy();
+    expect(equilibriumReturnTime(held, bull!)).toBeNull();
+    const quiet = computeMultiTfDealingRanges(held, "5", opts({ slots: [] }));
+    expect(quiet.some((cmd) => cmd.color === "#F5C451" && cmd.p1 === bull!.mid)).toBe(false);
+
+    const last = held[held.length - 1]!;
+    const returned = [
+      ...held,
+      { time: last.time + 300, open: 126, high: 127, low: 118, close: 121 },
+    ];
+    const touch = returned[returned.length - 1]!.time;
+    const after = computeIctConfirmedRanges(returned, opts(), touch + 1).find((range) => range.bullish);
+    expect(after).toBeTruthy();
+    expect(equilibriumReturnTime(returned, after!)).toBe(touch);
+    const cmds = computeMultiTfDealingRanges(returned, "5", opts({ slots: [], extendToLast: true }));
+    const line = cmds.find((cmd) => cmd.style === "solid" && cmd.p1 === after!.mid && cmd.color === "#F5C451");
+    expect(line).toBeTruthy();
+    expect(line!.t1).toBe(touch);
+    expect(line!.p2).toBe(after!.mid);
+    expect(line!.text).toContain("50%");
+    expect(line!.t1).toBeGreaterThan(after!.t1);
+  });
+
+  it("does not treat the move that built the range as a return to 50%", () => {
+    const series = bearishHeld();
+    const dr = computeIctConfirmedRanges(series, opts(), series[series.length - 1]!.time + 1).find(
+      (range) => !range.bullish,
+    );
+    expect(dr).toBeTruthy();
+    const touch = equilibriumReturnTime(series, dr!);
+    expect(touch).not.toBeNull();
+    expect(touch!).toBeGreaterThan(dr!.t1);
+    const between = series.filter((bar) => bar.time > dr!.t0 && bar.time <= dr!.t1);
+    expect(between.some((bar) => bar.low <= dr!.mid && bar.high >= dr!.mid)).toBe(true);
   });
 });
 
@@ -377,6 +427,14 @@ describe("live FOREXCOM gold", () => {
     for (const range of [...hourRanges, ...fourRanges, ...dayRanges].slice(-12)) {
       expect(paintedPrices.has(range.top)).toBe(true);
       expect(paintedPrices.has(range.bot)).toBe(true);
+    }
+    const returns = painted.filter((cmd) => cmd.color === "#F5C451");
+    expect(returns.length).toBeGreaterThan(0);
+    const mids = new Set([...hourRanges, ...fourRanges, ...dayRanges].map((range) => range.mid));
+    for (const line of returns) {
+      expect(line.style).toBe("solid");
+      expect(mids.has(line.p1)).toBe(true);
+      expect(String(line.text ?? "")).toContain("50%");
     }
 
     const show = (label: string, ranges: readonly ConfirmedDealingRange[]) => {

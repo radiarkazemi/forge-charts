@@ -13,6 +13,7 @@
  * 4H, daily, and weekly use the broker session open when one is set.
  *
  * Paint: 0→0.5 green · 0.5→1 red · 0 / 0.5 / 1 levels (OTE optional).
+ * A solid 50% line starts at the first bar that comes back to equilibrium.
  */
 
 import { intervalSeconds, type Bar } from "@/domain";
@@ -590,16 +591,46 @@ export function computeIctConfirmedRanges(
   return completed.slice(-maxN);
 }
 
+/** Gold line at equilibrium, drawn from the candle that came back to 50%. */
+const EQ_RETURN_COLOR = "#F5C451";
+
+/**
+ * First bar after the range is complete that trades the 50% level.
+ * The impulse from one extreme to the other crosses 50% and is not a return.
+ * A later bar that reaches it is the place price can reject and go back.
+ */
+export function equilibriumReturnTime(
+  bars: readonly OrcaBar[],
+  dr: Pick<ConfirmedDealingRange, "t1" | "mid">,
+): number | null {
+  const mid = dr.mid;
+  if (!Number.isFinite(mid)) return null;
+  let prevSide: -1 | 0 | 1 = 0;
+  for (const bar of bars) {
+    if (bar.time <= dr.t1) {
+      if (bar.close > mid) prevSide = 1;
+      else if (bar.close < mid) prevSide = -1;
+      continue;
+    }
+    if (bar.low <= mid && bar.high >= mid) return bar.time;
+    const side: -1 | 0 | 1 = bar.close > mid ? 1 : bar.close < mid ? -1 : 0;
+    if (side !== 0 && prevSide !== 0 && side !== prevSide) return bar.time;
+    if (side !== 0) prevSide = side;
+  }
+  return null;
+}
+
 /**
  * Paint one confirmed DR — professional ICT box:
  *   • 0 → 0.5 (bot → mid) = green
  *   • 0.5 → 1 (mid → top) = red
  *   • levels drawn: 0 / 0.5 / 1 only (fibs optional)
+ *   • solid 50% line from the first return to equilibrium
  */
 export function dealingRangeHalfCmds(
   dr: ConfirmedDealingRange,
   style: DealingRangesStyle,
-  opts: { readonly tEnd: number; readonly tfLabel: string },
+  opts: { readonly tEnd: number; readonly tfLabel: string; readonly bars?: readonly OrcaBar[] },
 ): DrawCmd[] {
   const discount = normalizeHex(style.discountColor, MULTI_TF_DR_DEFAULTS.discountColor);
   const premium = normalizeHex(style.premiumColor, MULTI_TF_DR_DEFAULTS.premiumColor);
@@ -668,6 +699,24 @@ export function dealingRangeHalfCmds(
       width: Math.max(1, Math.min(3, Math.floor(style.midWidth))),
       style: "dashed",
       text: level("0.5"),
+    });
+  }
+
+  const returnedAt = opts.bars ? equilibriumReturnTime(opts.bars, dr) : null;
+  if (returnedAt != null) {
+    const span = Math.max(60, dr.t1 - dr.t0);
+    const right = Math.max(t2, returnedAt + Math.floor(span * 0.2));
+    cmds.push({
+      kind: "line",
+      t1: returnedAt,
+      p1: dr.mid,
+      t2: right,
+      p2: dr.mid,
+      color: EQ_RETURN_COLOR,
+      width: 2,
+      style: "solid",
+      text: level("50%"),
+      hAlign: "left",
     });
   }
 
@@ -869,15 +918,19 @@ export function computeMultiTfDealingRanges(
   const lastT = chartBars[chartBars.length - 1]!.time;
   const cmds: DrawCmd[] = [];
 
-  const pushRanges = (ranges: readonly ConfirmedDealingRange[], tfLabel: string) => {
+  const pushRanges = (
+    ranges: readonly ConfirmedDealingRange[],
+    tfLabel: string,
+    source: readonly OrcaBar[],
+  ) => {
     for (const dr of ranges) {
       const end = opts.extendToLast ? lastT : Math.max(dr.t1, dr.t0 + 1);
-      cmds.push(...dealingRangeHalfCmds(dr, opts, { tEnd: end, tfLabel }));
+      cmds.push(...dealingRangeHalfCmds(dr, opts, { tEnd: end, tfLabel, bars: source }));
     }
   };
 
   if (opts.showChartTf) {
-    pushRanges(computeIctConfirmedRanges(chartBars, opts), chartTfLabel(chartInterval));
+    pushRanges(computeIctConfirmedRanges(chartBars, opts), chartTfLabel(chartInterval), chartBars);
   }
 
   const seen = new Set<number>();
@@ -892,7 +945,7 @@ export function computeMultiTfDealingRanges(
 
     const orcaBars = rollDealingBars(chartBars, slot.htf, opts);
     if (orcaBars.length < 20) continue;
-    pushRanges(computeIctConfirmedRanges(orcaBars, opts), htfLabel(slot.htf));
+    pushRanges(computeIctConfirmedRanges(orcaBars, opts), htfLabel(slot.htf), orcaBars);
   }
 
   return cmds;
