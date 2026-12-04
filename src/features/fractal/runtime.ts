@@ -8,7 +8,7 @@
  */
 
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
-import { barStepSeconds, candleCenterTime, pinTextOnPoint } from "@/features/chart/candle-anchor";
+import { pinTextOnPoint } from "@/features/chart/candle-anchor";
 import {
   DEFAULT_STRUCTURE_SCALES,
   resolveStructureScales,
@@ -314,9 +314,8 @@ export function fractalDrawCmds(
   const highText = (inputs.highLabel || "H").slice(0, 8);
   const lowText = (inputs.lowLabel || "L").slice(0, 8);
   const baseFont = Math.max(8, Math.min(28, Math.floor(inputs.fontSize)));
-  const step = barStepSeconds(bars);
-  const centerAt = (index: number, fallback: number) =>
-    index >= 0 && index < bars.length ? candleCenterTime(bars, index, step) : fallback;
+  // This library draws the wick on the bar's own time. Adding half a bar
+  // parked the letter in the gap to the right of the candle.
   const scales = resolveStructureScales({
     smartScales: inputs.smartScales,
     scalesText: inputs.scalesText,
@@ -328,7 +327,7 @@ export function fractalDrawCmds(
     if (m.kind === "low" && !inputs.showLows) continue;
 
     const price = markerPrice(bars, m, inputs);
-    const time = centerAt(m.index, m.time);
+    const time = m.time;
     const color = m.kind === "high" ? inputs.highColor : inputs.lowColor;
     const label = m.kind === "high" ? highText : lowText;
     const dir: 1 | -1 = m.kind === "high" ? -1 : 1;

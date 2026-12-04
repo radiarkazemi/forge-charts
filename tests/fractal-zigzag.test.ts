@@ -30,7 +30,7 @@ describe("fractal marks on the candle", () => {
     });
     const letters = cmds.filter((cmd) => cmd.kind === "label");
     expect(letters.map((cmd) => cmd.p1).sort((a, b) => a - b)).toEqual([7, 14]);
-    expect(letters.every((cmd) => cmd.t1 === 150)).toBe(true);
+    expect(letters.every((cmd) => cmd.t1 === 120)).toBe(true);
     expect(markerOffsetAtr(0.15)).toBe(0);
   });
 
@@ -59,8 +59,8 @@ describe("fractal marks on the candle", () => {
     expect(arrows).toHaveLength(2);
     const high = arrows.find((cmd) => cmd.kind === "label" && cmd.text === "▲");
     const low = arrows.find((cmd) => cmd.kind === "label" && cmd.text === "▼");
-    expect(high).toMatchObject({ t1: 150, p1: 14, align: "above", text: "▲" });
-    expect(low).toMatchObject({ t1: 150, p1: 7, align: "below", text: "▼" });
+    expect(high).toMatchObject({ t1: 120, p1: 14, align: "above", text: "▲" });
+    expect(low).toMatchObject({ t1: 120, p1: 7, align: "below", text: "▼" });
   });
 
   it("keeps a Williams high when an older bar ties it", () => {
