@@ -11,6 +11,12 @@ import type { ChartController } from "./chart-controller";
 import { useBoundChartState } from "./study-controller-bind";
 import type { EntityId } from "@/infrastructure/tradingview";
 import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
+import {
+  detectGoldStructure,
+  goldStructurePivot,
+  publishGoldProfile,
+  structureDrawCmds,
+} from "@/features/gold-forge/structure";
 import { computeMultiTfDealingRanges, MULTI_TF_DR_DEFAULTS, type MultiTfDealingRangesOptions } from "@/features/dealing-ranges/runtime";
 import { brokerIntradayOpenHour } from "@/infrastructure/market-data/broker-session";
 import { GOLD_FORGE_DEFAULTS, GOLD_FORGE_STUDY_NAME, goldForgeOptionsFromMap } from "./gold-forge-indicator";
@@ -55,6 +61,8 @@ interface RangeStudySpec {
   readonly defaults: Record<string, string | number | boolean>;
   readonly optionsFromMap: (map: Map<string, unknown>) => MultiTfDealingRangesOptions;
   readonly logTag: string;
+  /** BOS, MSS, false MSS, and the Market Profile row. */
+  readonly structure?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -69,6 +77,7 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   defaults: GOLD_FORGE_DEFAULTS as unknown as Record<string, string | number | boolean>,
   optionsFromMap: goldForgeOptionsFromMap,
   logTag: "gold-forge",
+  structure: true,
 };
 
 function chartSessionOpenHour(widget: {
@@ -87,11 +96,15 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
   useRangeStudy(chart, DEALING_SPEC);
 }
 
-export function useGoldForgeStudy(chart: ChartController | null): void {
-  useRangeStudy(chart, GOLD_FORGE_SPEC);
+export function useGoldForgeStudy(chart: ChartController | null, publishProfile = false): void {
+  useRangeStudy(chart, GOLD_FORGE_SPEC, publishProfile);
 }
 
-function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): void {
+function useRangeStudy(
+  chart: ChartController | null,
+  spec: RangeStudySpec,
+  publishProfile = false,
+): void {
   const { ready, symbol, interval } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
@@ -127,6 +140,19 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
         } catch {
           /* ignore */
         }
+      }
+    };
+
+    const structureModuleOn = (studyApi: {
+      getInputValues?: () => Array<{ id?: string; value?: unknown }>;
+    } | null): boolean => {
+      try {
+        const values = studyApi?.getInputValues?.() ?? [];
+        const found = values.find((item) => String(item.id) === "moduleStructure");
+        if (!found) return true;
+        return found.value !== false;
+      } catch {
+        return true;
       }
     };
 
@@ -243,6 +269,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
         clearDrawings();
         lastKeyRef.current = "";
         lastFpRef.current = "";
+        if (spec.structure && publishProfile) publishGoldProfile(null);
         return;
       }
 
@@ -253,6 +280,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
         clearDrawings();
         lastKeyRef.current = `hidden:${symbol}:${interval}`;
         lastFpRef.current = "";
+        if (spec.structure && publishProfile) publishGoldProfile(null);
         return;
       }
       const opts = {
@@ -280,20 +308,41 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
         }
 
         const cmds = computeMultiTfDealingRanges(bars, String(interval), opts);
-        const fp = fingerprintCmds(cmds);
+        const structureOn = spec.structure === true && structureModuleOn(studyApi);
+        const structure = structureOn
+          ? detectGoldStructure(bars, goldStructurePivot(String(interval)))
+          : null;
+        if (spec.structure && publishProfile) {
+          publishGoldProfile(
+            structure?.profile
+              ? { profile: structure.profile, interval: String(interval) }
+              : null,
+          );
+        }
+        const structCmds = structure ? structureDrawCmds(structure.events) : [];
+        const lastStruct = structCmds[structCmds.length - 1];
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structure?.profile ?? ""}`;
         if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
         if (cancelled || myGen !== genRef.current) return;
 
         mutePaintEvents();
-        const ids =
+        const rangeIds =
           cmds.length === 0
             ? ([] as EntityId[])
             : await paintOrcaOnChart(api, cmds, {
                 ownerStudyId: studyId,
                 maxCmds: MAX_PAINT_CMDS,
               });
+        const structIds =
+          structCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, structCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 80,
+              });
+        const ids = [...rangeIds, ...structIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {
@@ -357,6 +406,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
+          if (spec.structure && publishProfile) publishGoldProfile(null);
           return;
         }
       }
@@ -392,6 +442,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
+          if (spec.structure && publishProfile) publishGoldProfile(null);
         }
         return;
       }
@@ -403,6 +454,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
             clearDrawings();
             lastKeyRef.current = "hidden:presence";
             lastFpRef.current = "";
+            if (spec.structure && publishProfile) publishGoldProfile(null);
           }
           return;
         }
@@ -436,6 +488,7 @@ function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): voi
       clearDrawings();
       lastKeyRef.current = "";
       lastFpRef.current = "";
+      if (spec.structure && publishProfile) publishGoldProfile(null);
     };
-  }, [chart, ready, symbol, interval, spec]);
+  }, [chart, ready, symbol, interval, spec, publishProfile]);
 }
