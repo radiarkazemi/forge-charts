@@ -11,6 +11,8 @@ import type { ChartController } from "./chart-controller";
 import { useBoundChartState } from "./study-controller-bind";
 import type { EntityId } from "@/infrastructure/tradingview";
 import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
+import { intervalSeconds } from "@/domain";
+import { detectGoldLiquidity, liquidityDrawCmds } from "@/features/gold-forge/liquidity";
 import {
   detectGoldStructure,
   goldStructurePivot,
@@ -65,6 +67,8 @@ interface RangeStudySpec {
   readonly structure?: boolean;
   /** Align 4H and daily ranges to the broker session. Gold Forge only. */
   readonly sessionCandles?: boolean;
+  /** Resting daily and 4H liquidity, plus the latest sweep. Gold Forge only. */
+  readonly liquidity?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -81,6 +85,7 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   logTag: "gold-forge",
   structure: true,
   sessionCandles: true,
+  liquidity: true,
 };
 
 function chartSessionOpenHour(widget: {
@@ -146,12 +151,13 @@ function useRangeStudy(
       }
     };
 
-    const structureModuleOn = (studyApi: {
-      getInputValues?: () => Array<{ id?: string; value?: unknown }>;
-    } | null): boolean => {
+    const moduleOn = (
+      studyApi: { getInputValues?: () => Array<{ id?: string; value?: unknown }> } | null,
+      inputId: string,
+    ): boolean => {
       try {
         const values = studyApi?.getInputValues?.() ?? [];
-        const found = values.find((item) => String(item.id) === "moduleStructure");
+        const found = values.find((item) => String(item.id) === inputId);
         if (!found) return true;
         return found.value !== false;
       } catch {
@@ -311,20 +317,33 @@ function useRangeStudy(
         }
 
         const cmds = computeMultiTfDealingRanges(bars, String(interval), opts);
-        const structureOn = spec.structure === true && structureModuleOn(studyApi);
-        const structure = structureOn
+        const structureOn = spec.structure === true && moduleOn(studyApi, "moduleStructure");
+        const liquidityOn = spec.liquidity === true && moduleOn(studyApi, "moduleLiquidity");
+        const structure = structureOn || liquidityOn
           ? detectGoldStructure(bars, goldStructurePivot(String(interval)))
           : null;
         if (spec.structure && publishProfile) {
           publishGoldProfile(
-            structure?.profile
+            structureOn && structure?.profile
               ? { profile: structure.profile, interval: String(interval) }
               : null,
           );
         }
-        const structCmds = structure ? structureDrawCmds(structure.events) : [];
+        const structCmds = structureOn && structure ? structureDrawCmds(structure.events) : [];
+        const liquidity = liquidityOn
+          ? detectGoldLiquidity(
+              bars,
+              String(interval),
+              opts.sessionOpenHour ?? null,
+              structure?.profile ?? null,
+            )
+          : null;
+        const liqCmds = liquidity
+          ? liquidityDrawCmds(liquidity, bars[bars.length - 1]!.time, intervalSeconds(String(interval)))
+          : [];
         const lastStruct = structCmds[structCmds.length - 1];
-        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structure?.profile ?? ""}`;
+        const lastLiq = liqCmds[liqCmds.length - 1];
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}`;
         if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
@@ -345,7 +364,14 @@ function useRangeStudy(
                 ownerStudyId: studyId,
                 maxCmds: 80,
               });
-        const ids = [...rangeIds, ...structIds];
+        const liqIds =
+          liqCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, liqCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 8,
+              });
+        const ids = [...rangeIds, ...structIds, ...liqIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {

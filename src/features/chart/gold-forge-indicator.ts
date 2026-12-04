@@ -2,6 +2,7 @@
  * Gold Forge — a Forge study that will hold several modules.
  * Dealing Range paints only the latest range on the chart timeframe.
  * Switching timeframe replaces it with the latest range of the new timeframe.
+ * Liquidity paints the resting daily and 4H high and low, and the latest sweep.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -28,6 +29,7 @@ export const GOLD_FORGE_DEFAULTS = {
   ...DEALING_RANGES_DEFAULTS,
   moduleDr: true,
   moduleStructure: true,
+  moduleLiquidity: true,
   maxRanges: 1,
   showChartTf: true,
   hideNested: false,
@@ -125,7 +127,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
       id: GOLD_FORGE_STUDY_ID as never,
       name: GOLD_FORGE_STUDY_NAME,
       description: GOLD_FORGE_STUDY_NAME,
-      shortDescription: "Gold Forge · Dealing Range · BOS / MSS",
+      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -147,6 +149,12 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           id: "moduleStructure",
           name: "BOS / MSS",
           defval: GOLD_FORGE_DEFAULTS.moduleStructure,
+          type: "bool",
+        },
+        {
+          id: "moduleLiquidity",
+          name: "Liquidity",
+          defval: GOLD_FORGE_DEFAULTS.moduleLiquidity,
           type: "bool",
         },
         {
