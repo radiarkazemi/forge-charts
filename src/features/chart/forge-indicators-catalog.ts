@@ -7,6 +7,7 @@ import { BOS_MSS_STUDY_ID, BOS_MSS_STUDY_NAME } from "./bos-mss-indicator";
 import { OB_CISD_STUDY_ID, OB_CISD_STUDY_NAME } from "./order-block-cisd-indicator";
 import { IFVG_BPR_STUDY_ID, IFVG_BPR_STUDY_NAME } from "./ifvg-bpr-indicator";
 import { DEALING_RANGES_STUDY_ID, DEALING_RANGES_STUDY_NAME } from "./dealing-ranges-indicator";
+import { GOLD_FORGE_STUDY_ID, GOLD_FORGE_STUDY_NAME } from "./gold-forge-indicator";
 import { isDevSite } from "@/dev-site";
 import { FRACTAL_IGOR_STUDY_ID, FRACTAL_IGOR_STUDY_NAME } from "./fractal-igor-indicator";
 import { WILLIAMS_FRACTALS_STUDY_ID, WILLIAMS_FRACTALS_STUDY_NAME } from "./williams-fractals-indicator";
@@ -552,6 +553,17 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     author: "Forge VIP",
     shortDescription: "ICT dealing ranges · 0 / 0.5 / 1",
     tags: ["dealing", "range", "dr", "ict", "ote"],
+    favorite: true,
+    usesLabel: "Forge VIP",
+    section: "forge",
+  },
+  {
+    id: "forge-gold",
+    name: GOLD_FORGE_STUDY_NAME,
+    studyId: GOLD_FORGE_STUDY_ID,
+    author: "Forge VIP",
+    shortDescription: "Gold Forge · dealing range on 15m, 1H, 4H, daily",
+    tags: ["gold", "forge", "dealing", "range", "mtf"],
     favorite: true,
     usesLabel: "Forge VIP",
     section: "forge",

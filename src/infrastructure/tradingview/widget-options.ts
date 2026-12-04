@@ -12,6 +12,7 @@ import type {
   TimeFrameItem,
 } from "./types";
 import { createDealingRangesIndicator } from "@/features/chart/dealing-ranges-indicator";
+import { createGoldForgeIndicator } from "@/features/chart/gold-forge-indicator";
 import { createSessionsIndicator } from "@/features/chart/sessions-indicator";
 import { isDevSite } from "@/dev-site";
 import { favoritesForThisSite } from "@/features/chart/forge-indicators-catalog";
@@ -465,6 +466,7 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
         createRealSwingsIndicator(pine) as CustomIndicator,
         createFractalIgorIndicator(pine) as CustomIndicator,
         createDealingRangesIndicator(pine) as CustomIndicator,
+        createGoldForgeIndicator(pine) as CustomIndicator,
         createStructureIntelligenceIndicator(pine) as CustomIndicator,
         createSessionsIndicator(pine) as CustomIndicator,
         createFractalTimeIndicator(pine) as CustomIndicator,

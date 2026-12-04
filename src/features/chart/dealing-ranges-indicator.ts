@@ -222,6 +222,7 @@ export function dealingRangesOptionsFromMap(map: Map<string, unknown>): MultiTfD
     fib618Color: style.fib618Color,
     fib786Color: style.fib786Color,
     fillOpacity: style.fillOpacity,
+    sessionOpenHour: MULTI_TF_DR_DEFAULTS.sessionOpenHour,
   };
 }
 

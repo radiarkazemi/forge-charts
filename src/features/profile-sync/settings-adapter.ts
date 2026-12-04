@@ -25,6 +25,7 @@ export const DEFAULT_FAVORITE_INDICATORS = [
   "Forge Replay Mentor",
   "Forge Structure Intelligence",
   "Dealing Ranges",
+  "Gold Forge",
   "ICT HTF Candles",
   "Time Fractal Season",
   "Forge Sessions",

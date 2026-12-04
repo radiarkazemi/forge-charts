@@ -12,6 +12,8 @@ import { useBoundChartState } from "./study-controller-bind";
 import type { EntityId } from "@/infrastructure/tradingview";
 import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
 import { computeMultiTfDealingRanges, MULTI_TF_DR_DEFAULTS, type MultiTfDealingRangesOptions } from "@/features/dealing-ranges/runtime";
+import { brokerIntradayOpenHour } from "@/infrastructure/market-data/broker-session";
+import { GOLD_FORGE_DEFAULTS, GOLD_FORGE_STUDY_NAME, goldForgeOptionsFromMap } from "./gold-forge-indicator";
 import {
   DEALING_RANGES_DEFAULTS,
   DR_STYLE_DISCOUNT,
@@ -48,11 +50,48 @@ function fingerprintCmds(cmds: readonly DrawCmd[]): string {
   return `${cmds.length}|${[...head, ...tail].map(part).join(";")}`;
 }
 
-function defaultOpts(): MultiTfDealingRangesOptions {
-  return { ...MULTI_TF_DR_DEFAULTS };
+interface RangeStudySpec {
+  readonly match: (label: string) => boolean;
+  readonly defaults: Record<string, string | number | boolean>;
+  readonly optionsFromMap: (map: Map<string, unknown>) => MultiTfDealingRangesOptions;
+  readonly logTag: string;
+}
+
+const DEALING_SPEC: RangeStudySpec = {
+  match: (label) => /dealing\s*ranges/i.test(label) || /DealingRanges@/i.test(label),
+  defaults: DEALING_RANGES_DEFAULTS as unknown as Record<string, string | number | boolean>,
+  optionsFromMap: dealingRangesOptionsFromMap,
+  logTag: "forge-dr",
+};
+
+const GOLD_FORGE_SPEC: RangeStudySpec = {
+  match: (label) => label.toLowerCase().includes(GOLD_FORGE_STUDY_NAME.toLowerCase()) || /GoldForge@/i.test(label),
+  defaults: GOLD_FORGE_DEFAULTS as unknown as Record<string, string | number | boolean>,
+  optionsFromMap: goldForgeOptionsFromMap,
+  logTag: "gold-forge",
+};
+
+function chartSessionOpenHour(widget: {
+  activeChart?: () => { symbolExt?: () => { exchange?: string; ticker?: string; name?: string } } | null;
+}): number | null {
+  try {
+    const ext = widget.activeChart?.()?.symbolExt?.();
+    if (!ext) return null;
+    return brokerIntradayOpenHour(String(ext.exchange ?? ""), String(ext.ticker || ext.name || ""));
+  } catch {
+    return null;
+  }
 }
 
 export function useDealingRangesStudy(chart: ChartController | null): void {
+  useRangeStudy(chart, DEALING_SPEC);
+}
+
+export function useGoldForgeStudy(chart: ChartController | null): void {
+  useRangeStudy(chart, GOLD_FORGE_SPEC);
+}
+
+function useRangeStudy(chart: ChartController | null, spec: RangeStudySpec): void {
   const { ready, symbol, interval } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
@@ -101,10 +140,10 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           map.set(String(item.id), item.value);
         }
         // Legacy studies may lack new keys — merge with defaults via map reader.
-        for (const [k, v] of Object.entries(DEALING_RANGES_DEFAULTS)) {
+        for (const [k, v] of Object.entries(spec.defaults)) {
           if (!map.has(k)) map.set(k, v);
         }
-        const base = dealingRangesOptionsFromMap(map);
+        const base = spec.optionsFromMap(map);
 
         const premium = readStylePlot(api, DR_STYLE_PREMIUM, {
           color: DR_STYLE_FALLBACK.premiumColor,
@@ -183,7 +222,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         return studies
           .filter((s: { name?: string; id?: string | EntityId }) => {
             const name = `${s.name ?? ""} ${s.id ?? ""}`;
-            return /dealing\s*ranges/i.test(name) || /DealingRanges@/i.test(name);
+            return spec.match(name);
           })
           .map((s: { id?: string | EntityId }) => s.id as EntityId);
       } catch {
@@ -216,7 +255,10 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         lastFpRef.current = "";
         return;
       }
-      const opts = readOptions(studyId) ?? defaultOpts();
+      const opts = {
+        ...(readOptions(studyId) ?? spec.optionsFromMap(new Map(Object.entries(spec.defaults)))),
+        sessionOpenHour: chartSessionOpenHour(widget),
+      };
       const key = JSON.stringify({ symbol, interval, opts, studies: studyIds });
       if (!force && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
         return;
@@ -228,7 +270,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         const api = widget.activeChart();
         if (!api) return;
 
-        let bars = await exportChartBarsCached(api, MAX_BARS);
+        const bars = await exportChartBarsCached(api, MAX_BARS);
         if (cancelled || myGen !== genRef.current) return;
         if (bars.length < 20) {
           if (entityIdsRef.current.length === 0) {
@@ -277,14 +319,14 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           }
         }
         console.info(
-          `[forge-dr] painted ${ids.length} shapes from ${bars.length} bars (cmds=${cmds.length})`,
+          `[${spec.logTag}] painted ${ids.length} shapes from ${bars.length} bars (cmds=${cmds.length})`,
           cmds[0]
             ? `first=${cmds[0].kind}@${cmds[0].t1}/${cmds[0].p1}->${cmds[0].t2}/${cmds[0].p2}`
             : "none",
           `bars=${bars[0]?.time}..${bars[bars.length - 1]?.time}`,
         );
       } catch (err) {
-        console.warn("[forge-dr] paint failed", err);
+        console.warn(`[${spec.logTag}] paint failed`, err);
       } finally {
         busyRef.current = false;
         if (!cancelled && pendingRef.current) {
@@ -395,5 +437,5 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, interval, spec]);
 }
