@@ -7,10 +7,24 @@
  */
 
 import { useEffect, useRef } from "react";
+import { useServices } from "@/app/use-services";
 import type { ChartController } from "./chart-controller";
 import { useBoundChartState } from "./study-controller-bind";
-import type { EntityId } from "@/infrastructure/tradingview";
-import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
+import type { EntityId, TradingViewDatafeed } from "@/infrastructure/tradingview";
+import { paintOrcaOnChart, type DrawCmd, type OrcaBar } from "@/features/pine/orca-runtime";
+import { paintSessionsOnChart } from "@/features/sessions/runtime";
+import { publishGoldHud } from "@/features/gold-forge/hud";
+import { detectGoldSignals, signalDrawCmds, signalRows } from "@/features/gold-forge/signals";
+import {
+  alignmentRow,
+  goldFractalFrames,
+  goldTimeDrawCmds,
+  goldTimeRows,
+  profileTimeline,
+  type FractalFrame,
+  type GoldHudRow,
+  type ProfileTimeline,
+} from "@/features/gold-forge/time";
 import { intervalSeconds } from "@/domain";
 import { arrayDrawCmds, detectGoldArrays, goldFlowFrom, publishGoldFlow } from "@/features/gold-forge/arrays";
 import { detectGoldLiquidity, liquidityDrawCmds } from "@/features/gold-forge/liquidity";
@@ -49,6 +63,36 @@ const PRESENCE_POLL_MS = STUDY_PRESENCE_POLL_MS;
 const MAX_PAINT_CMDS = 220;
 /** Ignore study_event feedback while shapes are created/removed. */
 const PAINT_MUTE_MS = STUDY_PAINT_MUTE_MS;
+/** Gold Forge rereads the chart this often so a new signal shows without a study edit. */
+const GOLD_LIVE_MS = 30_000;
+const FRAME_TTL_MS = 60_000;
+
+const frameCache = new Map<string, { at: number; bars: OrcaBar[] }>();
+const frameInflight = new Map<string, Promise<OrcaBar[]>>();
+
+/** ITF / HTF candles from the datafeed; the chart only holds the execution timeframe. */
+function loadFrameBars(datafeed: TradingViewDatafeed, symbol: string, frame: FractalFrame): Promise<OrcaBar[]> {
+  const key = `${symbol}|${frame.resolution}`;
+  const hit = frameCache.get(key);
+  if (hit && Date.now() - hit.at < FRAME_TTL_MS) return Promise.resolve(hit.bars);
+  const running = frameInflight.get(key);
+  if (running) return running;
+  const job = datafeed
+    .fetchStudyHistory(symbol, frame.resolution, frame.sec >= 86_400 ? 200 : 500)
+    .then((rows) => {
+      const bars = rows.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
+      if (bars.length) frameCache.set(key, { at: Date.now(), bars });
+      return bars.length ? bars : (hit?.bars ?? []);
+    })
+    .catch(() => hit?.bars ?? [])
+    .finally(() => frameInflight.delete(key));
+  frameInflight.set(key, job);
+  return job;
+}
+
+function timelineOf(bars: readonly OrcaBar[], frame: FractalFrame): ProfileTimeline | null {
+  return bars.length > 20 ? profileTimeline(bars, frame.sec, frame.resolution) : null;
+}
 
 function fingerprintCmds(cmds: readonly DrawCmd[]): string {
   if (cmds.length === 0) return "empty";
@@ -72,6 +116,10 @@ interface RangeStudySpec {
   readonly liquidity?: boolean;
   /** Fair value gap, inversion, balanced price range, and order block. */
   readonly arrays?: boolean;
+  /** Handbook sessions, macros, cycle, and HTF / ITF / LTF alignment. */
+  readonly time?: boolean;
+  /** Long / short positions from the other modules. */
+  readonly signals?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -90,11 +138,14 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   sessionCandles: true,
   liquidity: true,
   arrays: true,
+  time: true,
+  signals: true,
 };
 
 function clearGoldHud(): void {
   publishGoldProfile(null);
   publishGoldFlow(null);
+  publishGoldHud(null);
 }
 
 function chartSessionOpenHour(widget: {
@@ -123,6 +174,7 @@ function useRangeStudy(
   publishProfile = false,
 ): void {
   const { ready, symbol, interval } = useBoundChartState(chart);
+  const { datafeed } = useServices();
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -274,7 +326,8 @@ function useRangeStudy(
       }
     };
 
-    const repaint = async (force = false) => {
+    /** `live` rereads the candles but repaints only when the drawings changed. */
+    const repaint = async (force: boolean | "live" = false) => {
       if (cancelled) return;
       if (busyRef.current) {
         pendingRef.current = true;
@@ -306,7 +359,7 @@ function useRangeStudy(
         ? { ...read, sessionOpenHour: chartSessionOpenHour(widget) }
         : read;
       const key = JSON.stringify({ symbol, interval, opts, studies: studyIds });
-      if (!force && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
+      if (force === false && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
         return;
       }
 
@@ -354,10 +407,43 @@ function useRangeStudy(
         const arrays = arraysOn ? detectGoldArrays(bars, String(interval)) : null;
         if (spec.arrays && publishProfile) publishGoldFlow(arrays ? goldFlowFrom(arrays) : null);
         const arrayCmds = arrays ? arrayDrawCmds(arrays, bars[bars.length - 1]!.time) : [];
+        const chartSec = intervalSeconds(String(interval));
+        const timeOn = spec.time === true && moduleOn(studyApi, "moduleTime");
+        const signalsOn = spec.signals === true && moduleOn(studyApi, "moduleSignals");
+        const frames = timeOn || signalsOn ? goldFractalFrames(chartSec) : null;
+        const [itfBars, htfBars] = frames
+          ? await Promise.all([
+              loadFrameBars(datafeed, symbol, frames.itf),
+              loadFrameBars(datafeed, symbol, frames.htf),
+            ])
+          : [[], []];
+        if (cancelled || myGen !== genRef.current) return;
+        const itf = frames ? timelineOf(itfBars, frames.itf) : null;
+        const htf = frames ? timelineOf(htfBars, frames.htf) : null;
+        const timeCmds = timeOn ? goldTimeDrawCmds(bars, chartSec) : [];
+        const signals = signalsOn
+          ? detectGoldSignals(bars, String(interval), { chartSec, itf, htf })
+          : [];
+        const signalCmds = signalsOn ? signalDrawCmds(signals) : [];
+        if ((spec.time || spec.signals) && publishProfile) {
+          const rows: GoldHudRow[] = [];
+          if (timeOn) {
+            rows.push(...goldTimeRows(bars, chartSec));
+            if (frames) {
+              rows.push(alignmentRow(frames, chartSec, {
+                htf: htf?.last ?? null,
+                itf: itf?.last ?? null,
+                ltf: structure?.profile ?? detectGoldStructure(bars, goldStructurePivot(String(interval))).profile,
+              }));
+            }
+          }
+          if (signalsOn) rows.push(...signalRows(signals, chartSec));
+          publishGoldHud(rows.length ? { rows } : null);
+        }
         const lastStruct = structCmds[structCmds.length - 1];
         const lastLiq = liqCmds[liqCmds.length - 1];
-        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
-        if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}|${fingerprintCmds(timeCmds)}|${signalCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
+        if (force !== true && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
         if (cancelled || myGen !== genRef.current) return;
@@ -391,7 +477,18 @@ function useRangeStudy(
                 ownerStudyId: studyId,
                 maxCmds: 24,
               });
-        const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds];
+        const timeIds =
+          timeCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintSessionsOnChart(api, timeCmds, { ownerStudyId: studyId, maxDrawings: 120 });
+        const signalIds =
+          signalCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, signalCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 20,
+              });
+        const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds, ...timeIds, ...signalIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {
@@ -514,6 +611,12 @@ function useRangeStudy(
         void repaint(false);
       }
     }, PRESENCE_POLL_MS);
+    const live = spec.signals || spec.time
+      ? window.setInterval(() => {
+          if (cancelled || busyRef.current || !lastKeyRef.current || String(lastKeyRef.current).startsWith("hidden:")) return;
+          void repaint("live");
+        }, GOLD_LIVE_MS)
+      : undefined;
 
     try {
       widget.subscribe("study_event", onStudyEvent as never);
@@ -528,6 +631,7 @@ function useRangeStudy(
       window.clearTimeout(studyTimer);
       window.clearTimeout(kickoffTimer);
       window.clearInterval(poll);
+      if (live !== undefined) window.clearInterval(live);
       try {
         widget.unsubscribe("study_event", onStudyEvent as never);
         widget.unsubscribe("study_properties_changed", onStudyProperties as never);
@@ -539,5 +643,5 @@ function useRangeStudy(
       lastFpRef.current = "";
       if (spec.structure && publishProfile) clearGoldHud();
     };
-  }, [chart, ready, symbol, interval, spec, publishProfile]);
+  }, [chart, ready, symbol, interval, spec, publishProfile, datafeed]);
 }

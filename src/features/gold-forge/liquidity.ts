@@ -158,7 +158,7 @@ function rolledCandles(
   chartSec: number,
   targetSec: number,
   sessionOpenHour: number | null,
-): OrcaBar[] {
+): readonly OrcaBar[] {
   if (chartSec > targetSec || bars.length < 2) return [];
   const candles = chartSec === targetSec ? bars : higherCandles(bars, targetSec, sessionOpenHour);
   return candles.length < 2 ? [] : candles;
@@ -421,7 +421,7 @@ function htfSeries(
   bars: readonly OrcaBar[],
   chartSec: number,
   sessionOpenHour: number | null,
-): OrcaBar[] {
+): readonly OrcaBar[] {
   if (chartSec <= 60) return rolledCandles(bars, chartSec, 15 * 60, sessionOpenHour);
   if (chartSec <= 5 * 60) return rolledCandles(bars, chartSec, 60 * 60, sessionOpenHour);
   if (chartSec <= 15 * 60) return rolledCandles(bars, chartSec, FOUR_H, sessionOpenHour);

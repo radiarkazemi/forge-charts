@@ -4,6 +4,8 @@
  * Switching timeframe replaces it with the latest range of the new timeframe.
  * Liquidity paints the resting day, week, month, session, 4H, equal, and higher-timeframe levels.
  * FVG, IFVG, BPR, order block, and CISD show only what is still in play.
+ * Time & Fractals paints the handbook sessions and macros and reads the
+ * HTF / ITF / LTF alignment. Signals combine them into long and short positions.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -32,6 +34,8 @@ export const GOLD_FORGE_DEFAULTS = {
   moduleStructure: true,
   moduleLiquidity: true,
   moduleArrays: true,
+  moduleTime: true,
+  moduleSignals: true,
   maxRanges: 1,
   showChartTf: true,
   hideNested: false,
@@ -129,7 +133,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
       id: GOLD_FORGE_STUDY_ID as never,
       name: GOLD_FORGE_STUDY_NAME,
       description: GOLD_FORGE_STUDY_NAME,
-      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · FVG · OB · CISD",
+      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · FVG · OB · CISD · Time · Signals",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -163,6 +167,18 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           id: "moduleArrays",
           name: "FVG / IFVG / BPR / OB / CISD",
           defval: GOLD_FORGE_DEFAULTS.moduleArrays,
+          type: "bool",
+        },
+        {
+          id: "moduleTime",
+          name: "Time & Fractals",
+          defval: GOLD_FORGE_DEFAULTS.moduleTime,
+          type: "bool",
+        },
+        {
+          id: "moduleSignals",
+          name: "Signals (Long / Short · SL · TP)",
+          defval: GOLD_FORGE_DEFAULTS.moduleSignals,
           type: "bool",
         },
         {

@@ -46,6 +46,8 @@ export interface CisdLevel {
   readonly t0: number;
   /** Candle whose close went past the level. */
   readonly t1: number;
+  /** Low of the down run for CISD+, high of the up run for CISD−. */
+  readonly extreme: number;
 }
 
 export interface GoldArrays {
@@ -269,7 +271,13 @@ export function detectCisd(bars: readonly OrcaBar[], wing: number): CisdLevel[] 
       const close = bars[k]!.close;
       if (dir === 1 ? close < run.lo : close > run.hi) break;
       if (dir === 1 ? close > level : close < level) {
-        out.push({ dir, price: level, t0: bars[run.start]!.time, t1: bars[k]!.time });
+        out.push({
+          dir,
+          price: level,
+          t0: bars[run.start]!.time,
+          t1: bars[k]!.time,
+          extreme: dir === 1 ? run.lo : run.hi,
+        });
         break;
       }
     }

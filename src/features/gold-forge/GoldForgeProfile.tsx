@@ -1,17 +1,27 @@
 /**
  * Gold Forge table.
  * Market Profile follows the chart timeframe's last real BOS / MSS.
- * Delivery follows the latest CISD.
+ * Delivery follows the latest CISD. Time, alignment, and the signal follow
+ * the Gold Forge time and signal modules.
  */
 
 import { useSyncExternalStore, type ReactElement } from "react";
 import { Box } from "@mui/material";
 import { getGoldFlow, subscribeGoldFlow, type GoldFlowState } from "./arrays";
+import { getGoldHud, subscribeGoldHud, type GoldHudState } from "./hud";
+import type { HudTone } from "./time";
 import { getGoldProfile, subscribeGoldProfile, type GoldProfileState } from "./structure";
 
 const BULL = "#089981";
 const BEAR = "#F23645";
 const MUTED = "#808080";
+const TONE: Record<HudTone, string> = {
+  bull: BULL,
+  bear: BEAR,
+  info: "#D1D4DC",
+  warn: "#F1BD75",
+  muted: MUTED,
+};
 
 function useProfile(): GoldProfileState | null {
   return useSyncExternalStore(subscribeGoldProfile, getGoldProfile, () => null);
@@ -19,6 +29,10 @@ function useProfile(): GoldProfileState | null {
 
 function useFlow(): GoldFlowState | null {
   return useSyncExternalStore(subscribeGoldFlow, getGoldFlow, () => null);
+}
+
+function useHud(): GoldHudState | null {
+  return useSyncExternalStore(subscribeGoldHud, getGoldHud, () => null);
 }
 
 function Row({ name, value, tone }: { name: string; value: string; tone: string }): ReactElement {
@@ -37,6 +51,7 @@ function Row({ name, value, tone }: { name: string; value: string; tone: string 
 export function GoldForgeProfile(): ReactElement | null {
   const state = useProfile();
   const flow = useFlow();
+  const hud = useHud();
   if (!state) return null;
 
   return (
@@ -80,6 +95,7 @@ export function GoldForgeProfile(): ReactElement | null {
               tone={flow.delivery.dir === 1 ? BULL : BEAR}
             />
           ) : null}
+          {hud?.rows.map((row) => <Row key={row.name} name={row.name} value={row.value} tone={TONE[row.tone]} />)}
         </tbody>
       </Box>
     </Box>
