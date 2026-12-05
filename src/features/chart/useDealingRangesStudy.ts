@@ -66,19 +66,27 @@ const PAINT_MUTE_MS = STUDY_PAINT_MUTE_MS;
 /** Gold Forge rereads the chart this often so a new signal shows without a study edit. */
 const GOLD_LIVE_MS = 30_000;
 const FRAME_TTL_MS = 60_000;
+/** Chart-timeframe history for the last three results; the chart itself keeps about 1,200 candles. */
+const SIGNAL_HISTORY_BARS = 5_000;
 
 const frameCache = new Map<string, { at: number; bars: OrcaBar[] }>();
 const frameInflight = new Map<string, Promise<OrcaBar[]>>();
 
 /** ITF / HTF candles from the datafeed; the chart only holds the execution timeframe. */
-function loadFrameBars(datafeed: TradingViewDatafeed, symbol: string, frame: FractalFrame): Promise<OrcaBar[]> {
-  const key = `${symbol}|${frame.resolution}`;
+function loadFrameBars(
+  datafeed: TradingViewDatafeed,
+  symbol: string,
+  frame: FractalFrame,
+  count = frame.sec >= 86_400 ? 200 : 500,
+): Promise<OrcaBar[]> {
+  const key = `${symbol}|${frame.resolution}|${count}`;
   const hit = frameCache.get(key);
-  if (hit && Date.now() - hit.at < FRAME_TTL_MS) return Promise.resolve(hit.bars);
+  const ttl = count > 1_000 ? 5 * FRAME_TTL_MS : FRAME_TTL_MS;
+  if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.bars);
   const running = frameInflight.get(key);
   if (running) return running;
   const job = datafeed
-    .fetchStudyHistory(symbol, frame.resolution, frame.sec >= 86_400 ? 200 : 500)
+    .fetchStudyHistory(symbol, frame.resolution, count)
     .then((rows) => {
       const bars = rows.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
       if (bars.length) frameCache.set(key, { at: Date.now(), bars });
@@ -88,6 +96,15 @@ function loadFrameBars(datafeed: TradingViewDatafeed, symbol: string, frame: Fra
     .finally(() => frameInflight.delete(key));
   frameInflight.set(key, job);
   return job;
+}
+
+/** Chart candles win over the datafeed copy, so the live candle is the chart's. */
+function mergeBars(older: readonly OrcaBar[], chartBars: readonly OrcaBar[]): OrcaBar[] {
+  if (older.length === 0) return [...chartBars];
+  const byTime = new Map<number, OrcaBar>();
+  for (const bar of older) byTime.set(bar.time, bar);
+  for (const bar of chartBars) byTime.set(bar.time, bar);
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
 function timelineOf(bars: readonly OrcaBar[], frame: FractalFrame): ProfileTimeline | null {
@@ -410,21 +427,30 @@ function useRangeStudy(
         const chartSec = intervalSeconds(String(interval));
         const timeOn = spec.time === true && moduleOn(studyApi, "moduleTime");
         const signalsOn = spec.signals === true && moduleOn(studyApi, "moduleSignals");
+        const historyOn = signalsOn && moduleOn(studyApi, "signalHistory");
         const frames = timeOn || signalsOn ? goldFractalFrames(chartSec) : null;
-        const [itfBars, htfBars] = frames
+        const [itfBars, htfBars, olderBars] = frames
           ? await Promise.all([
               loadFrameBars(datafeed, symbol, frames.itf),
               loadFrameBars(datafeed, symbol, frames.htf),
+              historyOn
+                ? loadFrameBars(
+                    datafeed,
+                    symbol,
+                    { resolution: String(interval), label: String(interval), sec: chartSec },
+                    SIGNAL_HISTORY_BARS,
+                  )
+                : Promise.resolve([] as OrcaBar[]),
             ])
-          : [[], []];
+          : [[], [], []];
         if (cancelled || myGen !== genRef.current) return;
         const itf = frames ? timelineOf(itfBars, frames.itf) : null;
         const htf = frames ? timelineOf(htfBars, frames.htf) : null;
         const timeCmds = timeOn ? goldTimeDrawCmds(bars, chartSec) : [];
         const signals = signalsOn
-          ? detectGoldSignals(bars, String(interval), { chartSec, itf, htf })
+          ? detectGoldSignals(historyOn ? mergeBars(olderBars, bars) : bars, String(interval), { chartSec, itf, htf })
           : [];
-        const signalCmds = signalsOn ? signalDrawCmds(signals) : [];
+        const signalCmds = signalsOn ? signalDrawCmds(signals, historyOn) : [];
         if ((spec.time || spec.signals) && publishProfile) {
           const rows: GoldHudRow[] = [];
           if (timeOn) {
@@ -437,7 +463,7 @@ function useRangeStudy(
               }));
             }
           }
-          if (signalsOn) rows.push(...signalRows(signals, chartSec));
+          if (signalsOn) rows.push(...signalRows(signals, chartSec, historyOn));
           publishGoldHud(rows.length ? { rows } : null);
         }
         const lastStruct = structCmds[structCmds.length - 1];

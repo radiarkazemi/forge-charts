@@ -150,7 +150,7 @@ describe("signals on FOREXCOM gold 5m, Nov 13–19", () => {
     expect(detectGoldSignals(m5, "60", { chartSec: 3_600, itf, htf })).toEqual([]);
   });
 
-  it("draws the last three as native short positions with a result tag", () => {
+  it("draws the last three TP or SL trades as native short positions with a result tag", () => {
     const cmds = signalDrawCmds(signals);
     const positions = cmds.filter((cmd) => cmd.kind === "position");
     expect(positions).toHaveLength(3);
@@ -161,15 +161,24 @@ describe("signals on FOREXCOM gold 5m, Nov 13–19", () => {
     }
     expect(cmds.filter((cmd) => cmd.kind === "label").map((cmd) => cmd.text)).toEqual([
       "Short · New York · Sweep Swing High · SL −1.0R",
-      "Short · New York · Sweep London High · Flat 12:00 NY +1.2R",
+      "Short · New York · Sweep Swing High · SL −1.0R",
       "Short · London · Sweep Swing High · TP +3.1R",
     ]);
   });
 
-  it("reports the latest signal and the record in the table", () => {
+  it("draws only the open trade when the last three results are off", () => {
+    expect(signalDrawCmds(signals, false)).toEqual([]);
+    const open = [...signals.slice(0, -1), { ...signals.at(-1)!, outcome: "open" as const, exitTime: null, exitPrice: null }];
+    expect(signalDrawCmds(open, false).filter((cmd) => cmd.kind === "position")).toHaveLength(1);
+    expect(signalDrawCmds(open, true).filter((cmd) => cmd.kind === "position")).toHaveLength(4);
+  });
+
+  it("reports the latest signal, the last three results, and the win rate in the table", () => {
     const rows = signalRows(signals, 300);
     expect(rows[0]).toMatchObject({ name: "Signal", value: "Waiting · last Short TP +3.1R" });
-    expect(rows[1]).toMatchObject({ name: "Record", value: "2 won · 4 lost · +0.3R on loaded candles" });
+    expect(rows[1]).toEqual({ name: "Last 3", value: "SL · SL · TP · 33% win", tone: "bear" });
+    expect(rows[2]).toMatchObject({ name: "Record", value: "1 TP · 4 SL · 20% win · +0.3R" });
+    expect(signalRows(signals, 300, false).map((row) => row.name)).toEqual(["Signal", "Record"]);
     const open = signalRows([{ ...signals.at(-1)!, outcome: "open", exitTime: null, exitPrice: null }], 300);
     expect(open[0]!.value).toBe("Short open · Entry 3732.32 · SL 3743.07 · TP 3699.11");
     expect(signalRows([], 3_600)[0]!.value).toBe("Use 1M to 15M");

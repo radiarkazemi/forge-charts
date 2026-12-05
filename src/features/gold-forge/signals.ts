@@ -29,7 +29,7 @@ const MIN_RISK_ATR = 0.25;
 const MAX_RISK_ATR = 4;
 const SWING_LOOKBACK = 288;
 const FLAT_MINUTE = 12 * 60;
-const SHOWN = 3;
+const HISTORY = 3;
 const LONG_COLOR = "#089981";
 const SHORT_COLOR = "#F23645";
 
@@ -276,10 +276,26 @@ function resultText(signal: GoldSignal): string {
   return `Open ${signed(signal.r)}`;
 }
 
-/** The latest signals as native long / short positions with a result tag. */
-export function signalDrawCmds(signals: readonly GoldSignal[]): DrawCmd[] {
+/** The last trades that hit TP or SL, oldest first. */
+export function lastResults(signals: readonly GoldSignal[], count = HISTORY): GoldSignal[] {
+  return signals.filter((signal) => signal.outcome === "tp" || signal.outcome === "sl").slice(-count);
+}
+
+function winRate(signals: readonly GoldSignal[]): string {
+  const wins = signals.filter((signal) => signal.outcome === "tp").length;
+  return `${Math.round((wins / signals.length) * 100)}% win`;
+}
+
+/**
+ * The open trade as a native long / short position. With `history`, also the
+ * last three trades that hit TP or SL, each tagged with its result.
+ */
+export function signalDrawCmds(signals: readonly GoldSignal[], history = true): DrawCmd[] {
+  const shown = new Set<GoldSignal>(history ? lastResults(signals) : []);
+  const latest = signals[signals.length - 1];
+  if (latest?.outcome === "open") shown.add(latest);
   const cmds: DrawCmd[] = [];
-  for (const signal of signals.slice(-SHOWN)) {
+  for (const signal of signals.filter((item) => shown.has(item))) {
     const color = signal.dir === 1 ? LONG_COLOR : SHORT_COLOR;
     cmds.push({
       kind: "position",
@@ -306,7 +322,7 @@ export function signalDrawCmds(signals: readonly GoldSignal[]): DrawCmd[] {
   return cmds;
 }
 
-export function signalRows(signals: readonly GoldSignal[], chartSec: number): GoldHudRow[] {
+export function signalRows(signals: readonly GoldSignal[], chartSec: number, history = true): GoldHudRow[] {
   if (chartSec > 15 * 60) return [{ name: "Signal", value: "Use 1M to 15M", tone: "muted" }];
   const latest = signals[signals.length - 1];
   const rows: GoldHudRow[] = [];
@@ -321,13 +337,24 @@ export function signalRows(signals: readonly GoldSignal[], chartSec: number): Go
   } else {
     rows.push({ name: "Signal", value: "Waiting for a kill zone sweep and CISD", tone: "muted" });
   }
+  const recent = lastResults(signals);
+  if (history && recent.length) {
+    const wins = recent.filter((signal) => signal.outcome === "tp").length;
+    rows.push({
+      name: `Last ${recent.length}`,
+      value: `${recent.map((signal) => signal.outcome.toUpperCase()).join(" · ")} · ${winRate(recent)}`,
+      tone: wins * 2 > recent.length ? "bull" : wins * 2 < recent.length ? "bear" : "muted",
+    });
+  }
+  const decided = signals.filter((signal) => signal.outcome === "tp" || signal.outcome === "sl");
   const closed = signals.filter((signal) => signal.outcome !== "open");
   if (closed.length) {
-    const wins = closed.filter((signal) => signal.r > 0).length;
     const total = closed.reduce((sum, signal) => sum + signal.r, 0);
+    const tps = decided.filter((signal) => signal.outcome === "tp").length;
+    const rate = decided.length ? ` · ${winRate(decided)}` : "";
     rows.push({
       name: "Record",
-      value: `${wins} won · ${closed.length - wins} lost · ${signed(total)} on loaded candles`,
+      value: `${tps} TP · ${decided.length - tps} SL${rate} · ${signed(total)}`,
       tone: total >= 0 ? "bull" : "bear",
     });
   }

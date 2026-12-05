@@ -36,6 +36,7 @@ export const GOLD_FORGE_DEFAULTS = {
   moduleArrays: true,
   moduleTime: true,
   moduleSignals: true,
+  signalHistory: true,
   maxRanges: 1,
   showChartTf: true,
   hideNested: false,
@@ -179,6 +180,12 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           id: "moduleSignals",
           name: "Signals (Long / Short · SL · TP)",
           defval: GOLD_FORGE_DEFAULTS.moduleSignals,
+          type: "bool",
+        },
+        {
+          id: "signalHistory",
+          name: "Last 3 results (TP / SL) and win rate",
+          defval: GOLD_FORGE_DEFAULTS.signalHistory,
           type: "bool",
         },
         {
