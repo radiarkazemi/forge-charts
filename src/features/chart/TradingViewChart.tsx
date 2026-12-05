@@ -11,7 +11,8 @@ import { useStore } from "@/shared/hooks/useStore";
 import type { HeaderToolbarApi } from "./header-toolbar";
 import { layoutSyncBus } from "./layout-sync";
 import { useChartAlertLines } from "./useChartAlertLines";
-import { useDealingRangesStudy } from "./useDealingRangesStudy";
+import { useDealingRangesStudy, useGoldForgeStudy } from "./useDealingRangesStudy";
+import { GoldForgeProfile } from "@/features/gold-forge/GoldForgeProfile";
 import { useSessionsStudy } from "./useSessionsStudy";
 import { useFractalTimeStudy } from "./useFractalTimeStudy";
 import { useSweepSetupStudy } from "./useSweepSetupStudy";
@@ -35,7 +36,7 @@ import { WatermarkOverlay } from "@/features/watermark/WatermarkOverlay";
 import { useWatermarkStudy } from "./useWatermarkStudy";
 import { publishChartSurface, readChartSurface } from "./chart-surface";
 import { useTradingViewWidget } from "./useTradingViewWidget";
-import { LocalSaveLoadAdapter } from "@/infrastructure/tradingview";
+import type { LocalSaveLoadAdapter } from "@/infrastructure/tradingview";
 interface TradingViewChartProps {
   readonly onCreateAlert: () => void;
   readonly onOpenProfile: () => void;
@@ -293,6 +294,7 @@ export function TradingViewChart({
   // Each pane paints against its own widget — required after Indicators migrate /
   // Indicators-sync clones studies onto secondaries (and avoids 4× primary work).
   useDealingRangesStudy(controller);
+  useGoldForgeStudy(controller, isPrimary);
   useStructureIntelligenceStudy(controller);
   useSessionsStudy(controller);
   useFractalTimeStudy(controller);
@@ -332,6 +334,7 @@ export function TradingViewChart({
 
       {/* Main candle countdown = TV native price-scale countdown (showCountdown).
           Do NOT mount blue overlay / HTF remain strip — they duplicate & bleed into OHLC. */}
+      {isPrimary ? <GoldForgeProfile /> : null}
       <SessionsDashboard />
       <FractalTimeDashboard />
       <SweepSetupPanel />

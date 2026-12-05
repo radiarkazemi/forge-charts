@@ -7,12 +7,18 @@
  *   EQ revisit → continuation higher.
  *
  * Default: range confirms when the second swing prints (no BOS wait).
+ * Borders are the wick high and wick low between those swings.
+ * The newest leg stays hidden while a later wick is still extending it.
  * Optional `requireBosConfirm` restores the older “break the 2nd extreme” gate.
+ * 4H, daily, and weekly use the broker session open when one is set.
  *
  * Paint: 0→0.5 green · 0.5→1 red · 0 / 0.5 / 1 levels (OTE optional).
+ * A solid 50% line starts at the first bar that comes back to equilibrium.
  */
 
-import { intervalSeconds } from "@/domain";
+import { intervalSeconds, type Bar } from "@/domain";
+import { aggregateSessionBars } from "@/infrastructure/market-data/broker-session";
+import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
 import {
   DEFAULT_STRUCTURE_SCALES,
   resolveStructureScales,
@@ -22,7 +28,6 @@ import {
   aggregateHtfBars,
   htfLabel,
   type DailyOpenMode,
-  type HtfBar,
   type HtfPreset,
 } from "@/features/htf-candles/runtime";
 import type {
@@ -96,6 +101,16 @@ export interface MultiTfDealingRangesOptions extends DealingRangesStyle {
   readonly slots: readonly DrHtfSlot[];
   readonly dailyOpenMode: DailyOpenMode;
   readonly timezoneOffset: number;
+  /**
+   * Broker session open (New York hour). Used only when `handbook` is on.
+   * The Dealing Ranges indicator leaves this unset and keeps its own candles.
+   */
+  readonly sessionOpenHour?: number | null;
+  /**
+   * Gold Forge dealing range. Wick borders, side-aware OTE, the 50% return
+   * line, and session candles. The Dealing Ranges indicator leaves this off.
+   */
+  readonly handbook?: boolean;
 }
 
 /** Defaults: chart TF on; HTF slots available but off until chosen. */
@@ -128,6 +143,8 @@ export const MULTI_TF_DR_DEFAULTS: MultiTfDealingRangesOptions = {
   slots: DEFAULT_DR_HTF_SLOTS,
   dailyOpenMode: "midnight",
   timezoneOffset: 0,
+  sessionOpenHour: null,
+  handbook: false,
   discountColor: "#089981",
   premiumColor: "#F23645",
   midColor: "#D1D4DC",
@@ -308,6 +325,40 @@ function alternateSwings(pivots: readonly SwingPivot[]): SwingPivot[] {
   return out;
 }
 
+/** Wick high and wick low between the two swings, inclusive. */
+function legWicks(
+  bars: readonly OrcaBar[],
+  firstBar: number,
+  secondBar: number,
+): { top: number; bot: number } {
+  const start = Math.min(firstBar, secondBar);
+  const end = Math.max(firstBar, secondBar);
+  let top = bars[start]!.high;
+  let bot = bars[start]!.low;
+  for (let i = start; i <= end; i += 1) {
+    top = Math.max(top, bars[i]!.high);
+    bot = Math.min(bot, bars[i]!.low);
+  }
+  return { top, bot };
+}
+
+/**
+ * The latest swing is still the running extreme when a later wick takes it out.
+ * That leg is not a dealing range yet.
+ */
+function extremeStillRunning(
+  bars: readonly OrcaBar[],
+  fromIndex: number,
+  side: 1 | -1,
+  price: number,
+): boolean {
+  for (let i = fromIndex + 1; i < bars.length; i += 1) {
+    if (side === -1 && bars[i]!.low < price) return true;
+    if (side === 1 && bars[i]!.high > price) return true;
+  }
+  return false;
+}
+
 function makeRange(
   side: 1 | -1,
   firstPrice: number,
@@ -316,20 +367,26 @@ function makeRange(
   secondBar: number,
   bars: readonly OrcaBar[],
   confirmBar: number,
+  handbook: boolean,
 ): ConfirmedDealingRange {
-  const topP = Math.max(firstPrice, secondPrice);
-  const botP = Math.min(firstPrice, secondPrice);
+  const wick = handbook ? legWicks(bars, firstBar, secondBar) : null;
+  const topP = wick ? wick.top : Math.max(firstPrice, secondPrice);
+  const botP = wick ? wick.bot : Math.min(firstPrice, secondPrice);
   const mid = (topP + botP) / 2;
   const rng = topP - botP;
+  const bullish = side === 1;
   const earlierBar = Math.min(firstBar, secondBar);
+  // Handbook: bullish OTE in discount, bearish OTE in premium.
+  // The Dealing Ranges indicator keeps both measured down from the high.
+  const oteFromHigh = !handbook || bullish;
   return {
-    bullish: side === 1,
-    name: side === 1 ? "Bullish DR" : "Bearish DR",
+    bullish,
+    name: bullish ? "Bullish DR" : "Bearish DR",
     top: topP,
     bot: botP,
     mid,
-    ote618: topP - rng * 0.618,
-    ote786: topP - rng * 0.786,
+    ote618: oteFromHigh ? topP - rng * 0.618 : botP + rng * 0.618,
+    ote786: oteFromHigh ? topP - rng * 0.786 : botP + rng * 0.786,
     t0: bars[earlierBar]!.time,
     t1: bars[confirmBar]!.time,
     confirmBar,
@@ -347,6 +404,7 @@ export function computeIctConfirmedRangesAtScale(
     | "breakOnWick"
     | "minRangePct"
     | "requireBosConfirm"
+    | "handbook"
   >,
   left: number,
   right: number,
@@ -381,6 +439,7 @@ export function computeIctConfirmedRangesAtScale(
         pending.secondBar,
         bars,
         confirmBar,
+        opts.handbook === true,
       ),
     );
     pending = null;
@@ -415,6 +474,14 @@ export function computeIctConfirmedRangesAtScale(
     if (!leg) continue;
 
     if (!opts.requireBosConfirm) {
+      // Handbook only: the newest leg stays hidden while a later wick still extends it.
+      if (
+        opts.handbook === true &&
+        s === swings.length - 1 &&
+        extremeStillRunning(bars, leg.secondBar, leg.side, leg.secondPrice)
+      ) {
+        continue;
+      }
       pending = leg;
       confirmNow(b.index);
       continue;
@@ -502,6 +569,7 @@ export function computeIctConfirmedRanges(
     | "requireBosConfirm"
     | "smartScales"
     | "scalesText"
+    | "handbook"
   > & { readonly hideNested?: boolean },
   nowSec = Math.floor(Date.now() / 1000),
 ): ConfirmedDealingRange[] {
@@ -546,8 +614,42 @@ export function computeIctConfirmedRanges(
     .sort((a, b) => a.t1 - b.t1);
 
   const maxN = Math.max(1, Math.min(20, Math.floor(opts.maxRanges)));
+  if (opts.handbook === true) {
+    // Drop boxes inside a larger range first, then keep the newest survivors.
+    completed = filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
+    return completed.slice(-maxN);
+  }
   completed = completed.slice(-maxN);
   return filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
+}
+
+/** Gold line at equilibrium, drawn from the candle that came back to 50%. */
+const EQ_RETURN_COLOR = "#F5C451";
+
+/**
+ * First bar after the range is complete that trades the 50% level.
+ * The impulse from one extreme to the other crosses 50% and is not a return.
+ * A later bar that reaches it is the place price can reject and go back.
+ */
+export function equilibriumReturnTime(
+  bars: readonly OrcaBar[],
+  dr: Pick<ConfirmedDealingRange, "t1" | "mid">,
+): number | null {
+  const mid = dr.mid;
+  if (!Number.isFinite(mid)) return null;
+  let prevSide: -1 | 0 | 1 = 0;
+  for (const bar of bars) {
+    if (bar.time <= dr.t1) {
+      if (bar.close > mid) prevSide = 1;
+      else if (bar.close < mid) prevSide = -1;
+      continue;
+    }
+    if (bar.low <= mid && bar.high >= mid) return bar.time;
+    const side: -1 | 0 | 1 = bar.close > mid ? 1 : bar.close < mid ? -1 : 0;
+    if (side !== 0 && prevSide !== 0 && side !== prevSide) return bar.time;
+    if (side !== 0) prevSide = side;
+  }
+  return null;
 }
 
 /**
@@ -555,11 +657,12 @@ export function computeIctConfirmedRanges(
  *   • 0 → 0.5 (bot → mid) = green
  *   • 0.5 → 1 (mid → top) = red
  *   • levels drawn: 0 / 0.5 / 1 only (fibs optional)
+ *   • solid 50% line from the first return to equilibrium
  */
 export function dealingRangeHalfCmds(
   dr: ConfirmedDealingRange,
   style: DealingRangesStyle,
-  opts: { readonly tEnd: number; readonly tfLabel: string },
+  opts: { readonly tEnd: number; readonly tfLabel: string; readonly bars?: readonly OrcaBar[] },
 ): DrawCmd[] {
   const discount = normalizeHex(style.discountColor, MULTI_TF_DR_DEFAULTS.discountColor);
   const premium = normalizeHex(style.premiumColor, MULTI_TF_DR_DEFAULTS.premiumColor);
@@ -631,6 +734,24 @@ export function dealingRangeHalfCmds(
     });
   }
 
+  const returnedAt = opts.bars ? equilibriumReturnTime(opts.bars, dr) : null;
+  if (returnedAt != null) {
+    const span = Math.max(60, dr.t1 - dr.t0);
+    const right = Math.max(t2, returnedAt + Math.floor(span * 0.2));
+    cmds.push({
+      kind: "line",
+      t1: returnedAt,
+      p1: dr.mid,
+      t2: right,
+      p2: dr.mid,
+      color: EQ_RETURN_COLOR,
+      width: 2,
+      style: "solid",
+      text: level("50%"),
+      hAlign: "left",
+    });
+  }
+
   if (style.showZeroOne) {
     cmds.push({
       kind: "line",
@@ -673,6 +794,149 @@ export function dealingRangeHalfCmds(
   return cmds;
 }
 
+function toMarketBar(bar: OrcaBar): Bar {
+  return {
+    time: bar.time,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    volume: bar.volume ?? 0,
+  };
+}
+
+function fromMarketBar(bar: Bar): OrcaBar {
+  return {
+    time: bar.time,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    volume: bar.volume,
+  };
+}
+
+/** Clock-aligned rollup. The parent time is the bucket open, not the first child. */
+function rollClockBars(bars: readonly OrcaBar[], stepSec: number): OrcaBar[] {
+  const out: OrcaBar[] = [];
+  let cur: OrcaBar | null = null;
+  let bucket = -1;
+  for (const bar of bars) {
+    const start = Math.floor(bar.time / stepSec) * stepSec;
+    if (!cur || start !== bucket) {
+      if (cur) out.push(cur);
+      bucket = start;
+      cur = { ...bar, time: start, volume: bar.volume ?? 0 };
+    } else {
+      cur = {
+        time: start,
+        open: cur.open,
+        high: Math.max(cur.high, bar.high),
+        low: Math.min(cur.low, bar.low),
+        close: bar.close,
+        volume: (cur.volume ?? 0) + (bar.volume ?? 0),
+      };
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** One candle per New York session day. Parent time is the session open. */
+function rollSessionDaily(bars: readonly OrcaBar[], openHour: number): OrcaBar[] {
+  const out: OrcaBar[] = [];
+  let cur: OrcaBar | null = null;
+  let bucket = -1;
+  for (const bar of bars) {
+    const start = alignFxSessionDailyTime(bar.time, openHour);
+    if (!cur || start !== bucket) {
+      if (cur) out.push(cur);
+      bucket = start;
+      cur = { ...bar, time: start, volume: bar.volume ?? 0 };
+    } else {
+      cur = {
+        time: start,
+        open: cur.open,
+        high: Math.max(cur.high, bar.high),
+        low: Math.min(cur.low, bar.low),
+        close: bar.close,
+        volume: (cur.volume ?? 0) + (bar.volume ?? 0),
+      };
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function nyWeekday(timeSec: number): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+  }).format(new Date(timeSec * 1000));
+}
+
+/** FX week opens on the Sunday session. */
+function sessionWeekOpen(timeSec: number, openHour: number): number {
+  let day = alignFxSessionDailyTime(timeSec, openHour);
+  for (let i = 0; i < 7; i += 1) {
+    if (nyWeekday(day) === "Sun") return day;
+    day = alignFxSessionDailyTime(day - 12 * 3600, openHour);
+  }
+  return alignFxSessionDailyTime(timeSec, openHour);
+}
+
+function rollSessionWeek(bars: readonly OrcaBar[], openHour: number): OrcaBar[] {
+  const out: OrcaBar[] = [];
+  let cur: OrcaBar | null = null;
+  let bucket = -1;
+  for (const bar of bars) {
+    const start = sessionWeekOpen(bar.time, openHour);
+    if (!cur || start !== bucket) {
+      if (cur) out.push(cur);
+      bucket = start;
+      cur = { ...bar, time: start, volume: bar.volume ?? 0 };
+    } else {
+      cur = {
+        time: start,
+        open: cur.open,
+        high: Math.max(cur.high, bar.high),
+        low: Math.min(cur.low, bar.low),
+        close: bar.close,
+        volume: (cur.volume ?? 0) + (bar.volume ?? 0),
+      };
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * Higher-timeframe candles for a dealing range.
+ * 15m and 1H stay on the clock. 4H, daily, and weekly use the broker session
+ * when the symbol has one, so the range borders match the chart candles.
+ */
+function rollDealingBars(
+  bars: readonly OrcaBar[],
+  htf: DrHtfPreset,
+  opts: MultiTfDealingRangesOptions,
+): OrcaBar[] {
+  const hour = opts.sessionOpenHour;
+  if (hour != null && htf === "240") {
+    return aggregateSessionBars(bars.map(toMarketBar), 4 * 3600, hour).map(fromMarketBar);
+  }
+  if (hour != null && htf === "1D") return rollSessionDaily(bars, hour);
+  if (hour != null && htf === "1W") return rollSessionWeek(bars, hour);
+  if (htf === "1M") {
+    return aggregateHtfBars(
+      bars.map((bar) => ({ ...toMarketBar(bar) })),
+      "1M",
+      opts.dailyOpenMode,
+      opts.timezoneOffset,
+    ).map((bar) => fromMarketBar(bar));
+  }
+  return rollClockBars(bars, htfSeconds(htf));
+}
+
 /**
  * Detect ICT DRs on the chart TF and enabled higher TFs; paint green/red halves.
  */
@@ -686,25 +950,27 @@ export function computeMultiTfDealingRanges(
   const lastT = chartBars[chartBars.length - 1]!.time;
   const cmds: DrawCmd[] = [];
 
-  const pushRanges = (ranges: readonly ConfirmedDealingRange[], tfLabel: string) => {
+  const handbook = opts.handbook === true;
+  const pushRanges = (
+    ranges: readonly ConfirmedDealingRange[],
+    tfLabel: string,
+    source: readonly OrcaBar[],
+  ) => {
     for (const dr of ranges) {
       const end = opts.extendToLast ? lastT : Math.max(dr.t1, dr.t0 + 1);
-      cmds.push(...dealingRangeHalfCmds(dr, opts, { tEnd: end, tfLabel }));
+      cmds.push(
+        ...dealingRangeHalfCmds(dr, opts, {
+          tEnd: end,
+          tfLabel,
+          bars: handbook ? source : undefined,
+        }),
+      );
     }
   };
 
   if (opts.showChartTf) {
-    pushRanges(computeIctConfirmedRanges(chartBars, opts), chartTfLabel(chartInterval));
+    pushRanges(computeIctConfirmedRanges(chartBars, opts), chartTfLabel(chartInterval), chartBars);
   }
-
-  const asHtf: HtfBar[] = chartBars.map((b) => ({
-    time: b.time,
-    open: b.open,
-    high: b.high,
-    low: b.low,
-    close: b.close,
-    volume: b.volume ?? 0,
-  }));
 
   const seen = new Set<number>();
   if (opts.showChartTf) seen.add(chartSec);
@@ -716,22 +982,16 @@ export function computeMultiTfDealingRanges(
     if (seen.has(sec)) continue;
     seen.add(sec);
 
-    const htfBars = aggregateHtfBars(
-      asHtf,
-      slot.htf,
-      opts.dailyOpenMode,
-      opts.timezoneOffset,
-    );
-    if (htfBars.length < 20) continue;
-    const orcaBars: OrcaBar[] = htfBars.map((b) => ({
-      time: b.time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-      volume: b.volume,
-    }));
-    pushRanges(computeIctConfirmedRanges(orcaBars, opts), htfLabel(slot.htf));
+    const orcaBars = handbook
+      ? rollDealingBars(chartBars, slot.htf, opts)
+      : aggregateHtfBars(
+          chartBars.map((bar) => ({ ...toMarketBar(bar) })),
+          slot.htf,
+          opts.dailyOpenMode,
+          opts.timezoneOffset,
+        ).map((bar) => fromMarketBar(bar));
+    if (orcaBars.length < 20) continue;
+    pushRanges(computeIctConfirmedRanges(orcaBars, opts), htfLabel(slot.htf), orcaBars);
   }
 
   return cmds;

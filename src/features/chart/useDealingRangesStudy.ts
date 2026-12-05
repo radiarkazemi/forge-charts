@@ -7,11 +7,36 @@
  */
 
 import { useEffect, useRef } from "react";
+import { useServices } from "@/app/use-services";
 import type { ChartController } from "./chart-controller";
 import { useBoundChartState } from "./study-controller-bind";
-import type { EntityId } from "@/infrastructure/tradingview";
-import { paintOrcaOnChart, type DrawCmd } from "@/features/pine/orca-runtime";
+import type { EntityId, TradingViewDatafeed } from "@/infrastructure/tradingview";
+import { paintOrcaOnChart, type DrawCmd, type OrcaBar } from "@/features/pine/orca-runtime";
+import { paintSessionsOnChart } from "@/features/sessions/runtime";
+import { publishGoldHud } from "@/features/gold-forge/hud";
+import { detectGoldSignals, signalDrawCmds, signalRows } from "@/features/gold-forge/signals";
+import {
+  alignmentRow,
+  goldFractalFrames,
+  goldTimeDrawCmds,
+  goldTimeRows,
+  profileTimeline,
+  type FractalFrame,
+  type GoldHudRow,
+  type ProfileTimeline,
+} from "@/features/gold-forge/time";
+import { intervalSeconds } from "@/domain";
+import { arrayDrawCmds, detectGoldArrays, goldFlowFrom, publishGoldFlow } from "@/features/gold-forge/arrays";
+import { detectGoldLiquidity, liquidityDrawCmds } from "@/features/gold-forge/liquidity";
+import {
+  detectGoldStructure,
+  goldStructurePivot,
+  publishGoldProfile,
+  structureDrawCmds,
+} from "@/features/gold-forge/structure";
 import { computeMultiTfDealingRanges, MULTI_TF_DR_DEFAULTS, type MultiTfDealingRangesOptions } from "@/features/dealing-ranges/runtime";
+import { brokerIntradayOpenHour } from "@/infrastructure/market-data/broker-session";
+import { GOLD_FORGE_DEFAULTS, GOLD_FORGE_STUDY_NAME, goldForgeOptionsFromMap } from "./gold-forge-indicator";
 import {
   DEALING_RANGES_DEFAULTS,
   DR_STYLE_DISCOUNT,
@@ -38,6 +63,53 @@ const PRESENCE_POLL_MS = STUDY_PRESENCE_POLL_MS;
 const MAX_PAINT_CMDS = 220;
 /** Ignore study_event feedback while shapes are created/removed. */
 const PAINT_MUTE_MS = STUDY_PAINT_MUTE_MS;
+/** Gold Forge rereads the chart this often so a new signal shows without a study edit. */
+const GOLD_LIVE_MS = 30_000;
+const FRAME_TTL_MS = 60_000;
+/** Chart-timeframe history for the last three results; the chart itself keeps about 1,200 candles. */
+const SIGNAL_HISTORY_BARS = 5_000;
+
+const frameCache = new Map<string, { at: number; bars: OrcaBar[] }>();
+const frameInflight = new Map<string, Promise<OrcaBar[]>>();
+
+/** ITF / HTF candles from the datafeed; the chart only holds the execution timeframe. */
+function loadFrameBars(
+  datafeed: TradingViewDatafeed,
+  symbol: string,
+  frame: FractalFrame,
+  count = frame.sec >= 86_400 ? 200 : 500,
+): Promise<OrcaBar[]> {
+  const key = `${symbol}|${frame.resolution}|${count}`;
+  const hit = frameCache.get(key);
+  const ttl = count > 1_000 ? 5 * FRAME_TTL_MS : FRAME_TTL_MS;
+  if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.bars);
+  const running = frameInflight.get(key);
+  if (running) return running;
+  const job = datafeed
+    .fetchStudyHistory(symbol, frame.resolution, count)
+    .then((rows) => {
+      const bars = rows.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
+      if (bars.length) frameCache.set(key, { at: Date.now(), bars });
+      return bars.length ? bars : (hit?.bars ?? []);
+    })
+    .catch(() => hit?.bars ?? [])
+    .finally(() => frameInflight.delete(key));
+  frameInflight.set(key, job);
+  return job;
+}
+
+/** Chart candles win over the datafeed copy, so the live candle is the chart's. */
+function mergeBars(older: readonly OrcaBar[], chartBars: readonly OrcaBar[]): OrcaBar[] {
+  if (older.length === 0) return [...chartBars];
+  const byTime = new Map<number, OrcaBar>();
+  for (const bar of older) byTime.set(bar.time, bar);
+  for (const bar of chartBars) byTime.set(bar.time, bar);
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
+}
+
+function timelineOf(bars: readonly OrcaBar[], frame: FractalFrame): ProfileTimeline | null {
+  return bars.length > 20 ? profileTimeline(bars, frame.sec, frame.resolution) : null;
+}
 
 function fingerprintCmds(cmds: readonly DrawCmd[]): string {
   if (cmds.length === 0) return "empty";
@@ -48,12 +120,78 @@ function fingerprintCmds(cmds: readonly DrawCmd[]): string {
   return `${cmds.length}|${[...head, ...tail].map(part).join(";")}`;
 }
 
-function defaultOpts(): MultiTfDealingRangesOptions {
-  return { ...MULTI_TF_DR_DEFAULTS };
+interface RangeStudySpec {
+  readonly match: (label: string) => boolean;
+  readonly defaults: Record<string, string | number | boolean>;
+  readonly optionsFromMap: (map: Map<string, unknown>) => MultiTfDealingRangesOptions;
+  readonly logTag: string;
+  /** BOS, MSS, false MSS, and the Market Profile row. */
+  readonly structure?: boolean;
+  /** Align 4H and daily ranges to the broker session. Gold Forge only. */
+  readonly sessionCandles?: boolean;
+  /** Resting daily and 4H liquidity, plus the latest sweep. Gold Forge only. */
+  readonly liquidity?: boolean;
+  /** Fair value gap, inversion, balanced price range, and order block. */
+  readonly arrays?: boolean;
+  /** Handbook sessions, macros, cycle, and HTF / ITF / LTF alignment. */
+  readonly time?: boolean;
+  /** Long / short positions from the other modules. */
+  readonly signals?: boolean;
+}
+
+const DEALING_SPEC: RangeStudySpec = {
+  match: (label) => /dealing\s*ranges/i.test(label) || /DealingRanges@/i.test(label),
+  defaults: DEALING_RANGES_DEFAULTS as unknown as Record<string, string | number | boolean>,
+  optionsFromMap: dealingRangesOptionsFromMap,
+  logTag: "forge-dr",
+};
+
+const GOLD_FORGE_SPEC: RangeStudySpec = {
+  match: (label) => label.toLowerCase().includes(GOLD_FORGE_STUDY_NAME.toLowerCase()) || /GoldForge@/i.test(label),
+  defaults: GOLD_FORGE_DEFAULTS as unknown as Record<string, string | number | boolean>,
+  optionsFromMap: goldForgeOptionsFromMap,
+  logTag: "gold-forge",
+  structure: true,
+  sessionCandles: true,
+  liquidity: true,
+  arrays: true,
+  time: true,
+  signals: true,
+};
+
+function clearGoldHud(): void {
+  publishGoldProfile(null);
+  publishGoldFlow(null);
+  publishGoldHud(null);
+}
+
+function chartSessionOpenHour(widget: {
+  activeChart?: () => { symbolExt?: () => { exchange?: string; ticker?: string; name?: string } } | null;
+}): number | null {
+  try {
+    const ext = widget.activeChart?.()?.symbolExt?.();
+    if (!ext) return null;
+    return brokerIntradayOpenHour(String(ext.exchange ?? ""), String(ext.ticker || ext.name || ""));
+  } catch {
+    return null;
+  }
 }
 
 export function useDealingRangesStudy(chart: ChartController | null): void {
+  useRangeStudy(chart, DEALING_SPEC);
+}
+
+export function useGoldForgeStudy(chart: ChartController | null, publishProfile = false): void {
+  useRangeStudy(chart, GOLD_FORGE_SPEC, publishProfile);
+}
+
+function useRangeStudy(
+  chart: ChartController | null,
+  spec: RangeStudySpec,
+  publishProfile = false,
+): void {
   const { ready, symbol, interval } = useBoundChartState(chart);
+  const { datafeed } = useServices();
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -91,6 +229,20 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
       }
     };
 
+    const moduleOn = (
+      studyApi: { getInputValues?: () => Array<{ id?: string; value?: unknown }> } | null,
+      inputId: string,
+    ): boolean => {
+      try {
+        const values = studyApi?.getInputValues?.() ?? [];
+        const found = values.find((item) => String(item.id) === inputId);
+        if (!found) return true;
+        return found.value !== false;
+      } catch {
+        return true;
+      }
+    };
+
     const readOptions = (studyId: EntityId): MultiTfDealingRangesOptions | null => {
       try {
         const api = widget.activeChart()?.getStudyById(studyId);
@@ -101,10 +253,10 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           map.set(String(item.id), item.value);
         }
         // Legacy studies may lack new keys — merge with defaults via map reader.
-        for (const [k, v] of Object.entries(DEALING_RANGES_DEFAULTS)) {
+        for (const [k, v] of Object.entries(spec.defaults)) {
           if (!map.has(k)) map.set(k, v);
         }
-        const base = dealingRangesOptionsFromMap(map);
+        const base = spec.optionsFromMap(map);
 
         const premium = readStylePlot(api, DR_STYLE_PREMIUM, {
           color: DR_STYLE_FALLBACK.premiumColor,
@@ -183,7 +335,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         return studies
           .filter((s: { name?: string; id?: string | EntityId }) => {
             const name = `${s.name ?? ""} ${s.id ?? ""}`;
-            return /dealing\s*ranges/i.test(name) || /DealingRanges@/i.test(name);
+            return spec.match(name);
           })
           .map((s: { id?: string | EntityId }) => s.id as EntityId);
       } catch {
@@ -191,7 +343,8 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
       }
     };
 
-    const repaint = async (force = false) => {
+    /** `live` rereads the candles but repaints only when the drawings changed. */
+    const repaint = async (force: boolean | "live" = false) => {
       if (cancelled) return;
       if (busyRef.current) {
         pendingRef.current = true;
@@ -204,6 +357,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         clearDrawings();
         lastKeyRef.current = "";
         lastFpRef.current = "";
+        if (spec.structure && publishProfile) clearGoldHud();
         return;
       }
 
@@ -214,11 +368,15 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         clearDrawings();
         lastKeyRef.current = `hidden:${symbol}:${interval}`;
         lastFpRef.current = "";
+        if (spec.structure && publishProfile) clearGoldHud();
         return;
       }
-      const opts = readOptions(studyId) ?? defaultOpts();
+      const read = readOptions(studyId) ?? spec.optionsFromMap(new Map(Object.entries(spec.defaults)));
+      const opts = spec.sessionCandles
+        ? { ...read, sessionOpenHour: chartSessionOpenHour(widget) }
+        : read;
       const key = JSON.stringify({ symbol, interval, opts, studies: studyIds });
-      if (!force && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
+      if (force === false && key === lastKeyRef.current && entityIdsRef.current.length > 0) {
         return;
       }
 
@@ -228,7 +386,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         const api = widget.activeChart();
         if (!api) return;
 
-        let bars = await exportChartBarsCached(api, MAX_BARS);
+        const bars = await exportChartBarsCached(api, MAX_BARS);
         if (cancelled || myGen !== genRef.current) return;
         if (bars.length < 20) {
           if (entityIdsRef.current.length === 0) {
@@ -238,20 +396,125 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         }
 
         const cmds = computeMultiTfDealingRanges(bars, String(interval), opts);
-        const fp = fingerprintCmds(cmds);
-        if (!force && fp === lastFpRef.current && lastKeyRef.current === key) {
+        const structureOn = spec.structure === true && moduleOn(studyApi, "moduleStructure");
+        const liquidityOn = spec.liquidity === true && moduleOn(studyApi, "moduleLiquidity");
+        const arraysOn = spec.arrays === true && moduleOn(studyApi, "moduleArrays");
+        const structure = structureOn || liquidityOn
+          ? detectGoldStructure(bars, goldStructurePivot(String(interval)))
+          : null;
+        if (spec.structure && publishProfile) {
+          publishGoldProfile(
+            structureOn && structure?.profile
+              ? { profile: structure.profile, interval: String(interval) }
+              : null,
+          );
+        }
+        const structCmds = structureOn && structure ? structureDrawCmds(structure.events) : [];
+        const liquidity = liquidityOn
+          ? detectGoldLiquidity(
+              bars,
+              String(interval),
+              opts.sessionOpenHour ?? null,
+              structure?.profile ?? null,
+            )
+          : null;
+        const liqCmds = liquidity
+          ? liquidityDrawCmds(liquidity, bars[bars.length - 1]!.time, intervalSeconds(String(interval)))
+          : [];
+        const arrays = arraysOn ? detectGoldArrays(bars, String(interval)) : null;
+        if (spec.arrays && publishProfile) publishGoldFlow(arrays ? goldFlowFrom(arrays) : null);
+        const arrayCmds = arrays ? arrayDrawCmds(arrays, bars[bars.length - 1]!.time) : [];
+        const chartSec = intervalSeconds(String(interval));
+        const timeOn = spec.time === true && moduleOn(studyApi, "moduleTime");
+        const signalsOn = spec.signals === true && moduleOn(studyApi, "moduleSignals");
+        const historyOn = signalsOn && moduleOn(studyApi, "signalHistory");
+        const frames = timeOn || signalsOn ? goldFractalFrames(chartSec) : null;
+        const [itfBars, htfBars, olderBars] = frames
+          ? await Promise.all([
+              loadFrameBars(datafeed, symbol, frames.itf),
+              loadFrameBars(datafeed, symbol, frames.htf),
+              historyOn
+                ? loadFrameBars(
+                    datafeed,
+                    symbol,
+                    { resolution: String(interval), label: String(interval), sec: chartSec },
+                    SIGNAL_HISTORY_BARS,
+                  )
+                : Promise.resolve([] as OrcaBar[]),
+            ])
+          : [[], [], []];
+        if (cancelled || myGen !== genRef.current) return;
+        const itf = frames ? timelineOf(itfBars, frames.itf) : null;
+        const htf = frames ? timelineOf(htfBars, frames.htf) : null;
+        const timeCmds = timeOn ? goldTimeDrawCmds(bars, chartSec) : [];
+        const signals = signalsOn
+          ? detectGoldSignals(historyOn ? mergeBars(olderBars, bars) : bars, String(interval), { chartSec, itf, htf })
+          : [];
+        const signalCmds = signalsOn ? signalDrawCmds(signals, historyOn) : [];
+        if ((spec.time || spec.signals) && publishProfile) {
+          const rows: GoldHudRow[] = [];
+          if (timeOn) {
+            rows.push(...goldTimeRows(bars, chartSec));
+            if (frames) {
+              rows.push(alignmentRow(frames, chartSec, {
+                htf: htf?.last ?? null,
+                itf: itf?.last ?? null,
+                ltf: structure?.profile ?? detectGoldStructure(bars, goldStructurePivot(String(interval))).profile,
+              }));
+            }
+          }
+          if (signalsOn) rows.push(...signalRows(signals, chartSec, historyOn));
+          publishGoldHud(rows.length ? { rows } : null);
+        }
+        const lastStruct = structCmds[structCmds.length - 1];
+        const lastLiq = liqCmds[liqCmds.length - 1];
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}|${fingerprintCmds(timeCmds)}|${signalCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
+        if (force !== true && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
         if (cancelled || myGen !== genRef.current) return;
 
         mutePaintEvents();
-        const ids =
+        const rangeIds =
           cmds.length === 0
             ? ([] as EntityId[])
             : await paintOrcaOnChart(api, cmds, {
                 ownerStudyId: studyId,
                 maxCmds: MAX_PAINT_CMDS,
               });
+        const structIds =
+          structCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, structCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 80,
+              });
+        const liqIds =
+          liqCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, liqCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 24,
+              });
+        const arrayIds =
+          arrayCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, arrayCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 24,
+              });
+        const timeIds =
+          timeCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintSessionsOnChart(api, timeCmds, { ownerStudyId: studyId, maxDrawings: 120 });
+        const signalIds =
+          signalCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, signalCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 20,
+              });
+        const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds, ...timeIds, ...signalIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {
@@ -277,14 +540,14 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           }
         }
         console.info(
-          `[forge-dr] painted ${ids.length} shapes from ${bars.length} bars (cmds=${cmds.length})`,
+          `[${spec.logTag}] painted ${ids.length} shapes from ${bars.length} bars (cmds=${cmds.length})`,
           cmds[0]
             ? `first=${cmds[0].kind}@${cmds[0].t1}/${cmds[0].p1}->${cmds[0].t2}/${cmds[0].p2}`
             : "none",
           `bars=${bars[0]?.time}..${bars[bars.length - 1]?.time}`,
         );
       } catch (err) {
-        console.warn("[forge-dr] paint failed", err);
+        console.warn(`[${spec.logTag}] paint failed`, err);
       } finally {
         busyRef.current = false;
         if (!cancelled && pendingRef.current) {
@@ -315,6 +578,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
+          if (spec.structure && publishProfile) clearGoldHud();
           return;
         }
       }
@@ -350,6 +614,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
           clearDrawings();
           lastKeyRef.current = "";
           lastFpRef.current = "";
+          if (spec.structure && publishProfile) clearGoldHud();
         }
         return;
       }
@@ -361,6 +626,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
             clearDrawings();
             lastKeyRef.current = "hidden:presence";
             lastFpRef.current = "";
+            if (spec.structure && publishProfile) clearGoldHud();
           }
           return;
         }
@@ -371,6 +637,12 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
         void repaint(false);
       }
     }, PRESENCE_POLL_MS);
+    const live = spec.signals || spec.time
+      ? window.setInterval(() => {
+          if (cancelled || busyRef.current || !lastKeyRef.current || String(lastKeyRef.current).startsWith("hidden:")) return;
+          void repaint("live");
+        }, GOLD_LIVE_MS)
+      : undefined;
 
     try {
       widget.subscribe("study_event", onStudyEvent as never);
@@ -385,6 +657,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
       window.clearTimeout(studyTimer);
       window.clearTimeout(kickoffTimer);
       window.clearInterval(poll);
+      if (live !== undefined) window.clearInterval(live);
       try {
         widget.unsubscribe("study_event", onStudyEvent as never);
         widget.unsubscribe("study_properties_changed", onStudyProperties as never);
@@ -394,6 +667,7 @@ export function useDealingRangesStudy(chart: ChartController | null): void {
       clearDrawings();
       lastKeyRef.current = "";
       lastFpRef.current = "";
+      if (spec.structure && publishProfile) clearGoldHud();
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, interval, spec, publishProfile, datafeed]);
 }
