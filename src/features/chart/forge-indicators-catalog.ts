@@ -655,8 +655,11 @@ export const ALL_INDICATORS: readonly ForgeIndicatorEntry[] = [
 /** Williams Fractals and Zigzag stay on the product chart. */
 const SHARED_STUDY_IDS = new Set(["builtin-williams-fractal", "builtin-zigzag"]);
 
+/** Watermark and Forge Sessions are on the product chart. The other VIP studies stay on dev and team. */
+const PRODUCT_STUDY_IDS = new Set(["forge-watermark", "forge-sessions"]);
+
 const VIP_KEYS = new Set(
-  FORGE_INDICATORS.filter((entry) => !SHARED_STUDY_IDS.has(entry.id)).flatMap((entry) => [
+  FORGE_INDICATORS.filter((entry) => !SHARED_STUDY_IDS.has(entry.id) && !PRODUCT_STUDY_IDS.has(entry.id)).flatMap((entry) => [
     entry.id.toLowerCase(),
     entry.name.toLowerCase(),
     entry.studyId.toLowerCase(),
@@ -666,6 +669,7 @@ const VIP_KEYS = new Set(
 VIP_KEYS.add("fractal time alignment");
 
 const PINNED_FAVORITES = [WILLIAMS_FRACTALS_STUDY_NAME, ZIGZAG_STUDY_NAME];
+const PRODUCT_FAVORITES = [WATERMARK_STUDY_NAME, SESSIONS_STUDY_NAME];
 
 /** True for a Forge VIP study name, catalog id, or metainfo id. */
 export function isVipForgeIndicator(name: string): boolean {
@@ -685,17 +689,18 @@ export function studyIdForName(name: string): string {
   return entry?.studyId ?? name;
 }
 
-/** Product charts have no Forge VIP studies. Dev and team keep the full set. */
+/** Product charts keep Watermark, Forge Sessions, Williams Fractals, and Zigzag. Dev and team keep the full set. */
 export function indicatorsForThisSite(): readonly ForgeIndicatorEntry[] {
   if (isDevSite()) return ALL_INDICATORS;
-  return ALL_INDICATORS.filter((entry) => entry.section !== "forge" || SHARED_STUDY_IDS.has(entry.id)).map(
-    (entry) => (SHARED_STUDY_IDS.has(entry.id) ? { ...entry, section: "builtin" as const } : entry),
-  );
+  return ALL_INDICATORS.filter(
+    (entry) => entry.section !== "forge" || SHARED_STUDY_IDS.has(entry.id) || PRODUCT_STUDY_IDS.has(entry.id),
+  ).map((entry) => (SHARED_STUDY_IDS.has(entry.id) ? { ...entry, section: "builtin" as const } : entry));
 }
 
 export function favoritesForThisSite(names: readonly string[]): string[] {
   const kept = isDevSite() ? [...names] : names.filter((name) => !isVipForgeIndicator(name));
-  for (const name of [...PINNED_FAVORITES].reverse()) {
+  const pinned = isDevSite() ? PINNED_FAVORITES : [...PINNED_FAVORITES, ...PRODUCT_FAVORITES];
+  for (const name of [...pinned].reverse()) {
     const index = kept.findIndex((item) => item.toLowerCase() === name.toLowerCase());
     if (index >= 0) kept.splice(index, 1);
     kept.unshift(name);

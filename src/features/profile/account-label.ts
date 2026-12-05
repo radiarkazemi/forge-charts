@@ -47,7 +47,11 @@ export function menuAccountLabel(
   const owner = account.userId === "owner-radiarkazemi" || /radiarkazemi/i.test(account.username);
 
   let displayName = sessionName;
-  if (belongs && storedName) displayName = storedName;
+  // A name the person typed stays, even when the stored username was cut short.
+  // Radiar and the other copied placeholders do not.
+  const chosen = storedName && !isPlaceholderAccountName(storedName);
+  if (chosen) displayName = storedName;
+  else if (belongs && storedName) displayName = storedName;
   else if (!owner && /^radiar$/i.test(sessionName)) {
     const local = localPart(account.username);
     if (safety && !isPlaceholderAccountName(safety)) displayName = safety;

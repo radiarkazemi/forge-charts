@@ -14,6 +14,8 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import { useTheme } from "@mui/material/styles";
 import { useServices } from "@/app/use-services";
 import { AVATAR_COLORS, activeProfile, type UserProfile } from "@/application";
+import { AuthService } from "@/features/auth";
+import { LocalStorageAdapter } from "@/infrastructure";
 import { useStore } from "@/shared/hooks/useStore";
 
 interface ProfileDialogProps {
@@ -47,14 +49,21 @@ function ProfileDialogBody({ onClose }: { readonly onClose: () => void }) {
       editing.avatarInitial.trim() ||
       editing.displayName.trim().slice(0, 1).toUpperCase() ||
       "F";
+    const displayName = editing.displayName.trim() || active.displayName || "Trader";
     settings.upsertProfile({
       ...active,
-      displayName: editing.displayName.trim() || active.displayName || "Trader",
+      displayName,
       // Username stays bound to the signed-in account handle from auth (scoped settings).
       username: active.username,
       avatarInitial: initial.slice(0, 2).toUpperCase(),
       avatarColor: editing.avatarColor || active.avatarColor,
     });
+    // The account menu and the next sign-in read this name from the session.
+    try {
+      new AuthService(new LocalStorageAdapter()).adoptSharedName(displayName);
+    } catch {
+      /* private mode — the chart profile still has the name */
+    }
     onClose();
   };
 

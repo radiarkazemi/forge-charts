@@ -230,10 +230,11 @@ function sanitizeProfile(raw: unknown, fallback: UserProfile): UserProfile {
   const p = raw as Partial<UserProfile>;
   const displayName =
     typeof p.displayName === "string" && p.displayName.trim() ? p.displayName.trim().slice(0, 48) : fallback.displayName;
-  const username =
-    typeof p.username === "string" && p.username.trim()
-      ? p.username.trim().replace(/\s+/g, "").slice(0, 24).toLowerCase()
-      : fallback.username;
+  const rawUser = typeof p.username === "string" ? p.username.trim().replace(/\s+/g, "") : "";
+  // An email is the account. Cutting it at 24 characters made the saved name look like someone else's.
+  const username = rawUser
+    ? rawUser.slice(0, rawUser.includes("@") ? 80 : 24).toLowerCase()
+    : fallback.username;
   const initial =
     typeof p.avatarInitial === "string" && p.avatarInitial.trim()
       ? p.avatarInitial.trim().slice(0, 2).toUpperCase()

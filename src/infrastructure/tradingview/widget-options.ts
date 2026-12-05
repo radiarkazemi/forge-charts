@@ -456,7 +456,13 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
         createWilliamsFractalsIndicator(pine) as CustomIndicator,
         createZigzagIndicator(pine) as CustomIndicator,
       ];
-      if (!isDevSite()) return Promise.resolve(technicals);
+      if (!isDevSite()) {
+        return Promise.resolve([
+          ...technicals,
+          createWatermarkIndicator(pine) as CustomIndicator,
+          createSessionsIndicator(pine) as CustomIndicator,
+        ]);
+      }
       return Promise.resolve([
         ...technicals,
         createBosMssIndicator(pine) as CustomIndicator,
