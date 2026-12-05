@@ -101,11 +101,19 @@ async function access(method, path, body) {
   return data;
 }
 function chartRoot() {
-  return location.pathname.startsWith('/team') ? '/team/' : '/dev/';
+  const path = location.pathname;
+  if (path.startsWith('/team')) return '/team/';
+  if (path.startsWith('/dev')) return '/dev/';
+  // The product admin lives at /admin/. Send everyone else to the product sign-in,
+  // where a new account can be created. /dev/ does not accept sign-ups.
+  return '/chart/?view=login';
 }
 function session() {
-  const row = readJson('forge.dev.forge.auth.session.v1');
-  if (!me || !row || String(row.username || '').toLowerCase() !== me.username) return null;
+  const keys = location.pathname.startsWith('/dev') || location.pathname.startsWith('/team')
+    ? ['forge.dev.forge.auth.session.v1']
+    : ['forge.auth.session.v1', 'forge.dev.forge.auth.session.v1'];
+  const row = keys.map(readJson).find((item) => item && me && String(item.username || '').toLowerCase() === me.username);
+  if (!row) return null;
   return {
     userId: String(row.userId || ''),
     username: me.username,
