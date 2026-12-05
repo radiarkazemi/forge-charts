@@ -3,8 +3,9 @@
 
 VIP indicators stay off the product. The same bundle registers them only when
 the page is /dev/ or /team/. This does not replace those chart pages.
-It publishes /chart/, /charts/, the login images under /charts/brand/,
-and the landing and admin files.
+It publishes /chart/, /charts/, /dev/, and /team/ from this build.
+VIP studies other than Watermark and Forge Sessions stay off the product.
+It also publishes the login images under /charts/brand/ and the landing and admin files.
 """
 
 from __future__ import annotations
@@ -65,6 +66,8 @@ for member in tf:
     elif name == "index.html":
         dests.append(os.path.join(web, "product-chart", "index.html"))
         dests.append(os.path.join(web, "charts", "index.html"))
+        dests.append(os.path.join(web, "dev", "index.html"))
+        dests.append(os.path.join(web, "team", "index.html"))
     for dest in dests:
         write(dest, data)
         count += 1

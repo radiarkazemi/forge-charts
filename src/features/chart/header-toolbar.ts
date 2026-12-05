@@ -406,6 +406,13 @@ export function mountHeaderToolbar(
       try {
         // Keep person icon; only refresh tooltip with name.
         profileBtn.setAttribute("title", `${next.displayName} (@${next.username})`);
+        const framed = (widget as unknown as { _iFrame?: HTMLIFrameElement })._iFrame;
+        const host = (widget as unknown as { _options?: { container?: HTMLElement } })._options?.container;
+        const nested = host?.querySelector("iframe");
+        const doc =
+          framed?.contentDocument ??
+          (nested instanceof HTMLIFrameElement ? nested.contentDocument : null);
+        if (doc) paintLayoutName(doc, layoutNameOf(widget, handlers));
       } catch {
         /* ignore */
       }

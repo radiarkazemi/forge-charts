@@ -50,9 +50,11 @@ function buildSessionServices(session: AuthSession): Services {
     const belongs = storedUser === sessionUser || (localPart.length > 0 && storedUser === localPart);
     const storedName = active.displayName.trim();
     const sessionName = session.displayName.trim();
+    const chosenName = storedName && !isPlaceholderAccountName(storedName) ? storedName : "";
     // A copied Radiar / @iradiar profile must not stay on someone else's account.
+    // A name this person already chose is kept, and the username is attached to their email.
     if (!belongs || !storedName || (isPlaceholderAccountName(storedName) && sessionName && storedName.toLowerCase() !== sessionName.toLowerCase())) {
-      const displayName = sessionName || storedName || "Account";
+      const displayName = chosenName || sessionName || storedName || "Account";
       services.settings.upsertProfile({
         ...active,
         username: session.username,

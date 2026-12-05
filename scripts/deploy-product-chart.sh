@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Publish the current Forge build to the product chart (/chart/ and /charts/).
-# VIP indicators stay off: the app registers them only on /dev/ and /team/.
+# Publish the current Forge build to /chart/, /charts/, /dev/, and /team/.
+# The product chart registers Watermark and Forge Sessions. The other VIP studies stay on /dev/ and /team/.
 # Sign-in and sign-up art is published to /charts/brand/, which the product login loads.
-# This does not replace the /dev/ or /team/ chart pages.
 # Usage:
 #   VPS_HOST=… VPS_SSH_PORT=22 ./scripts/deploy-product-chart.sh
 # Password auth: SSHPASS='…' ./scripts/deploy-product-chart.sh
