@@ -140,7 +140,9 @@ describe("what Gold Forge draws for the Dec 4 session", () => {
       }
     }
     const labels = cmds.map((cmd) => cmd.text).filter(Boolean);
-    expect(labels.filter((text) => text === "OB+")).toHaveLength(2);
+    expect(labels.filter((text) => text === "OB+")).toHaveLength(1);
+    expect(labels.filter((text) => text === "IOF+")).toEqual(["IOF+"]);
+    expect(arrays.iof.map((block) => nyTime(block.t0))).toEqual(["16:25"]);
     expect(labels.some((text) => /Demand|Supply|broken/.test(text!))).toBe(false);
     expect(labels.filter((text) => text === "CISD+" || text === "CISD−")).toHaveLength(2);
     expect(cmds.length).toBeLessThanOrEqual(24);
@@ -148,5 +150,40 @@ describe("what Gold Forge draws for the Dec 4 session", () => {
 
   it("puts the latest CISD in the table", () => {
     expect(goldFlowFrom(arrays)).toEqual({ delivery: { dir: 1, price: 3786.36 } });
+  });
+});
+
+describe("a CISD stays when its order block is the IOF price pulls back to", () => {
+  it("keeps the earlier CISD and draws that order block after a later shift", () => {
+    const rows: Array<[number, number, number, number]> = [
+      [110, 111, 100, 101],
+      [101, 102, 98, 99],
+      [99, 100, 96, 97],
+      [97, 98, 95, 96],
+      [96, 97, 94, 95],
+      [104, 119, 103.05, 118],
+      [118, 118.5, 100, 101],
+    ];
+    const bars: OrcaBar[] = rows.map((row, index) => bar(1_700_000_000 + index * 300, row[0], row[1], row[2], row[3]));
+    const push = (open: number, high: number, low: number, close: number) => {
+      bars.push(bar(bars[bars.length - 1]!.time + 300, open, high, low, close));
+    };
+    for (let i = 0; i < 75; i += 1) {
+      const base = 100 + (i % 3);
+      push(base, base + 1, base - 1, base - 0.4);
+    }
+    push(106, 109, 105, 108);
+    push(108, 108.4, 102, 104);
+    push(108, 112, 107, 105);
+
+    expect(detectCisd(bars, 5).some((level) => level.dir === -1 && level.price === 106)).toBe(true);
+    const arrays = detectGoldArrays(bars, "5");
+    expect(arrays.cisd.some((level) => level.dir === -1 && level.price === 104)).toBe(true);
+    expect(arrays.iof.filter((block) => block.dir === -1)).toEqual([
+      expect.objectContaining({ lo: 103.05, hi: 119 }),
+    ]);
+    const labels = arrayDrawCmds(arrays, bars[bars.length - 1]!.time).map((cmd) => cmd.text);
+    expect(labels).toContain("IOF−");
+    expect(labels).toContain("CISD−");
   });
 });
