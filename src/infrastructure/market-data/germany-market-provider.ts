@@ -778,12 +778,17 @@ function openCpFetcherSocket(
 }
 
 
-async function fetchOhlc(
+function transientFeedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /fetch|network|502|504|reset|offline|abort|timeout|timed out|failed|germany-market/i.test(message);
+}
+
+async function fetchOhlcOnce(
   apiSymbol: string,
   exchange: string,
   interval: string,
   limit: number,
-  timeoutMs = REQUEST_TIMEOUT_MS,
+  timeoutMs: number,
   endSec?: number,
 ): Promise<Bar[]> {
   const json = await fetchJson<OhlcResponse>(
@@ -804,6 +809,62 @@ async function fetchOhlc(
     .map(parseBar)
     .filter((b): b is Bar => b !== null)
     .sort((a, b) => a.time - b.time);
+}
+
+/** One dropped connection must not become the chart's symbol error. */
+async function fetchOhlc(
+  apiSymbol: string,
+  exchange: string,
+  interval: string,
+  limit: number,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  endSec?: number,
+): Promise<Bar[]> {
+  try {
+    return await fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec);
+  } catch (error) {
+    if (!transientFeedError(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec);
+  }
+}
+
+/**
+ * The broker's own TradingView book. Gold stays on the Germany path first;
+ * this is only used when that path came back empty, so a blip does not
+ * leave the chart on "Symbol error".
+ */
+async function fetchBrokerBook(
+  symbol: string,
+  resolution: string,
+  count: number,
+  endSec?: number,
+): Promise<Bar[]> {
+  const url = buildUrl("/tv-history", {
+    symbol,
+    resolution,
+    count: Math.min(2_000, Math.max(1, count)),
+    ...(endSec && endSec > 0 ? { before: endSec } : {}),
+  });
+  const once = async (): Promise<Bar[] | null> => {
+    try {
+      const json = await fetchJson<{ bars?: unknown[]; detail?: string }>(url, {
+        timeoutMs: endSec ? 4_000 : 8_000,
+      });
+      if (json.detail && !(json.bars && json.bars.length)) return [];
+      return (json.bars ?? [])
+        .map(parseBar)
+        .filter((b): b is Bar => b !== null)
+        .sort((a, b) => a.time - b.time);
+    } catch {
+      return null;
+    }
+  };
+  const first = await once();
+  if (first && first.length) return first;
+  if (first) return [];
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return (await once()) ?? [];
 }
 
 export class GermanyMarketProvider implements MarketDataProvider {
@@ -867,6 +928,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
         : Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
 
     let bars: Bar[] = [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
     if (unit === "seconds") {
       bars = await this.fetchSecondBars(route, step, germanyLimit, range);
     } else {
@@ -903,8 +966,6 @@ export class GermanyMarketProvider implements MarketDataProvider {
       }
       // Mongo on the product host is often down. Every book, including FX,
       // then reads /ohlc/ so a timeframe switch still has candles.
-      const nowSec = Math.floor(Date.now() / 1000);
-      const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
       const trustedSession = sessionOpen != null && bars.length > 0 && !seriesIsFlat(bars);
       const needsRepair =
         (route.kind === "metal" || route.kind === "forex") &&
@@ -936,10 +997,25 @@ export class GermanyMarketProvider implements MarketDataProvider {
       bars = aggregateMonthBars(bars, count);
     }
 
+    if (!bars.length && unit !== "seconds" && (route.kind === "metal" || route.kind === "forex")) {
+      const book = `${route.exchange}:${route.kind === "metal" ? "XAUUSD" : route.apiSymbol}`;
+      const plan = ohlcPlan(interval);
+      const session = unit === "minutes" ? intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval) : null;
+      const rescued = await fetchBrokerBook(
+        book,
+        session != null ? "60" : plan.request,
+        session != null ? Math.min(MAX_BARS, 1_000) : germanyLimit,
+        end,
+      );
+      if (rescued.length && session != null) bars = aggregateSessionBars(rescued, step, session);
+      else if (rescued.length && plan.aggregateStep > 0) bars = aggregateBars(rescued, plan.aggregateStep);
+      else if (rescued.length) bars = rescued;
+    }
+
     if (!bars.length) {
-      // Forex: soft-miss so the provider chain can try `/tv-history` / Yahoo.
-      if (route.kind === "forex") return [];
-      throw new Error(`germany-market: empty history for ${route.apiSymbol} @ ${interval}`);
+      // An empty page is "no more history", not a symbol error. Throwing here
+      // put "germany-market" on the chart whenever this feed blinked.
+      return [];
     }
 
     // Exclusive `to`: bars at/after `to` belong to already-loaded pages.
@@ -1611,12 +1687,17 @@ export class GermanyMarketProvider implements MarketDataProvider {
     }
     if (!parents.length) {
       const germanyNeed = Math.min(MAX_BARS, Math.ceil((limit * step) / 60) + 10);
-      parents = await fetchOhlc(route.apiSymbol, route.exchange, "1", germanyNeed);
+      parents = await fetchOhlc(route.apiSymbol, route.exchange, "1", germanyNeed).catch(() => [] as Bar[]);
+    }
+    if (!parents.length && (route.kind === "metal" || route.kind === "forex")) {
+      const book = `${route.exchange}:${route.kind === "metal" ? "XAUUSD" : route.apiSymbol}`;
+      const before = range.to > 0 ? Math.floor(range.to) : undefined;
+      parents = await fetchBrokerBook(book, "1", Math.min(MAX_BARS, Math.ceil((limit * step) / 60) + 10), before);
     }
     if ((route.kind === "metal" || route.kind === "forex") && parents.length) {
       parents = mergeSessionBars(parents, 60);
     }
-    if (!parents.length) throw new Error(`germany-market: no 1m parents for ${route.apiSymbol}`);
+    if (!parents.length) return [];
     const nowSec = Math.floor(Date.now() / 1000);
     const bars = presentSecondBars(parents, step, nowSec);
     const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;

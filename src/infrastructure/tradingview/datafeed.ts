@@ -40,7 +40,7 @@ const SPARSE_EXCHANGE_FILTERS = new Set(["NASDAQ", "NYSE", "AMEX", "SP"]);
 function transientHistoryError(error: unknown): boolean {
   if (error instanceof DOMException && error.name === "AbortError") return false;
   const message = error instanceof Error ? error.message : String(error);
-  return /fetch|network|502|504|reset|offline|timed out|timeout|failed/i.test(message);
+  return /fetch|network|502|504|reset|offline|timed out|timeout|failed|germany-market/i.test(message);
 }
 
 async function retryHistory<T>(load: () => Promise<T>): Promise<T> {
