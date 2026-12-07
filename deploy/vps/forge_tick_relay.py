@@ -80,6 +80,25 @@ def step_spot(
     return spot + delta, paxg
 
 
+def follow_gold(
+    spot: float | None,
+    prev_paxg: float | None,
+    paxg: float | None,
+    anchor: float | None,
+    live: bool,
+    anchor_changed: bool,
+) -> tuple[float | None, float | None]:
+    """A new live book price replaces a baseline stuck on a delayed print.
+
+    The same anchor must not snap the candle back. Between quote updates
+    the token's last change still moves the price.
+    """
+    if live and anchor_changed and anchor and anchor > 0 and paxg and paxg > 0:
+        if spot is None or abs(float(anchor) - float(spot)) >= 0.4:
+            return float(anchor), float(paxg)
+    return step_spot(spot, paxg, prev_paxg, anchor)
+
+
 def binance_symbol(channel: str) -> str | None:
     if not channel.startswith("crypto:"):
         return None
@@ -318,6 +337,8 @@ class LocalBook:
         self.spot: float | None = None
         self.paxg: float | None = None
         self.fx: dict[str, tuple[float, float]] = {}
+        self.anchor_at = 0.0
+        self.live_anchor: tuple[float, bool] | None = None
 
     def upstream_down(self) -> bool:
         up = self.hub.upstream
@@ -370,13 +391,22 @@ class LocalBook:
             await self.hub.forward(text)
 
     async def gold(self, paxg: float | None) -> float | None:
+        now = time.time()
+        previous = self.live_anchor[0] if self.live_anchor else None
+        if self.live_anchor is None or now - self.anchor_at >= 5:
+            fetched = await self.anchor()
+            self.anchor_at = now
+            if fetched is not None:
+                self.live_anchor = fetched
         anchor = None
-        if self.spot is None:
-            anchor = await self.anchor()
-        self.spot, self.paxg = step_spot(self.spot, paxg, self.paxg, anchor)
+        live = False
+        if self.live_anchor is not None:
+            anchor, live = self.live_anchor
+        changed = previous is None or anchor is None or abs(float(anchor) - float(previous)) >= 0.05
+        self.spot, self.paxg = follow_gold(self.spot, self.paxg, paxg, anchor, live, changed)
         return self.spot
 
-    async def anchor(self) -> float | None:
+    async def anchor(self) -> tuple[float, bool] | None:
         try:
             async with self.session.get(
                 "http://127.0.0.1:8088/api/v1/forex/xauusd/",
@@ -387,10 +417,14 @@ class LocalBook:
                     source = str(data.get("source") or "")
                     price = float(data.get("price") or 0)
                     if price > 0 and "paxg" not in source:
-                        return price
+                        live = bool(data.get("live")) or source.endswith("-live")
+                        return price, live
         except Exception:  # noqa: BLE001
             pass
-        return await self.yahoo_last("GC=F")
+        yahoo = await self.yahoo_last("GC=F")
+        if yahoo:
+            return yahoo, False
+        return None
 
     async def yahoo_fx(self, channel: str) -> float | None:
         ticker = channel.split(":")[1].lower() if ":" in channel else ""

@@ -11,6 +11,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 from broker_session import fx_week_open, gold_series_stale, ny_session_bucket, resolve_session, session_applies
 from candle_repair import repair_reverted_closes
+from gold_live import align_intraday_bars, extend_gold_delay, fetch_paxg_minutes
 
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -87,6 +88,26 @@ INTERVAL_SECONDS = {
     "4h": 14400,
     "1d": 86400,
 }
+
+
+def catch_up_gold_bars(bars: list[dict], step: int) -> list[dict]:
+    """Yahoo's last gold print is minutes behind the clock.
+
+    The minutes after it follow the gold token, shifted onto that print.
+    Older candles are not rewritten. A long gap stays empty.
+    """
+    if not bars or step not in (60, 300, 900, 1800, 3600):
+        return bars
+    # A last-trade stamp a few seconds past the open was a second candle.
+    aligned = align_intraday_bars(bars, step)
+    now = int(time.time())
+    raw_last = max(int(bar.get("time") or 0) for bar in bars)
+    if now - raw_last < 30 or now - raw_last > 20 * 60 or not fx_session_open(now):
+        return aligned
+    paxg = fetch_paxg_minutes(raw_last - 180, now + 30)
+    if not paxg:
+        return aligned
+    return extend_gold_delay(bars, paxg, step, now, fx_session_open)
 
 
 def normalize_bar(bar: dict) -> dict:
@@ -624,6 +645,14 @@ class OhlcView(APIView):
         except Exception as exc:
             return Response({"detail": str(exc), "bars": [], "source": "offline"}, status=502)
 
+        gold_book = sym_key in GOLD_SYMBOLS or symbol.upper() in GOLD_SYMBOLS
+        if gold_book and bars and interval not in ("1d", "1w", "1M"):
+            # Iran and Yahoo both print the last candle a few minutes late.
+            # Catch the series up onto the clock before the chart draws it.
+            latest = end is None or int(end) >= int(time.time()) - 90
+            if latest:
+                parent = 3600 if gold_roll else INTERVAL_SECONDS.get(interval, 0)
+                bars = catch_up_gold_bars(bars, parent)
         bars = [normalize_bar(b) for b in bars]
         if end:
             bars = [b for b in bars if int(b["time"]) < end]

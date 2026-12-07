@@ -121,6 +121,29 @@ def fetch_binance_paxg() -> dict | None:
         return None
 
 
+def _catch_up_gold_price(price: float, market_time: int) -> float:
+    """Yahoo's last trade is minutes old. The gold token has traded since."""
+    import importlib.util
+    from pathlib import Path
+
+    for path in (
+        Path(__file__).resolve().parent / "gold_live.py",
+        Path("/opt/market-api/apps/ohlc/gold_live.py"),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("forge_gold_live", path)
+            if spec is None or spec.loader is None:
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return float(mod.catch_up_price(price, market_time))
+        except Exception:
+            continue
+    return price
+
+
 def fetch_yahoo_xauusd() -> dict | None:
     """Spot first, then the COMEX future. PAXG is a different price and must not win."""
     base = settings.YAHOO_BASE_URL
@@ -138,6 +161,13 @@ def fetch_yahoo_xauusd() -> dict | None:
             price = float(meta.get("regularMarketPrice") or meta.get("previousClose") or 0)
             if price <= 0:
                 continue
+            market_time = int(meta.get("regularMarketTime") or 0)
+            live = False
+            adjusted = _catch_up_gold_price(price, market_time)
+            if abs(adjusted - price) >= 0.05:
+                price = adjusted
+                live = True
+                source = f"{source}-live"
             prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
             change = ((price - prev) / prev * 100.0) if prev else 0.0
             return {
@@ -148,7 +178,8 @@ def fetch_yahoo_xauusd() -> dict | None:
                 "high": price,
                 "low": price,
                 "change_pct": round(change, 4),
-                "raw": {"yahoo_symbol": symbol},
+                "live": live,
+                "raw": {"yahoo_symbol": symbol, "market_time": market_time, "live": live},
             }
         except Exception:
             continue

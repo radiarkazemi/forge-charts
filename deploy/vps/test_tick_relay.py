@@ -44,6 +44,21 @@ class SpotStepTest(unittest.TestCase):
         self.assertEqual(spot, 3796.9)
         self.assertEqual(paxg, 3760.0)
 
+    def test_a_live_anchor_replaces_a_delayed_baseline(self):
+        spot, paxg = relay.follow_gold(3810.0, 3760.0, 3762.0, 3818.4, True, True)
+        self.assertEqual(spot, 3818.4)
+        self.assertEqual(paxg, 3762.0)
+
+    def test_the_same_anchor_keeps_following_the_token(self):
+        spot, paxg = relay.follow_gold(3818.4, 3762.0, 3762.3, 3818.4, True, False)
+        self.assertAlmostEqual(spot, 3818.7)
+        self.assertEqual(paxg, 3762.3)
+
+    def test_a_delayed_anchor_does_not_pull_the_price_back(self):
+        spot, paxg = relay.follow_gold(3818.4, 3762.0, 3762.3, 3810.0, False, True)
+        self.assertAlmostEqual(spot, 3818.7)
+        self.assertEqual(paxg, 3762.3)
+
     def test_crypto_channel_maps_to_binance(self):
         self.assertEqual(relay.binance_symbol("crypto:btcusdt"), "BTCUSDT")
         self.assertIsNone(relay.binance_symbol("forex:xauusd:FOREXCOM"))

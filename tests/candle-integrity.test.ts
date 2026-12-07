@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
 import { repairRevertedCloses } from "@/infrastructure/market-data/candle-repair";
+import { keepLiveCandleOpen } from "@/infrastructure/market-data/session-bars";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { dropClosedSessionBars } from "@/infrastructure/market-data/session-fill";
 import { packLibrarySessionJson } from "@/infrastructure/tradingview/pack-session";
@@ -186,6 +187,17 @@ describe("closed market does not grow candles", () => {
     };
     expect(packed.charts[0]?.panes[0]?.sources[0]?.state.interval).toBe("1D");
     expect(packed.charts[0]?.timeScale).toEqual({ m_barSpacing: 6, m_rightOffset: 10 });
+  });
+});
+
+describe("the live candle stays on the clock", () => {
+  it("does not paint a delayed 5m bar over the candle that is open", () => {
+    const step = 300;
+    const wall = 1_700_000_100;
+    const history = wall - step;
+    expect(keepLiveCandleOpen(history, wall, wall)).toBe(wall);
+    expect(keepLiveCandleOpen(history, wall, null)).toBe(wall);
+    expect(keepLiveCandleOpen(wall, wall, wall)).toBe(wall);
   });
 });
 
