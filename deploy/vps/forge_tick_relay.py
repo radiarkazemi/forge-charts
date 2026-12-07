@@ -39,6 +39,64 @@ UPSTREAM_HEADERS = {"Host": "forgechart.ir", "Origin": "https://forgechart.ir"}
 TICK_SILENCE_SEC = 45.0
 BAR_SILENCE_SEC = 150.0
 MAX_CHANNELS = 48
+# A token print this far from the last one is a reconnect, not a trade.
+# Applying it would draw a wick the gold book did not print.
+MAX_GOLD_STEP = 3.0
+
+YAHOO_FX = {
+    "eurusd": "EURUSD=X",
+    "gbpusd": "GBPUSD=X",
+    "usdjpy": "JPY=X",
+    "usdchf": "CHF=X",
+    "audusd": "AUDUSD=X",
+    "nzdusd": "NZDUSD=X",
+    "usdcad": "CAD=X",
+    "eurgbp": "EURGBP=X",
+    "eurjpy": "EURJPY=X",
+    "gbpjpy": "GBPJPY=X",
+}
+
+
+def step_spot(
+    spot: float | None,
+    paxg: float | None,
+    prev_paxg: float | None,
+    anchor: float | None,
+) -> tuple[float | None, float | None]:
+    """Move the gold book by the token's last change, and keep its level.
+
+    The token trades tens of dollars away from FOREXCOM. Its change is the
+    live print. The level stays on the book the candles already show.
+    """
+    if paxg is None or paxg <= 0:
+        return spot, prev_paxg
+    if spot is None or prev_paxg is None:
+        if anchor is None or anchor <= 0:
+            return None, paxg
+        return anchor, paxg
+    delta = paxg - prev_paxg
+    if abs(delta) > MAX_GOLD_STEP:
+        return spot, paxg
+    return spot + delta, paxg
+
+
+def binance_symbol(channel: str) -> str | None:
+    if not channel.startswith("crypto:"):
+        return None
+    raw = channel.split(":", 1)[1].split(":")[0].upper()
+    if raw.endswith("USDT"):
+        return raw
+    if raw.endswith("USD"):
+        return raw[:-3] + "USDT"
+    return raw + "USDT"
+
+
+def round_px(price: float) -> float:
+    if price >= 100:
+        return round(price, 3)
+    if price >= 10:
+        return round(price, 4)
+    return round(price, 5)
 
 
 def upstream_ssl() -> ssl.SSLContext:
@@ -246,6 +304,168 @@ async def bars_handler(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
+class LocalBook:
+    """Prices for viewers while the Iran socket is down.
+
+    Crypto is the Binance trade the browser cannot reach from every network.
+    Gold keeps the candle book's level and follows the token's last change,
+    so the forming candle moves and does not jump to the other market.
+    """
+
+    def __init__(self, session: aiohttp.ClientSession, hub: TickHub) -> None:
+        self.session = session
+        self.hub = hub
+        self.spot: float | None = None
+        self.paxg: float | None = None
+        self.fx: dict[str, tuple[float, float]] = {}
+
+    def upstream_down(self) -> bool:
+        up = self.hub.upstream
+        return up is None or up.closed
+
+    async def run(self) -> None:
+        while True:
+            try:
+                if self.upstream_down() and self.hub.channels:
+                    await self.push()
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("local ticks: %s", exc)
+            await asyncio.sleep(1)
+
+    async def push(self) -> None:
+        channels = list(self.hub.channels)
+        symbols = {"PAXGUSDT"}
+        for channel in channels:
+            sym = binance_symbol(channel)
+            if sym:
+                symbols.add(sym)
+        prices = await self.binance_prices(symbols - {"PAXGUSDT"})
+        # Last-trade price can sit still for a while. The book mid moves
+        # between trades, which is what the forming candle has to follow.
+        paxg = await self.paxg_mid()
+        now = int(time.time())
+        for channel in channels:
+            if channel.startswith("forex:xauusd"):
+                price = await self.gold(paxg)
+            elif channel.startswith("crypto:"):
+                sym = binance_symbol(channel)
+                price = prices.get(sym) if sym else None
+            elif channel.startswith("forex:"):
+                price = await self.yahoo_fx(channel)
+            else:
+                price = None
+            if price is None or price <= 0:
+                continue
+            text = json.dumps(
+                {
+                    "type": "tick",
+                    "channel": channel,
+                    "price": round_px(price),
+                    "ts": now,
+                    "volume": 0,
+                    "src": "local",
+                },
+                separators=(",", ":"),
+            )
+            await self.hub.forward(text)
+
+    async def gold(self, paxg: float | None) -> float | None:
+        anchor = None
+        if self.spot is None:
+            anchor = await self.anchor()
+        self.spot, self.paxg = step_spot(self.spot, paxg, self.paxg, anchor)
+        return self.spot
+
+    async def anchor(self) -> float | None:
+        try:
+            async with self.session.get(
+                "http://127.0.0.1:8088/api/v1/forex/xauusd/",
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    source = str(data.get("source") or "")
+                    price = float(data.get("price") or 0)
+                    if price > 0 and "paxg" not in source:
+                        return price
+        except Exception:  # noqa: BLE001
+            pass
+        return await self.yahoo_last("GC=F")
+
+    async def yahoo_fx(self, channel: str) -> float | None:
+        ticker = channel.split(":")[1].lower() if ":" in channel else ""
+        symbol = YAHOO_FX.get(ticker)
+        if not symbol:
+            return None
+        cached = self.fx.get(symbol)
+        if cached and time.time() - cached[1] < 2:
+            return cached[0]
+        price = await self.yahoo_last(symbol)
+        if price is None:
+            return cached[0] if cached else None
+        self.fx[symbol] = (price, time.time())
+        return price
+
+    async def yahoo_last(self, symbol: str) -> float | None:
+        try:
+            async with self.session.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                params={"interval": "1m", "range": "1d"},
+                headers={"User-Agent": "Mozilla/5.0 ForgeCharts"},
+                timeout=aiohttp.ClientTimeout(total=4),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+            meta = data["chart"]["result"][0]["meta"]
+            price = float(meta.get("regularMarketPrice") or 0)
+            return price if price > 0 else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def paxg_mid(self) -> float | None:
+        try:
+            async with self.session.get(
+                "https://api.binance.com/api/v3/ticker/bookTicker",
+                params={"symbol": "PAXGUSDT"},
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+            bid = float(data.get("bidPrice") or 0)
+            ask = float(data.get("askPrice") or 0)
+        except (TypeError, ValueError, aiohttp.ClientError):
+            return None
+        if bid <= 0 or ask <= 0:
+            return None
+        return (bid + ask) / 2
+
+    async def binance_prices(self, symbols: set[str]) -> dict[str, float]:
+        if not symbols:
+            return {}
+        try:
+            async with self.session.get(
+                "https://api.binance.com/api/v3/ticker/price",
+                params={"symbols": json.dumps(sorted(symbols), separators=(",", ":"))},
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as resp:
+                if resp.status != 200:
+                    return {}
+                rows = await resp.json()
+        except Exception:  # noqa: BLE001
+            return {}
+        out: dict[str, float] = {}
+        if isinstance(rows, dict):
+            rows = [rows]
+        for row in rows:
+            try:
+                out[str(row["symbol"])] = float(row["price"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
+
 async def health(request: web.Request) -> web.Response:
     ticks: TickHub = request.app["ticks"]
     bars: BarHub = request.app["bars"]
@@ -266,10 +486,12 @@ async def start(app: web.Application) -> None:
     app["ticks"] = TickHub(session)
     app["bars"] = BarHub(session)
     app["ticks_task"] = asyncio.create_task(app["ticks"].run())
+    app["local_task"] = asyncio.create_task(LocalBook(session, app["ticks"]).run())
 
 
 async def stop(app: web.Application) -> None:
     app["ticks_task"].cancel()
+    app["local_task"].cancel()
     await app["session"].close()
 
 
