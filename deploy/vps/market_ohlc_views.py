@@ -4,14 +4,12 @@ import os
 import sqlite3
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
-from broker_session import ny_session_bucket, resolve_session, session_applies
+from broker_session import fx_week_open, gold_series_stale, ny_session_bucket, resolve_session, session_applies
 
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -60,23 +58,11 @@ FX_YAHOO = {
     # Oil is a CFD on the same Sunday–Friday book. CL=F is the candle source.
     "USOIL": "CL=F",
 }
-NY = ZoneInfo("America/New_York")
 
 
 def fx_session_open(ts: int) -> bool:
-    """FX, metals, and oil: Sunday 18:00 New York through Friday 17:00. No 17:00–18:00 break."""
-    local = datetime.fromtimestamp(int(ts), tz=NY)
-    weekday = local.weekday()  # Monday 0 … Sunday 6
-    hhmm = local.hour * 100 + local.minute
-    if weekday == 5:
-        return False
-    if weekday == 4 and hhmm >= 1700:
-        return False
-    if weekday == 6 and hhmm < 1800:
-        return False
-    if 1700 <= hhmm < 1800:
-        return False
-    return True
+    """FX, metals, and oil: Sunday 18:00 New York through Friday 17:00."""
+    return fx_week_open(ts)
 
 
 def bar_time(bar: dict) -> int:
@@ -282,11 +268,16 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
     def from_archive() -> list[dict]:
         return archive_get(series, 0, int(before) if before else 2**40, limit)
 
+    archived = from_archive()
+    # A fresh local copy answers immediately. A dead Iran host must not add
+    # another multi-second timeout on top of that.
     if time.time() < _IRAN_DOWN_UNTIL:
-        return hit[1] if hit else from_archive()
+        return hit[1] if hit else archived
+    if archived and not before and not gold_series_stale(int(archived[-1]["time"]), int(time.time())):
+        return archived
     base = getattr(settings, "IRAN_VPS_BASE_URL", "").rstrip("/")
     if not base:
-        return from_archive()
+        return archived
     older = f"&before={int(before)}" if before else ""
     urls = [
         f"{base}:8088/crypto-chart/history?symbol=xauusd&timeframe={parent}&group={group}&limit={need}{older}",
@@ -294,7 +285,7 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
     ]
     for url in urls:
         try:
-            raw = http_get_json(url, timeout=5, provider="iran-xau-ohlc")
+            raw = http_get_json(url, timeout=2, provider="iran-xau-ohlc")
             bars = _parse_compact_bars(raw)
             if len(bars) < 3:
                 continue
@@ -308,8 +299,8 @@ def fetch_iran_chart(parent: str, group: int, limit: int, before: int | None = N
                 return bars
         except Exception:  # try next mirror
             continue
-    _IRAN_DOWN_UNTIL = time.time() + 20
-    return hit[1] if hit else from_archive()
+    _IRAN_DOWN_UNTIL = time.time() + 45
+    return hit[1] if hit else archived
 
 
 _FOREXCOM_PAGES: dict[int, tuple[float, list[dict]]] = {}
@@ -339,7 +330,7 @@ def _forexcom_page(before: int | None) -> list[dict]:
         try:
             raw = http_get_json(
                 f"{base}/tv-history?symbol=FOREXCOM:XAUUSD&resolution=1&count=2000{older}",
-                timeout=8,
+                timeout=2,
                 provider="forexcom-xau-1m",
             )
             bars = _parse_compact_bars(raw)
@@ -432,6 +423,18 @@ def patch_store_holes(bars: list[dict], step: int, end: int | None) -> list[dict
     return [out[t] for t in sorted(out)]
 
 
+def yahoo_symbol_choices(symbol: str) -> list[str]:
+    upper = symbol.upper()
+    if upper == "GC=F":
+        return ["GC=F"]
+    if upper in GOLD_SYMBOLS:
+        # Spot first. When that symbol is missing, the COMEX future still
+        # prints and stays within a few dollars of FOREXCOM.
+        return ["XAUUSD=X", "GC=F"]
+    mapped = FX_YAHOO.get(upper)
+    return [mapped] if mapped else [upper]
+
+
 def yahoo_candles(
     symbol: str,
     interval: str,
@@ -439,10 +442,7 @@ def yahoo_candles(
     end: int | None = None,
     session_open: int | None = None,
 ) -> list[dict]:
-    # Prefer spot-ish FX symbol over COMEX futures when used as last resort.
-    y_symbol = FX_YAHOO.get(symbol.upper()) or ("XAUUSD=X" if symbol.upper() in GOLD_SYMBOLS else symbol)
-    if symbol.upper() == "GC=F":
-        y_symbol = "GC=F"
+    choices = yahoo_symbol_choices(symbol)
     y_interval = {
         "1m": "1m",
         "5m": "5m",
@@ -463,13 +463,13 @@ def yahoo_candles(
     }.get(interval, 60 * 86400)
     period2 = int(end) if end and int(end) > 0 else int(time.time())
 
-    def pull(window: int) -> list[dict]:
+    def pull(y_symbol: str, window: int) -> list[dict]:
         try:
             data = http_get_json(
                 f"{settings.YAHOO_BASE_URL}/v8/finance/chart/{y_symbol}",
                 params={"interval": y_interval, "period1": max(0, period2 - window), "period2": period2},
                 headers={"User-Agent": "Mozilla/5.0 MarketPriceAPI/1.0"},
-                timeout=12,
+                timeout=8,
                 provider="yahoo-ohlc",
             )
         except Exception:
@@ -497,10 +497,15 @@ def yahoo_candles(
             )
         return found
 
-    bars = pull(span)
-    # A 60-day 15-minute download often times out and used to return no candles.
-    if len(bars) < 8 and span > 5 * 86400:
-        bars = pull(5 * 86400)
+    as_of = period2
+    bars: list[dict] = []
+    for y_symbol in choices:
+        bars = pull(y_symbol, span)
+        # A 60-day 15-minute download often times out and used to return no candles.
+        if len(bars) < 8 and span > 5 * 86400:
+            bars = pull(y_symbol, 5 * 86400)
+        if bars and not gold_series_stale(int(bars[-1]["time"]), as_of):
+            break
     if not bars:
         return []
     bucket = INTERVAL_SECONDS.get(interval, 0)
@@ -593,14 +598,22 @@ class OhlcView(APIView):
                     bars = []
                 if end:
                     bars = [b for b in bars if int(b.get("time") or 0) < end]
-                if interval not in ("1d", "1w", "1M"):
+                as_of = int(end) if end else int(time.time())
+                stale = not bars or gold_series_stale(int(bars[-1]["time"]), as_of)
+                # Hole repair reads the same Iran host. Skip it when that host
+                # is already down, so a timeframe switch is not stuck behind it.
+                if not stale and interval not in ("1d", "1w", "1M") and time.time() >= _IRAN_DOWN_UNTIL:
                     step = 3600 if interval in ("1h", "4h") else 60 * {"1m": 1, "5m": 5, "15m": 15, "30m": 30}.get(interval, 1)
                     bars = patch_store_holes(bars, step, end)
-                # A holiday or an early close has no FOREX.com print, so it
-                # stays a gap. Nothing is copied or taken from another market.
-                if len(bars) < 8:
-                    bars = yahoo_candles("XAUUSD", interval, limit, end, session_open)
-                    source = "yahoo-xauusd"
+                    stale = not bars or gold_series_stale(int(bars[-1]["time"]), as_of)
+                # A holiday or an early close has no print, so it stays a gap.
+                # A dead Iran feed is different: the session is open and the
+                # last candle is from a previous day. Yahoo continues that book.
+                if stale or len(bars) < 8:
+                    fresh = yahoo_candles("XAUUSD", interval, limit, end, session_open)
+                    if fresh:
+                        bars = fresh
+                        source = "yahoo-xauusd"
             elif sym_key in FX_YAHOO:
                 bars = yahoo_candles(sym_key, interval, limit, end, session_open)
                 source = "yahoo-fx"

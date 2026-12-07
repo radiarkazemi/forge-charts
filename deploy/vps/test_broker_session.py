@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timezone
 
-from broker_session import default_intraday_session, ny_session_bucket, resolve_session
+from broker_session import default_intraday_session, fx_week_open, gold_series_stale, ny_session_bucket, resolve_session
 
 
 def utc(y, m, d, hh, mm=0) -> int:
@@ -43,6 +43,19 @@ class SessionBucketTest(unittest.TestCase):
         self.assertEqual(resolve_session("utc", "xauusd"), None)
         self.assertEqual(resolve_session("17", "xauusd", "FOREXCOM"), 17)
         self.assertEqual(resolve_session("", "eurusd"), 17)
+
+    def test_friday_close_is_current_until_sunday_open(self):
+        friday = utc(2026, 12, 4, 21, 45)
+        # Sunday 15:00 UTC is 10:00 New York, still before the 18:00 open.
+        self.assertFalse(fx_week_open(utc(2026, 12, 6, 15, 0)))
+        self.assertFalse(gold_series_stale(friday, utc(2026, 12, 6, 15, 0)))
+        # Sunday 23:30 UTC is 18:30 New York. Friday's candle is a dead feed.
+        self.assertTrue(fx_week_open(utc(2026, 12, 6, 23, 30)))
+        self.assertTrue(gold_series_stale(friday, utc(2026, 12, 6, 23, 30)))
+        # Monday morning, still open, Friday is still behind.
+        self.assertTrue(gold_series_stale(friday, utc(2026, 12, 7, 7, 31)))
+        # A candle from this hour is current.
+        self.assertFalse(gold_series_stale(utc(2026, 12, 7, 7, 15), utc(2026, 12, 7, 7, 31)))
 
 
 if __name__ == "__main__":

@@ -141,7 +141,13 @@ export async function fetchCpChartHistory(
   apiSymbol: string,
   interval: Interval,
   range: BarRange,
-  options?: { readonly fxSession?: boolean; readonly sessionOpen?: number; readonly dailyOpenHour?: number },
+  options?: {
+    readonly fxSession?: boolean;
+    readonly sessionOpen?: number;
+    readonly dailyOpenHour?: number;
+    /** Cap a dead history host. The price API answers when this one does not. */
+    readonly timeoutMs?: number;
+  },
 ): Promise<Bar[]> {
   const plan = mongoHistoryPlan(interval);
   if (!plan) throw new Error(`cp-chart-history: unsupported interval ${interval}`);
@@ -180,7 +186,7 @@ export async function fetchCpChartHistory(
   });
 
   const json = await fetchJson<ChartHistoryResponse>(url, {
-    timeoutMs: Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(limit)),
+    timeoutMs: Math.min(options?.timeoutMs ?? REQUEST_TIMEOUT_MS, historyTimeoutMs(limit)),
   });
   if (json.detail) throw new Error(json.detail);
 

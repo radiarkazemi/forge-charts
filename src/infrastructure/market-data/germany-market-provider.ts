@@ -290,6 +290,19 @@ function parseBar(row: unknown): Bar | null {
   return { time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 };
 }
 
+/** An open session whose last candle is hours old is a dead feed, not a close. */
+function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo): boolean {
+  if (!bars.length || !isMarketSessionOpen(symbol)) return false;
+  const last = bars[bars.length - 1]!.time;
+  return Math.floor(Date.now() / 1000) - last > 3 * 3600;
+}
+
+/** A print from another market (PAXG versus FOREXCOM) must not paint a wick. */
+function priceMatchesBook(price: number, anchor: number): boolean {
+  if (!Number.isFinite(anchor) || anchor <= 0) return true;
+  return Math.abs(price - anchor) <= 30;
+}
+
 function alignTime(tsSec: number, step: number): number {
   // step<=0 would make `%` yield NaN and crash the Charting Library (`Invalid time value`).
   if (!Number.isFinite(tsSec) || !Number.isFinite(step) || step <= 0) {
@@ -860,10 +873,16 @@ export class GermanyMarketProvider implements MarketDataProvider {
             fxSession: route.kind === "forex" || route.kind === "metal",
             sessionOpen: sessionOpen ?? undefined,
             dailyOpenHour: dailyOpen ?? undefined,
+            // That history host is the Iran server. When it is down the price
+            // API still has candles, and the chart should not wait on the miss.
+            timeoutMs: route.kind === "metal" ? 2_500 : undefined,
           });
         } catch {
           bars = [];
         }
+      }
+      if ((route.kind === "metal" || route.kind === "forex") && barsAreStale(bars, symbol)) {
+        bars = [];
       }
       // Mongo on the product host is often down. Every book, including FX,
       // then reads /ohlc/ so a timeframe switch still has candles.
@@ -1187,8 +1206,12 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const fx = await this.fetchForexXau(true);
           const price = +fx.price;
           if (!Number.isFinite(price)) return;
+          const anchor = current?.close ?? lastPrice;
+          if (!priceMatchesBook(price, anchor)) return;
           const age = Math.abs(Date.now() / 1000 - parseUpdatedAt(fx.updated_at));
-          if (age > 2) return;
+          // The socket is the Iran host. While it is quiet, keep the forming
+          // candle on the HTTP quote instead of freezing after two seconds.
+          if (age > (Date.now() - lastSocketMs > 3_000 ? 20 : 2)) return;
           onTick(price, Math.floor(Date.now() / 1000), 0);
         }, FOREX_POLL_MS),
       );
@@ -1416,8 +1439,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const fx = await this.fetchForexXau(true);
           const price = +fx.price;
           if (!Number.isFinite(price)) return;
+          const anchor = minute?.close ?? lastPrice;
+          if (!priceMatchesBook(price, anchor)) return;
           const age = Math.abs(Date.now() / 1000 - parseUpdatedAt(fx.updated_at));
-          if (age > 2) return;
+          if (age > (Date.now() - lastSocketMs > 3_000 ? 20 : 2)) return;
           onTick(price, Math.floor(Date.now() / 1000), 0);
         }, FOREX_POLL_MS),
       );
