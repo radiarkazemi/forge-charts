@@ -63,8 +63,11 @@ const PRESENCE_POLL_MS = STUDY_PRESENCE_POLL_MS;
 const MAX_PAINT_CMDS = 220;
 /** Ignore study_event feedback while shapes are created/removed. */
 const PAINT_MUTE_MS = STUDY_PAINT_MUTE_MS;
-/** Gold Forge rereads the chart this often so a new signal shows without a study edit. */
-const GOLD_LIVE_MS = 30_000;
+/**
+ * Gold Forge rereads the chart this often. The dealing-range borders follow the
+ * candle that is printing, and a new signal shows without a study edit.
+ */
+const GOLD_LIVE_MS = 2_000;
 const FRAME_TTL_MS = 60_000;
 /** Chart-timeframe history for the last three results; the chart itself keeps about 1,200 candles. */
 const SIGNAL_HISTORY_BARS = 5_000;
