@@ -170,3 +170,71 @@ describe("drawings survive an empty chart read", () => {
     expect(loaded?.sources?.get("asia")).toBeTruthy();
   });
 });
+
+describe("indicator shapes do not pile up in saved drawings", () => {
+  const memory = () => {
+    const bag = new Map<string, unknown>();
+    return {
+      bag,
+      get<T>(key: string, fallback: T): T {
+        return bag.has(key) ? (bag.get(key) as T) : fallback;
+      },
+      set(key: string, value: unknown) {
+        bag.set(key, value);
+      },
+      remove(key: string) {
+        bag.delete(key);
+      },
+    };
+  };
+  const line = (id: string) => ({ id, symbol: "FOREXCOM:XAUUSD", state: { text: id } });
+  const bucket = (storage: ReturnType<typeof memory>, key: string) =>
+    (storage.bag.get("forge.tv.lineTools") as Record<string, { sources: Array<[string, unknown]> }>)[key]!;
+
+  it("does not store a deletion for a shape that was never saved", async () => {
+    const storage = memory();
+    const adapter = new LocalSaveLoadAdapter(storage);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    for (let i = 0; i < 50; i += 1) adapter.forgetLineTool(`study-shape-${i}`);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["study-shape-1", null]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources.map(([id]) => id)).toEqual(["mine"]);
+  });
+
+  it("still remembers that a saved drawing was deleted", async () => {
+    const storage = memory();
+    const adapter = new LocalSaveLoadAdapter(storage);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    adapter.forgetLineTool("mine");
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toEqual([["mine", null]]);
+  });
+
+  it("clears thousands of leftover deletions and keeps the drawings", async () => {
+    const storage = memory();
+    const sources: Array<[string, unknown]> = [["keep", line("keep")]];
+    for (let i = 0; i < 5000; i += 1) sources.push([`gone-${i}`, null]);
+    storage.set("forge.tv.lineTools", { "symbol::FOREXCOM:XAUUSD": { sources, groups: [], symbol: "FOREXCOM:XAUUSD" } });
+    const adapter = new LocalSaveLoadAdapter(storage);
+    const loaded = await adapter.loadLineToolsAndGroups(undefined, "1", "mainSeriesLineTools", {
+      symbol: "FOREXCOM:XAUUSD",
+    });
+    expect(loaded?.sources?.get("keep")).toBeTruthy();
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toHaveLength(1);
+  });
+});
