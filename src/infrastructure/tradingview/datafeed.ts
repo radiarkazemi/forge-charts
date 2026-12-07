@@ -739,10 +739,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const wallBucket = () => liveBarOpen(symbol, resKey, brokerNowSec(), step);
     const pushBar = (bar: Bar) => {
       if (this.replayActive) return;
-      // An older stamp is a delayed candle. Painting it at the current time
-      // copies that candle's prices onto the one that is open.
-      if (lastSent > 0 && bar.time < lastSent) return;
-      const safe = bar;
+      // The library drops a bar older than the one it already cached, then
+      // keeps that close forever. Never hand it an earlier timestamp.
+      const safe = lastSent > 0 && bar.time < lastSent ? { ...bar, time: lastSent } : bar;
       try {
         const canonical = canonicalizeBar(symbol, resolution, safe);
         const packed =

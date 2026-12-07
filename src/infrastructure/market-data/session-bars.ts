@@ -140,19 +140,6 @@ export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
   };
 }
 
-/**
- * The open the chart should paint.
- *
- * History often ends on the previous candle while the clock is already in
- * the next one. Painting that older open leaves the chart one bar behind.
- * A candle that is already forming on a later open keeps it.
- */
-export function keepLiveCandleOpen(historyOpen: number, wallOpen: number, formingOpen: number | null): number {
-  if (formingOpen != null && formingOpen > historyOpen) return formingOpen;
-  if (historyOpen < wallOpen) return wallOpen;
-  return historyOpen;
-}
-
 /** A closed candle we painted is not the broker candle. Gold tolerates about a dollar. */
 export function candleDrifted(painted: Bar, broker: Bar): boolean {
   const scale = Math.max(Math.abs(broker.close), Math.abs(painted.close), 1);

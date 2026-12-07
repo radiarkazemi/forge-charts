@@ -11,7 +11,7 @@ import {
 import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
-import { adoptBrokerCandle, keepLiveCandleOpen } from "./session-bars";
+import { adoptBrokerCandle } from "./session-bars";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
@@ -360,14 +360,11 @@ function applyTick(
       };
     }
   }
-  // A few seconds of clock skew opens the next bucket early. Pull that
-  // back. A whole period is a delayed print: putting the live price on the
-  // previous 5m candle is the chart sitting one bar behind.
-  if (current && current.time > wallBucket) {
-    const skew = current.time - wallBucket;
-    const time = skew < Math.min(step, 45) ? wallBucket : current.time;
+  // A fast computer clock steps into the next minute before the broker.
+  // Pull that candle back onto the broker minute.
+  if (current && current.time > wallBucket && current.time - wallBucket < step * 2) {
     return {
-      time,
+      time: wallBucket,
       open: current.open,
       high: Math.max(current.high, price),
       low: Math.min(current.low, price),
@@ -1049,24 +1046,25 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const last = seed[seed.length - 1];
         if (!last) return;
         const wallBucket = alignOpen(brokerNowSec());
-        const historyOpen = alignOpen(last.time);
+        const t = Math.min(alignOpen(last.time), wallBucket);
+        // Read through a call so a tick that landed during fetchBars is visible.
+        const quoteArrived = () => lastTickMs > 0;
+        const brokerBar = { ...last, time: t };
+        if (!quoteArrived()) {
+          emit(brokerBar);
+          return;
+        }
         const forming = current as Bar | null;
-        const openAt = keepLiveCandleOpen(historyOpen, wallBucket, forming?.time ?? null);
-        // Same candle the broker just printed: keep its range, and the
-        // live close. A delayed bar must not take the time of the candle
-        // that is already open.
-        if (forming && forming.time === openAt && historyOpen === openAt) {
-          emit(adoptBrokerCandle(forming, { ...last, time: openAt, close: forming.close }));
+        if (!forming) {
+          emit(brokerBar);
           return;
         }
-        if (forming && forming.time === openAt) return;
-        if (historyOpen === openAt) {
-          emit({ ...last, time: openAt });
-          return;
+        // A tick that landed during the fetch must not leave a one-price
+        // candle in place of the broker bar. Same bucket, or one bucket
+        // ahead: the broker range is the candle.
+        if (forming.time === t || (forming.time > t && forming.time - t < step * 2)) {
+          emit(adoptBrokerCandle({ ...forming, time: t, close: forming.close }, { ...brokerBar, close: forming.close }));
         }
-        if (!isMarketSessionOpen(symbol)) return;
-        const px = last.close;
-        emit({ time: openAt, open: px, high: px, low: px, close: px, volume: 0 });
       } catch {
         /* ticks will create */
       }
@@ -1145,16 +1143,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         // A just-closed bar still has to be delivered. Dropping it left the
         // tick-built candle on screen until a refresh.
         if (aligned.time < wallBucket) {
-          // Deliver a candle that just closed. Republishing it after the
-          // chart has moved on makes that candle look drifted, and the
-          // reload puts the delayed bar back on the right edge.
-          if (
-            wallBucket - aligned.time <= step &&
-            aligned.high > aligned.low &&
-            (!current || current.time <= aligned.time)
-          ) {
-            emit(aligned);
-          }
+          if (wallBucket - aligned.time <= step && aligned.high > aligned.low) emit(aligned);
           return;
         }
         const sharedTick = marketTickLatest.get(channel);
@@ -1252,13 +1241,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
           });
           const last = seed[seed.length - 1];
           if (!last) return;
-          const wall = alignOpen(brokerNowSec());
           const aligned = { ...last, time: alignOpen(last.time) };
-          if (aligned.time > wall) return;
-          // History can arrive one candle late. Roll forward onto a real
-          // bar up to the clock. Never roll backward onto the delayed one.
+          // Without live ticks, never roll into a new candle from history reconcile.
+          const quietMs = Math.min(8_000, Math.max(5_000, step * 1_000));
+          const quiet = lastTickMs === 0 || Date.now() - lastTickMs > quietMs;
+          if (quiet) return;
           if (!current || aligned.time > current.time) {
-            emit(aligned);
+            if (!current || aligned.time - current.time <= step) emit(aligned);
             return;
           }
           if (aligned.time === current.time) {
