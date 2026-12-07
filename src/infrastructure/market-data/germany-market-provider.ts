@@ -681,6 +681,8 @@ interface CpHub {
   interval: string;
   /** NY session open hour for 2H–12H. Shared by every listener on this socket. */
   session: number | null;
+  /** The chart's broker, so the server reads that broker's book. */
+  exchange: string;
 }
 const cpHubs = new Map<string, CpHub>();
 
@@ -703,6 +705,7 @@ function connectCpHub(key: string, hub: CpHub): void {
         op: "subscribe",
         symbol: hub.symbol,
         interval: hub.interval,
+        exchange: hub.exchange,
         ...(hub.session != null ? { session: hub.session } : {}),
       }),
     );
@@ -741,8 +744,9 @@ function openCpFetcherSocket(
   interval: Interval,
   onBar: CpBarFn,
   sessionOpen: number | null = null,
+  exchange = "",
 ): Unsubscribe {
-  const key = `${apiSymbol}|${interval}|${sessionOpen ?? ""}`;
+  const key = `${apiSymbol}|${interval}|${sessionOpen ?? ""}|${exchange}`;
   let hub = cpHubs.get(key);
   if (!hub) {
     hub = {
@@ -752,6 +756,7 @@ function openCpFetcherSocket(
       symbol: apiSymbol,
       interval: String(interval),
       session: sessionOpen,
+      exchange,
     };
     cpHubs.set(key, hub);
     connectCpHub(key, hub);
@@ -881,6 +886,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (mongoHistoryPlan(interval) && (route.kind !== "metal" || sessionOpen != null)) {
         try {
           bars = await fetchCpChartHistory(route.apiSymbol, interval, range, {
+            exchange: route.exchange,
             fxSession: route.kind === "forex" || route.kind === "metal",
             sessionOpen: sessionOpen ?? undefined,
             dailyOpenHour: dailyOpen ?? undefined,
@@ -1186,6 +1192,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         }
       },
         sessionOpen,
+        route.exchange,
       ),
     );
 
@@ -1421,9 +1428,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // The socket has no seconds stream. "30S" used to resolve to the 1m bar
     // and that whole candle was merged into one 30s slot.
     disposers.push(
-      openCpFetcherSocket(route.apiSymbol, "1", (bar) => {
-        adoptMinute(bar);
-      }),
+      openCpFetcherSocket(
+        route.apiSymbol,
+        "1",
+        (bar) => {
+          adoptMinute(bar);
+        },
+        null,
+        route.exchange,
+      ),
     );
 
     if (route.kind === "crypto") {
@@ -1582,11 +1595,16 @@ export class GermanyMarketProvider implements MarketDataProvider {
     let parents: Bar[] = [];
     if (mongoHistoryPlan("1")) {
       try {
-        parents = await fetchCpChartHistory(route.apiSymbol, "1", {
-          from: 0,
-          to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 60,
-          countBack: parentNeed,
-        });
+        parents = await fetchCpChartHistory(
+          route.apiSymbol,
+          "1",
+          {
+            from: 0,
+            to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 60,
+            countBack: parentNeed,
+          },
+          { exchange: route.exchange },
+        );
       } catch {
         parents = [];
       }

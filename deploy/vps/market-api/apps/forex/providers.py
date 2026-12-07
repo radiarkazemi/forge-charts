@@ -97,90 +97,28 @@ def fetch_iran_mirror_xauusd() -> dict | None:
     return None
 
 
-def fetch_binance_paxg() -> dict | None:
-    base = settings.BINANCE_BASE_URL
+def fetch_tv_xauusd() -> dict | None:
+    """FOREXCOM gold from TradingView, the book the chart candles use."""
+    base = getattr(settings, "FORGE_TV_RELAY", "http://127.0.0.1:8093").rstrip("/")
     try:
         data = http_get_json(
-            f"{base}/api/v3/ticker/24hr",
-            params={"symbol": "PAXGUSDT"},
-            timeout=10,
-            provider="binance-paxg",
+            f"{base}/tv-quote",
+            params={"symbol": "FOREXCOM:XAUUSD"},
+            timeout=3,
+            provider="tv-quote",
         )
-        price = float(data["lastPrice"])
-        return {
-            "symbol": "xauusd",
-            "source": "binance-paxg",
-            "price": price,
-            "open": float(data.get("openPrice") or price),
-            "high": float(data.get("highPrice") or price),
-            "low": float(data.get("lowPrice") or price),
-            "change_pct": float(data.get("priceChangePercent") or 0),
-            "raw": {"pair": "PAXGUSDT"},
-        }
+        price = float(data.get("price") or 0)
     except Exception:
         return None
-
-
-def _catch_up_gold_price(price: float, market_time: int) -> float:
-    """Yahoo's last trade is minutes old. The gold token has traded since."""
-    import importlib.util
-    from pathlib import Path
-
-    for path in (
-        Path(__file__).resolve().parent / "gold_live.py",
-        Path("/opt/market-api/apps/ohlc/gold_live.py"),
-    ):
-        if not path.is_file():
-            continue
-        try:
-            spec = importlib.util.spec_from_file_location("forge_gold_live", path)
-            if spec is None or spec.loader is None:
-                continue
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return float(mod.catch_up_price(price, market_time))
-        except Exception:
-            continue
-    return price
-
-
-def fetch_yahoo_xauusd() -> dict | None:
-    """Spot first, then the COMEX future. PAXG is a different price and must not win."""
-    base = settings.YAHOO_BASE_URL
-    for symbol, source in (("XAUUSD=X", "yahoo-xauusd"), ("GC=F", "yahoo-gcf")):
-        try:
-            data = http_get_json(
-                f"{base}/v8/finance/chart/{symbol}",
-                params={"interval": "1m", "range": "1d"},
-                headers={"User-Agent": "Mozilla/5.0 MarketPriceAPI/1.0"},
-                timeout=6,
-                provider="yahoo",
-            )
-            result = data["chart"]["result"][0]
-            meta = result["meta"]
-            price = float(meta.get("regularMarketPrice") or meta.get("previousClose") or 0)
-            if price <= 0:
-                continue
-            market_time = int(meta.get("regularMarketTime") or 0)
-            live = False
-            adjusted = _catch_up_gold_price(price, market_time)
-            if abs(adjusted - price) >= 0.05:
-                price = adjusted
-                live = True
-                source = f"{source}-live"
-            prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
-            change = ((price - prev) / prev * 100.0) if prev else 0.0
-            return {
-                "symbol": "xauusd",
-                "source": source,
-                "price": price,
-                "open": float(meta.get("previousClose") or price),
-                "high": price,
-                "low": price,
-                "change_pct": round(change, 4),
-                "live": live,
-                "raw": {"yahoo_symbol": symbol, "market_time": market_time, "live": live},
-            }
-        except Exception:
-            continue
-    return None
+    if price <= 0:
+        return None
+    return {
+        "symbol": "xauusd",
+        "source": "tv-forexcom",
+        "price": price,
+        "open": price,
+        "high": price,
+        "low": price,
+        "change_pct": 0.0,
+        "raw": {"book": data.get("symbol")},
+    }

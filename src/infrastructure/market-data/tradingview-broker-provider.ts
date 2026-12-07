@@ -168,6 +168,7 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
     if (!mongoHistoryPlan(interval)) return [];
     try {
       return await fetchCpChartHistory(symbol.ticker, interval, range, {
+        exchange: symbol.exchange,
         sessionOpen: intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval) ?? undefined,
       });
     } catch {

@@ -8,6 +8,9 @@ it. It keeps one upstream socket per feed and shares it with every viewer:
   /market-ticks  one upstream; every channel any viewer asked for
   /crypto-ws     one upstream per symbol and interval
 
+While that server is down, both come from TradingView's broker books, and so
+do /tv-history and /crypto-chart/history (see tv_feed.py).
+
 Env:
   FORGE_PRODUCT_IP     product server address (required)
   FORGE_RELAY_HOST     listen address (default 127.0.0.1)
@@ -27,6 +30,8 @@ import time
 import aiohttp
 from aiohttp import web
 
+import tv_feed
+
 LOG = logging.getLogger("forge.tick_relay")
 
 PRODUCT_IP = os.environ.get("FORGE_PRODUCT_IP", "").strip()
@@ -39,77 +44,6 @@ UPSTREAM_HEADERS = {"Host": "forgechart.ir", "Origin": "https://forgechart.ir"}
 TICK_SILENCE_SEC = 45.0
 BAR_SILENCE_SEC = 150.0
 MAX_CHANNELS = 48
-# A token print this far from the last one is a reconnect, not a trade.
-# Applying it would draw a wick the gold book did not print.
-MAX_GOLD_STEP = 3.0
-
-YAHOO_FX = {
-    "eurusd": "EURUSD=X",
-    "gbpusd": "GBPUSD=X",
-    "usdjpy": "JPY=X",
-    "usdchf": "CHF=X",
-    "audusd": "AUDUSD=X",
-    "nzdusd": "NZDUSD=X",
-    "usdcad": "CAD=X",
-    "eurgbp": "EURGBP=X",
-    "eurjpy": "EURJPY=X",
-    "gbpjpy": "GBPJPY=X",
-}
-
-
-def step_spot(
-    spot: float | None,
-    paxg: float | None,
-    prev_paxg: float | None,
-    anchor: float | None,
-) -> tuple[float | None, float | None]:
-    """Move the gold book by the token's last change, and keep its level.
-
-    The token trades tens of dollars away from FOREXCOM. Its change is the
-    live print. The level stays on the book the candles already show.
-    """
-    if paxg is None or paxg <= 0:
-        return spot, prev_paxg
-    if spot is None or prev_paxg is None:
-        if anchor is None or anchor <= 0:
-            return None, paxg
-        return anchor, paxg
-    delta = paxg - prev_paxg
-    if abs(delta) > MAX_GOLD_STEP:
-        return spot, paxg
-    return spot + delta, paxg
-
-
-def follow_gold(
-    spot: float | None,
-    prev_paxg: float | None,
-    paxg: float | None,
-    anchor: float | None,
-    live: bool,
-    anchor_changed: bool,
-) -> tuple[float | None, float | None]:
-    """A new live book price replaces a baseline stuck on a delayed print.
-
-    The same anchor must not snap the candle back. Between quote updates
-    the token's last change still moves the price.
-    """
-    if live and anchor_changed and anchor and anchor > 0 and paxg and paxg > 0:
-        if spot is None or abs(float(anchor) - float(spot)) >= 0.4:
-            return float(anchor), float(paxg)
-    return step_spot(spot, paxg, prev_paxg, anchor)
-
-
-def binance_symbol(channel: str) -> str | None:
-    if not channel.startswith("crypto:"):
-        return None
-    raw = channel.split(":", 1)[1].split(":")[0].upper()
-    if raw.endswith("USDT"):
-        return raw
-    if raw.endswith("USD"):
-        return raw[:-3] + "USDT"
-    return raw + "USDT"
-
-
 def round_px(price: float) -> float:
     if price >= 100:
         return round(price, 3)
@@ -221,9 +155,10 @@ class TickHub:
 class BarFeed:
     """One upstream /crypto-ws socket for one symbol and interval."""
 
-    def __init__(self, hub: "BarHub", key: tuple[str, str]) -> None:
+    def __init__(self, hub: "BarHub", key: tuple[str, str], exchange: str = "") -> None:
         self.hub = hub
         self.key = key
+        self.exchange = exchange
         self.viewers: set[web.WebSocketResponse] = set()
         self.task: asyncio.Task | None = None
 
@@ -260,24 +195,53 @@ class BarFeed:
                             break
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("bars upstream %s failed: %s", self.key, exc)
+            # The Iran chart socket carried TradingView's broker candles. While
+            # it is down, read the same candles from TradingView.
+            if self.viewers:
+                await self.stream_tv()
             await asyncio.sleep(backoff)
             backoff = min(15.0, backoff * 2)
-        self.hub.feeds.pop(self.key, None)
+        self.hub.feeds.pop((self.key[0], self.key[1], self.exchange), None)
+
+    async def stream_tv(self) -> None:
+        symbol, interval = self.key
+        book = tv_feed.live_book(tv_feed.symbol_book(symbol, self.exchange))
+        until = time.monotonic() + 300
+        try:
+            stream = tv_feed.SeriesStream(self.hub.session, book, interval)
+            async for row in stream.bars():
+                text = json.dumps(
+                    {
+                        "type": "bar",
+                        "bar": {"t": int(row[0]), "o": row[1], "h": row[2], "l": row[3], "c": row[4], "v": row[5]},
+                        "src": "tv",
+                    },
+                    separators=(",", ":"),
+                )
+                await send_all(self.viewers, text)
+                if not self.viewers or time.monotonic() > until:
+                    return
+        except tv_feed.InvalidSymbol:
+            tv_feed._INVALID[book] = time.monotonic()
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("tv bars %s failed: %s", self.key, exc)
 
 
 class BarHub:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self.session = session
-        self.feeds: dict[tuple[str, str], BarFeed] = {}
+        self.feeds: dict[tuple[str, str, str], BarFeed] = {}
 
-    def join(self, ws: web.WebSocketResponse, symbol: str, interval: str) -> BarFeed | None:
+    def join(self, ws: web.WebSocketResponse, symbol: str, interval: str, exchange: str = "") -> BarFeed | None:
         key = (symbol[:24], interval[:8])
-        feed = self.feeds.get(key)
+        exchange = exchange.strip().upper()[:16]
+        feed_key = (key[0], key[1], exchange)
+        feed = self.feeds.get(feed_key)
         if feed is None:
             if len(self.feeds) >= MAX_BAR_FEEDS:
                 return None
-            feed = BarFeed(self, key)
-            self.feeds[key] = feed
+            feed = BarFeed(self, key, exchange)
+            self.feeds[feed_key] = feed
             feed.task = asyncio.create_task(feed.run())
         feed.viewers.add(ws)
         return feed
@@ -316,66 +280,62 @@ async def bars_handler(request: web.Request) -> web.WebSocketResponse:
             except Exception:  # noqa: BLE001
                 continue
             if isinstance(body, dict) and body.get("op") == "subscribe" and feed is None:
-                feed = hub.join(ws, str(body.get("symbol") or ""), str(body.get("interval") or ""))
+                feed = hub.join(
+                    ws,
+                    str(body.get("symbol") or ""),
+                    str(body.get("interval") or ""),
+                    str(body.get("exchange") or ""),
+                )
     finally:
         if feed is not None:
             feed.viewers.discard(ws)
     return ws
 
 
-class LocalBook:
-    """Prices for viewers while the Iran socket is down.
+class TvBook:
+    """TradingView broker quotes while the Iran socket is down.
 
-    Crypto is the Binance trade the browser cannot reach from every network.
-    Gold keeps the candle book's level and follows the token's last change,
-    so the forming candle moves and does not jump to the other market.
+    Each channel is that broker's own TradingView book: `forex:xauusd:FXPRO`
+    is FXPRO:XAUUSD, `crypto:btcusdt` is BINANCE:BTCUSDT.
     """
 
     def __init__(self, session: aiohttp.ClientSession, hub: TickHub) -> None:
-        self.session = session
         self.hub = hub
-        self.spot: float | None = None
-        self.paxg: float | None = None
-        self.fx: dict[str, tuple[float, float]] = {}
-        self.anchor_at = 0.0
-        self.live_anchor: tuple[float, bool] | None = None
+        self.feed = tv_feed.QuoteFeed(session, self.on_tick)
+        self.books: dict[str, str] = {}
+        # Books the price API asked for, kept on the quote session a while.
+        self.asked: dict[str, float] = {}
+
+    def ask(self, book: str) -> None:
+        self.asked[book] = time.monotonic() + 60
 
     def upstream_down(self) -> bool:
         up = self.hub.upstream
         return up is None or up.closed
 
     async def run(self) -> None:
-        while True:
-            try:
-                if self.upstream_down() and self.hub.channels:
-                    await self.push()
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("local ticks: %s", exc)
-            await asyncio.sleep(1)
+        task = asyncio.create_task(self.feed.run())
+        try:
+            while True:
+                books: dict[str, str] = {}
+                for channel in list(self.hub.channels):
+                    book = tv_feed.channel_book(channel)
+                    if book:
+                        books[channel] = book
+                self.books = books
+                now = time.monotonic()
+                self.asked = {book: until for book, until in self.asked.items() if until > now}
+                self.feed.want(set(books.values()) | set(self.asked))
+                await asyncio.sleep(1)
+        finally:
+            task.cancel()
 
-    async def push(self) -> None:
-        channels = list(self.hub.channels)
-        symbols = {"PAXGUSDT"}
-        for channel in channels:
-            sym = binance_symbol(channel)
-            if sym:
-                symbols.add(sym)
-        prices = await self.binance_prices(symbols - {"PAXGUSDT"})
-        # Last-trade price can sit still for a while. The book mid moves
-        # between trades, which is what the forming candle has to follow.
-        paxg = await self.paxg_mid()
+    async def on_tick(self, book: str, price: float, volume: float) -> None:
+        if not self.upstream_down() or price <= 0:
+            return
         now = int(time.time())
-        for channel in channels:
-            if channel.startswith("forex:xauusd"):
-                price = await self.gold(paxg)
-            elif channel.startswith("crypto:"):
-                sym = binance_symbol(channel)
-                price = prices.get(sym) if sym else None
-            elif channel.startswith("forex:"):
-                price = await self.yahoo_fx(channel)
-            else:
-                price = None
-            if price is None or price <= 0:
+        for channel, mapped in list(self.books.items()):
+            if mapped != book:
                 continue
             text = json.dumps(
                 {
@@ -383,132 +343,153 @@ class LocalBook:
                     "channel": channel,
                     "price": round_px(price),
                     "ts": now,
-                    "volume": 0,
-                    "src": "local",
+                    "volume": volume,
+                    "src": "tv",
                 },
                 separators=(",", ":"),
             )
             await self.hub.forward(text)
 
-    async def gold(self, paxg: float | None) -> float | None:
-        now = time.time()
-        previous = self.live_anchor[0] if self.live_anchor else None
-        if self.live_anchor is None or now - self.anchor_at >= 5:
-            fetched = await self.anchor()
-            self.anchor_at = now
-            if fetched is not None:
-                self.live_anchor = fetched
-        anchor = None
-        live = False
-        if self.live_anchor is not None:
-            anchor, live = self.live_anchor
-        changed = previous is None or anchor is None or abs(float(anchor) - float(previous)) >= 0.05
-        self.spot, self.paxg = follow_gold(self.spot, self.paxg, paxg, anchor, live, changed)
-        return self.spot
 
-    async def anchor(self) -> tuple[float, bool] | None:
-        try:
-            async with self.session.get(
-                "http://127.0.0.1:8088/api/v1/forex/xauusd/",
-                timeout=aiohttp.ClientTimeout(total=3),
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    source = str(data.get("source") or "")
-                    price = float(data.get("price") or 0)
-                    if price > 0 and "paxg" not in source:
-                        live = bool(data.get("live")) or source.endswith("-live")
-                        return price, live
-        except Exception:  # noqa: BLE001
-            pass
-        yahoo = await self.yahoo_last("GC=F")
-        if yahoo:
-            return yahoo, False
+HISTORY_SEM = asyncio.Semaphore(3)
+HISTORY_CACHE: dict[tuple, tuple[float, str, list]] = {}
+LATEST_TTL = 4.0
+PAGE_TTL = 300.0
+
+
+async def cached_bars(
+    session: aiohttp.ClientSession,
+    symbol: str,
+    resolution: str,
+    count: int,
+    before: float | None,
+) -> tuple[str, list]:
+    key = (symbol.upper(), resolution, int(count), int(before or 0) // 60)
+    hit = HISTORY_CACHE.get(key)
+    ttl = PAGE_TTL if before else LATEST_TTL
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1], hit[2]
+    async with HISTORY_SEM:
+        hit = HISTORY_CACHE.get(key)
+        if hit and time.monotonic() - hit[0] < ttl:
+            return hit[1], hit[2]
+        book, bars = await tv_feed.fetch_book_bars(session, symbol, resolution, count, before)
+    HISTORY_CACHE[key] = (time.monotonic(), book, bars)
+    if len(HISTORY_CACHE) > 120:
+        for old in sorted(HISTORY_CACHE, key=lambda k: HISTORY_CACHE[k][0])[:60]:
+            HISTORY_CACHE.pop(old, None)
+    return book, bars
+
+
+def _float(raw: str | None) -> float | None:
+    try:
+        value = float(raw) if raw not in (None, "") else None
+    except ValueError:
         return None
+    if value and value > 10_000_000_000:
+        value /= 1000
+    return value
 
-    async def yahoo_fx(self, channel: str) -> float | None:
-        ticker = channel.split(":")[1].lower() if ":" in channel else ""
-        symbol = YAHOO_FX.get(ticker)
-        if not symbol:
-            return None
-        cached = self.fx.get(symbol)
-        if cached and time.time() - cached[1] < 2:
-            return cached[0]
-        price = await self.yahoo_last(symbol)
-        if price is None:
-            return cached[0] if cached else None
-        self.fx[symbol] = (price, time.time())
-        return price
 
-    async def yahoo_last(self, symbol: str) -> float | None:
+async def tv_history_handler(request: web.Request) -> web.Response:
+    """Same shape as market_ticks `/tv-history`, from the broker's own book."""
+    symbol = str(request.query.get("symbol") or "").strip()
+    if ":" not in symbol:
+        return web.json_response({"detail": "symbol must be EXCHANGE:TICKER", "bars": []}, status=400)
+    resolution = str(request.query.get("resolution") or "1")
+    try:
+        count = max(1, min(int(request.query.get("count") or 500), 10_000))
+    except ValueError:
+        count = 500
+    before = _float(request.query.get("before"))
+    try:
+        book, bars = await cached_bars(request.app["session"], symbol, resolution, count, before)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("tv-history %s %s: %s", symbol, resolution, exc)
+        return web.json_response({"detail": str(exc), "symbol": symbol, "bars": []}, status=502)
+    return web.json_response({"symbol": book, "resolution": resolution, "count": len(bars), "bars": bars})
+
+
+def chart_resolution(timeframe: str, group: int) -> str:
+    group = max(1, int(group))
+    if timeframe == "1h":
+        return str(60 * group)
+    if timeframe == "1d":
+        if group == 7:
+            return "1W"
+        if group == 30:
+            return "1M"
+        return f"{group}D"
+    return str(group)
+
+
+async def chart_history_handler(request: web.Request) -> web.Response:
+    """`/crypto-chart/history` for the bare symbol, from its TradingView book.
+
+    The Iran chart store held these same broker candles. The broker's own
+    series already sits on its session grid.
+    """
+    raw = str(request.query.get("symbol") or "").strip()
+    if not raw:
+        return web.json_response({"detail": "symbol required", "bars": []}, status=400)
+    timeframe = str(request.query.get("timeframe") or "1m")
+    try:
+        group = int(request.query.get("group") or 1)
+        limit = max(1, min(int(request.query.get("limit") or 500), 10_000))
+    except ValueError:
+        return web.json_response({"detail": "bad group or limit", "bars": []}, status=400)
+    before = _float(request.query.get("before"))
+    symbol = tv_feed.symbol_book(raw, str(request.query.get("exchange") or ""))
+    resolution = chart_resolution(timeframe, group)
+    try:
+        book, bars = await cached_bars(request.app["session"], symbol, resolution, limit, before)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("chart history %s %s: %s", symbol, resolution, exc)
+        return web.json_response({"detail": str(exc), "bars": []}, status=502)
+    return web.json_response(
+        {
+            "symbol": raw.lower(),
+            "book": book,
+            "parent": timeframe,
+            "timeframe": timeframe,
+            "group": group,
+            "count": len(bars),
+            "bars": bars,
+        }
+    )
+
+
+async def tv_quote_handler(request: web.Request) -> web.Response:
+    """Last TradingView price for one broker book, for the price API."""
+    symbol = str(request.query.get("symbol") or "").strip().upper()
+    if ":" not in symbol:
+        return web.json_response({"detail": "symbol must be EXCHANGE:TICKER"}, status=400)
+    book = tv_feed.live_book(symbol)
+    local: TvBook = request.app["local"]
+    local.ask(book)
+    price = local.feed.price(book, max_age=20)
+    if price is None:
         try:
-            async with self.session.get(
-                f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                params={"interval": "1m", "range": "1d"},
-                headers={"User-Agent": "Mozilla/5.0 ForgeCharts"},
-                timeout=aiohttp.ClientTimeout(total=4),
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                data = await resp.json()
-            meta = data["chart"]["result"][0]["meta"]
-            price = float(meta.get("regularMarketPrice") or 0)
-            return price if price > 0 else None
-        except Exception:  # noqa: BLE001
-            return None
-
-    async def paxg_mid(self) -> float | None:
-        try:
-            async with self.session.get(
-                "https://api.binance.com/api/v3/ticker/bookTicker",
-                params={"symbol": "PAXGUSDT"},
-                timeout=aiohttp.ClientTimeout(total=3),
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                data = await resp.json()
-            bid = float(data.get("bidPrice") or 0)
-            ask = float(data.get("askPrice") or 0)
-        except (TypeError, ValueError, aiohttp.ClientError):
-            return None
-        if bid <= 0 or ask <= 0:
-            return None
-        return (bid + ask) / 2
-
-    async def binance_prices(self, symbols: set[str]) -> dict[str, float]:
-        if not symbols:
-            return {}
-        try:
-            async with self.session.get(
-                "https://api.binance.com/api/v3/ticker/price",
-                params={"symbols": json.dumps(sorted(symbols), separators=(",", ":"))},
-                timeout=aiohttp.ClientTimeout(total=3),
-            ) as resp:
-                if resp.status != 200:
-                    return {}
-                rows = await resp.json()
-        except Exception:  # noqa: BLE001
-            return {}
-        out: dict[str, float] = {}
-        if isinstance(rows, dict):
-            rows = [rows]
-        for row in rows:
-            try:
-                out[str(row["symbol"])] = float(row["price"])
-            except (KeyError, TypeError, ValueError):
-                continue
-        return out
+            book, rows = await cached_bars(request.app["session"], symbol, "1", 2, None)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"detail": str(exc)}, status=502)
+        if not rows:
+            return web.json_response({"detail": "no price"}, status=404)
+        price = float(rows[-1][4])
+    return web.json_response({"symbol": book, "price": price, "source": "tv", "ts": int(time.time())})
 
 
 async def health(request: web.Request) -> web.Response:
     ticks: TickHub = request.app["ticks"]
     bars: BarHub = request.app["bars"]
+    local: TvBook = request.app["local"]
     return web.json_response(
         {
             "ok": True,
             "tickViewers": len(ticks.viewers),
             "tickChannels": len(ticks.channels),
             "tickUpstream": ticks.upstream is not None and not ticks.upstream.closed,
+            "tvBooks": sorted(local.feed.subscribed),
             "barFeeds": len(bars.feeds),
         }
     )
@@ -519,8 +500,9 @@ async def start(app: web.Application) -> None:
     app["session"] = session
     app["ticks"] = TickHub(session)
     app["bars"] = BarHub(session)
+    app["local"] = TvBook(session, app["ticks"])
     app["ticks_task"] = asyncio.create_task(app["ticks"].run())
-    app["local_task"] = asyncio.create_task(LocalBook(session, app["ticks"]).run())
+    app["local_task"] = asyncio.create_task(app["local"].run())
 
 
 async def stop(app: web.Application) -> None:
@@ -538,6 +520,9 @@ def main() -> None:
     app.on_cleanup.append(stop)
     app.router.add_get("/market-ticks", ticks_handler)
     app.router.add_get("/crypto-ws", bars_handler)
+    app.router.add_get("/tv-history", tv_history_handler)
+    app.router.add_get("/crypto-chart/history", chart_history_handler)
+    app.router.add_get("/tv-quote", tv_quote_handler)
     app.router.add_get("/health", health)
     web.run_app(app, host=HOST, port=PORT, access_log=None)
 

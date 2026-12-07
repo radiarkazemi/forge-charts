@@ -3,13 +3,12 @@ import time
 from django.core.cache import cache
 from django.utils import timezone
 from .models import ForexQuote
-from .providers import fetch_binance_paxg, fetch_faraz_xauusd, fetch_iran_mirror_xauusd, fetch_yahoo_xauusd
+from .providers import fetch_faraz_xauusd, fetch_iran_mirror_xauusd, fetch_tv_xauusd
 
 CACHE_KEY = "forex:xauusd"
-# Yahoo does not need a hit on every chart poll. The chart itself drops a
-# quote whose timestamp is older than a couple of seconds, so each read
-# stamps "now" while the price stays the last real print.
-QUOTE_REFRESH_SEC = 12
+# The chart drops a quote whose timestamp is older than a couple of seconds,
+# so each read stamps "now" while the price stays the last real print.
+QUOTE_REFRESH_SEC = 1
 
 def to_dict(q: ForexQuote) -> dict:
     return {
@@ -24,9 +23,9 @@ def to_dict(q: ForexQuote) -> dict:
     }
 
 def refresh_xauusd() -> dict | None:
-    # PAXG trades tens of dollars away from FOREXCOM. Use it only when every
-    # gold book, including Yahoo, is silent.
-    payload = fetch_iran_mirror_xauusd() or fetch_faraz_xauusd() or fetch_yahoo_xauusd() or fetch_binance_paxg()
+    # TradingView's FOREXCOM book is the chart's candle book. The Iran store
+    # and Faraz carry the same FOREXCOM price when TradingView is unreachable.
+    payload = fetch_tv_xauusd() or fetch_iran_mirror_xauusd() or fetch_faraz_xauusd()
     if not payload:
         cached = cache.get(CACHE_KEY)
         return _for_chart(cached) if cached else None
