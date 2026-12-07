@@ -49,7 +49,7 @@ import {
 } from "./dealing-ranges-indicator";
 import { applyTransparency, readStylePlot } from "./study-style-plots";
 import { studyIsVisible, markChartPaintBusy } from "./study-paint-gate";
-import { exportChartBarsCached, STUDY_DEBOUNCE_MS, STUDY_MAX_BARS, STUDY_PAINT_MUTE_MS, STUDY_PRESENCE_POLL_MS } from "./chart-export-cache";
+import { exportChartBarsCached, STUDY_DEBOUNCE_MS, STUDY_MAX_BARS, STUDY_PRESENCE_POLL_MS } from "./chart-export-cache";
 
 const DR_STYLE_FALLBACK = MULTI_TF_DR_DEFAULTS;
 
@@ -61,13 +61,19 @@ const MAX_BARS = STUDY_MAX_BARS;
 const PRESENCE_POLL_MS = STUDY_PRESENCE_POLL_MS;
 /** Multi-TF + multi-scale halves need more shapes than the default Orca cap. */
 const MAX_PAINT_CMDS = 220;
-/** Ignore study_event feedback while shapes are created/removed. */
-const PAINT_MUTE_MS = STUDY_PAINT_MUTE_MS;
 /**
- * Gold Forge rereads the chart this often. The dealing-range borders follow the
- * candle that is printing, and a new signal shows without a study edit.
+ * Ignore study_event feedback while shapes are created or removed.
+ * A short mute lets our own deletions schedule another full wipe, so the
+ * drawings vanish and come back in a loop.
  */
-const GOLD_LIVE_MS = 2_000;
+const PAINT_MUTE_MS = 4_000;
+/**
+ * Gold Forge rereads the chart this often. Faster than this calls exportData
+ * again while the previous read is still on the main thread, and the chart
+ * stops and starts. The dealing-range border still moves on the candle that
+ * printed the new wick.
+ */
+const GOLD_LIVE_MS = 12_000;
 const FRAME_TTL_MS = 60_000;
 /** Chart-timeframe history for the last three results; the chart itself keeps about 1,200 candles. */
 const SIGNAL_HISTORY_BARS = 5_000;
@@ -557,7 +563,7 @@ function useRangeStudy(
           pendingRef.current = false;
           window.setTimeout(() => {
             void repaint(false);
-          }, 0);
+          }, 1_500);
         }
       }
     };
@@ -571,7 +577,7 @@ function useRangeStudy(
 
     /** Only react to create/remove/property edits — ignore noise that would loop. */
     const onStudyEvent = (...args: unknown[]) => {
-      if (isMuted()) return;
+      if (isMuted() || busyRef.current) return;
       const eventType = String(args[1] ?? args[0] ?? "");
       if (/remove/i.test(eventType)) {
         window.clearTimeout(studyTimer);
@@ -591,7 +597,7 @@ function useRangeStudy(
     };
 
     const onStudyProperties = (...args: unknown[]) => {
-      if (isMuted()) return;
+      if (isMuted() || busyRef.current) return;
       const id = String(args[0] ?? "");
       if (!id) return;
       const ours = findStudyIds().some((s) => String(s) === id);
