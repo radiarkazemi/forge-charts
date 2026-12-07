@@ -6,6 +6,10 @@
  *
  * The page's own server is on the same minute as the broker series. Sync to
  * its Date header and keep every live bucket on that clock.
+ *
+ * The header has to come from this host. The Iran history URL used to answer
+ * it, and while that host is down the request hangs, the candle never rolls,
+ * and the price-scale countdown stays blank.
  */
 
 let offsetSec = 0;
@@ -58,17 +62,22 @@ export function brokerNowSec(localMs = Date.now()): number {
 
 async function readServerOffset(): Promise<void> {
   const start = Date.now();
-  const response = await fetch("/crypto-chart/history?symbol=xauusd&timeframe=1m&limit=1", {
-    cache: "no-store",
-  });
-  const end = Date.now();
-  const header = response.headers.get("Date");
-  const serverMs = header ? Date.parse(header) : Number.NaN;
-  if (!Number.isFinite(serverMs)) return;
-  // Date is truncated to a whole second. Use the middle of that second, and
-  // the middle of the round trip, so the offset is not a full second late.
-  const delta = (serverMs + 500 - (start + end) / 2) / 1000;
-  setBrokerOffset(delta);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1_200);
+  try {
+    // Same origin, answered here. A history request would wait on the Iran host.
+    const response = await fetch("/", { method: "HEAD", cache: "no-store", signal: controller.signal });
+    const end = Date.now();
+    const header = response.headers.get("Date");
+    const serverMs = header ? Date.parse(header) : Number.NaN;
+    if (!Number.isFinite(serverMs)) return;
+    // Date is truncated to a whole second. Use the middle of that second, and
+    // the middle of the round trip, so the offset is not a full second late.
+    const delta = (serverMs + 500 - (start + end) / 2) / 1000;
+    setBrokerOffset(delta);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** One in-flight sync. A failure still marks the clock ready so candles move. */

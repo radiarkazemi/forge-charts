@@ -639,6 +639,13 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       const key = symbolBucket(symbol);
       const existing = all[key];
       const incoming = bySymbol.get(symbol) ?? { sources: [], groups: [], symbol };
+      const incomingLive = (incoming.sources ?? []).filter((entry) => entry[1] != null).length;
+      const storedLive = (existing?.sources ?? []).filter((entry) => entry[1] != null).length;
+      // An empty read happens before the chart has put the saved lines back.
+      // Treating that as "the user deleted everything" wiped ASIA, BOS and the
+      // session boxes on refresh and on the other computer. A real delete
+      // already goes through forgetLineTool.
+      if (incomingLive === 0 && storedLive > 0) continue;
       const sourceIds = new Set((incoming.sources ?? []).map(([id]) => id));
       const groupIds = new Set((incoming.groups ?? []).map(([id]) => id));
       const kept = new Map(existing?.sources ?? []);

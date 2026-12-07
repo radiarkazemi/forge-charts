@@ -796,7 +796,16 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // UTC for the rest). A stamp past the broker clock is the next candle
       // arriving early; painting it stuck every later price on that false bar.
       let target = Number.isFinite(bar.time) && bar.time > 0 ? bar.time : wall;
-      if (!daily && !brokerClockReady() && chartTime > 0) target = chartTime;
+      // Stay on the open candle until its window ends. Pinning a candle that
+      // already closed hides the price-scale countdown.
+      if (
+        !daily &&
+        !brokerClockReady() &&
+        chartTime > 0 &&
+        chartTime + step > Math.floor(Date.now() / 1000)
+      ) {
+        target = chartTime;
+      }
       if (!daily && target > nowSec) target = wall;
       if (!daily && chartTime <= 0 && target < wall) target = wall;
       if (chartTime > 0 && target !== chartTime) {
@@ -806,7 +815,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           const fillSeconds = step < 60 && delta <= step * 3;
           if (!fillSeconds) {
             this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
-            target = chartTime;
+            // The forming candle is the one open on the clock. Holding the
+            // expired history bar leaves the countdown with nothing to draw.
+            if (target !== wall) target = chartTime;
           }
         }
       }
@@ -916,15 +927,20 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         return;
       }
     }
-    // The library stores this offset once. Wait for the broker clock so the
-    // countdown hits zero when the broker minute opens, not when the PC does.
+    // The library stores this offset once and draws no countdown until it
+    // arrives. The clock is this host's Date header, so it is ready at once.
+    // A two-second wait on the Iran history URL made the library give up.
+    if (brokerClockReady()) {
+      callback(brokerNowSec());
+      return;
+    }
     let reported = false;
     const report = () => {
       if (reported) return;
       reported = true;
       callback(brokerNowSec());
     };
-    globalThis.setTimeout(report, 2_000);
+    globalThis.setTimeout(report, 700);
     void ensureBrokerClock().finally(report);
   }
 

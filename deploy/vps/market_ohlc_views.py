@@ -10,6 +10,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 from broker_session import fx_week_open, gold_series_stale, ny_session_bucket, resolve_session, session_applies
+from candle_repair import repair_reverted_closes
 
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -630,6 +631,8 @@ class OhlcView(APIView):
             bars = keep_session_bars(bars)
             if gold_roll:
                 bars = resample_bars(bars, gold_roll, session_open)
+            # A close the surrounding candles reject is not a traded wick.
+            bars = repair_reverted_closes(bars)
             if len(bars) > limit:
                 bars = bars[-limit:]
         live = bool(bars) and source != "offline"

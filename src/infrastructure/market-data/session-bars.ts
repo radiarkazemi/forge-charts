@@ -111,7 +111,11 @@ export function keepSessionOpen(currentOpen: number, incomingOpen: number, high:
  * forming bar to a dot and left the last print floating off the series.
  */
 export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
-  const close = Number.isFinite(live.close) ? live.close : broker.close;
+  const scale = Math.max(Math.abs(broker.close), 1);
+  // Another market's print (PAXG versus the gold candle) must not become the wick.
+  const tol = Math.max(30, scale * 0.008);
+  const liveClose = Number.isFinite(live.close) ? live.close : broker.close;
+  const close = Math.abs(liveClose - broker.close) <= tol ? liveClose : broker.close;
   if (!(broker.high > broker.low)) {
     const high = Math.max(live.high, close);
     const low = Math.min(live.low, close);

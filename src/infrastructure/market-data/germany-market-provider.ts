@@ -299,7 +299,8 @@ function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo): boolean {
 
 /** A print from another market (PAXG versus FOREXCOM) must not paint a wick. */
 function priceMatchesBook(price: number, anchor: number): boolean {
-  if (!Number.isFinite(anchor) || anchor <= 0) return true;
+  // No book yet: do not open the candle at whatever arrived first.
+  if (!Number.isFinite(anchor) || anchor <= 0) return false;
   return Math.abs(price - anchor) <= 30;
 }
 
@@ -339,15 +340,25 @@ function applyTick(
   const vol = Math.max(0, volumeDelta);
   // Until the broker clock is known, keep updating the open candle. Rolling on
   // the computer clock opens the next minute early (countdown stuck near 52s).
+  // A candle whose window has already ended must still roll. Leaving it in
+  // place makes the price-scale countdown (open + length − now) blank.
   if (!brokerClockReady() && current) {
-    return {
-      time: current.time,
-      open: current.open,
-      high: Math.max(current.high, price),
-      low: Math.min(current.low, price),
-      close: price,
-      volume: Math.max(0, current.volume + vol),
-    };
+    const localNow = Math.floor(Date.now() / 1000);
+    const localBucket = fxDaily
+      ? alignFxSessionDailyTime(localNow, dailyOpenHour)
+      : sessionOpen != null
+        ? alignSessionBarTime(localNow, step, sessionOpen)
+        : alignTime(localNow, step);
+    if (current.time >= localBucket) {
+      return {
+        time: current.time,
+        open: current.open,
+        high: Math.max(current.high, price),
+        low: Math.min(current.low, price),
+        close: price,
+        volume: Math.max(0, current.volume + vol),
+      };
+    }
   }
   // A fast computer clock steps into the next minute before the broker.
   // Pull that candle back onto the broker minute.
@@ -1010,6 +1021,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       // Market closed → no new forming candles (TradingView freezes the series).
       if (!isMarketSessionOpen(symbol)) return;
+      const anchor = Number.isFinite(current?.close) ? current!.close : lastPrice;
+      if (!priceMatchesBook(price, anchor)) return;
       const nowSec = Math.floor(Date.now() / 1000);
       let ts = tsSec;
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2) ts = nowSec;
@@ -1275,7 +1288,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (!Number.isFinite(price) || !isMarketSessionOpen(symbol)) return;
       const nowSec = brokerClockReady() ? brokerNowSec() : Math.floor(Date.now() / 1000);
       const bucket = nowSec - (nowSec % Math.max(1, step));
-      if (!brokerClockReady() && liveBar) {
+      if (!brokerClockReady() && liveBar && liveBar.time >= bucket) {
         liveBar = {
           time: liveBar.time,
           open: liveBar.open,
@@ -1312,6 +1325,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
 
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       if (!isMarketSessionOpen(symbol)) return;
+      const anchor = Number.isFinite(minute?.close) ? minute!.close : lastPrice;
+      if (!priceMatchesBook(price, anchor)) return;
       const nowSec = Math.floor(Date.now() / 1000);
       let ts = tsSec;
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2 || nowSec - ts > 180) ts = nowSec;

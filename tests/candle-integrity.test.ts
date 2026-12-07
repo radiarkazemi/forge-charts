@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isMarketSessionOpen, type Bar, type SymbolInfo } from "@/domain";
+import { repairRevertedCloses } from "@/infrastructure/market-data/candle-repair";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
 import { dropClosedSessionBars } from "@/infrastructure/market-data/session-fill";
 import { packLibrarySessionJson } from "@/infrastructure/tradingview/pack-session";
@@ -185,5 +186,54 @@ describe("closed market does not grow candles", () => {
     };
     expect(packed.charts[0]?.panes[0]?.sources[0]?.state.interval).toBe("1D");
     expect(packed.charts[0]?.timeScale).toEqual({ m_barSpacing: 6, m_rightOffset: 10 });
+  });
+});
+
+describe("false gold prints", () => {
+  it("drops a close the next session rejects and keeps a real wick", () => {
+    const friday = at("2026-12-04T21:58:00Z");
+    const rows = repairRevertedCloses([
+      bar(friday - 60, 3820, 3821.3, 3819.2, 3820.1),
+      bar(friday, 3820, 3821.3, 3783.3, 3783.3),
+      bar(friday + 2 * 86400, 3820.8, 3833.5, 3819.5, 3832.8),
+    ]);
+    expect(rows[1]?.close).toBeCloseTo(3820, 1);
+    expect(rows[1]?.low).toBeCloseTo(3820, 1);
+    expect(rows[1]?.high).toBeCloseTo(3821.3, 1);
+    const wick = repairRevertedCloses([
+      bar(friday - 60, 3820, 3821, 3819, 3820),
+      bar(friday, 3820, 3821, 3783, 3819),
+      bar(friday + 60, 3819, 3822, 3818, 3821),
+    ]);
+    expect(wick[1]?.low).toBe(3783);
+    expect(wick[1]?.close).toBe(3819);
+  });
+
+  it("keeps a move the next candle continues", () => {
+    const t = at("2026-12-07T01:10:00Z");
+    const rows = repairRevertedCloses([
+      bar(t - 300, 3821, 3823, 3812, 3813),
+      bar(t, 3813, 3814.3, 3781.7, 3790.5),
+      bar(t + 300, 3790.5, 3804, 3786, 3802),
+    ]);
+    expect(rows[1]?.low).toBeCloseTo(3781.7, 1);
+    expect(rows[1]?.close).toBeCloseTo(3790.5, 1);
+  });
+
+  it("does not draw the rejected close on the gold chart", () => {
+    const friday = at("2026-12-04T21:58:00Z");
+    const shown = presentCandleSeries(
+      gold,
+      "1",
+      [
+        bar(friday - 60, 3820, 3821.3, 3819.2, 3820.1),
+        bar(friday, 3820, 3821.3, 3783.3, 3783.3),
+        bar(at("2026-12-06T23:10:00Z"), 3820.8, 3833.5, 3819.5, 3832.8),
+      ],
+      60,
+    );
+    const bad = shown.find((row) => row.time === friday);
+    expect(bad?.low).toBeGreaterThan(3810);
+    expect(bad?.close).toBeGreaterThan(3810);
   });
 });

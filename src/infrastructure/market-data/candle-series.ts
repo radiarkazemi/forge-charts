@@ -2,6 +2,7 @@ import { isFxDailyBreak, type Bar, type Interval, type SymbolInfo } from "@/doma
 import { alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
+import { repairRevertedCloses } from "./candle-repair";
 import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
 
 /**
@@ -60,9 +61,10 @@ export function presentCandleSeries(
   const filled = mergeSessionBars(aligned, stepSec, sessionWall);
   const session = (symbol.session || "").toLowerCase();
   const traded = dropClosedSessionBars(symbol, filled);
-  const openSession =
-    session.startsWith("1800-1700") || session.startsWith("1700-1700")
-      ? traded.filter((bar) => !isFxDailyBreak(bar.time))
-      : traded;
-  return dropCopiedFlats(openSession);
+  const fxBook = session.startsWith("1800-1700") || session.startsWith("1700-1700");
+  const openSession = fxBook ? traded.filter((bar) => !isFxDailyBreak(bar.time)) : traded;
+  // Gold's fallback feed prints a close the next session rejects. Drop that
+  // print before the chart draws it. Real wicks and real moves stay.
+  const repaired = fxBook ? repairRevertedCloses(openSession) : openSession;
+  return dropCopiedFlats(repaired);
 }

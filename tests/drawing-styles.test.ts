@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { candleOverridesFromSettings, candleOverridesFromState } from "@/infrastructure/tradingview/candle-colors";
 import {
   forgetDrawingStyle,
+  LocalSaveLoadAdapter,
   mergeDrawingStyles,
   readDrawingStyles,
   stampLineToolStyles,
@@ -105,5 +107,66 @@ describe("saved chart colors", () => {
     const fresh = widgetAppearanceOverrides("dark", false) ?? {};
     expect(fresh["mainSeriesProperties.candleStyle.upColor"]).toBeTruthy();
     expect(fresh["paneProperties.background"]).toBeTruthy();
+  });
+
+  it("reads the candle colors out of a saved chart", () => {
+    const colors = candleOverridesFromState({
+      charts: [
+        {
+          panes: [
+            {
+              sources: [
+                {
+                  type: "MainSeries",
+                  state: { candleStyle: { upColor: "#000000", downColor: "#ffffff", drawWick: true } },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(colors["mainSeriesProperties.candleStyle.upColor"]).toBe("#000000");
+    expect(colors["mainSeriesProperties.candleStyle.downColor"]).toBe("#ffffff");
+    expect(colors["mainSeriesProperties.candleStyle.drawWick"]).toBe(true);
+    const stored = candleOverridesFromSettings({
+      "forge.candleColors.v1": JSON.stringify(colors),
+    });
+    expect(stored["mainSeriesProperties.candleStyle.upColor"]).toBe("#000000");
+  });
+});
+
+describe("drawings survive an empty chart read", () => {
+  it("does not delete saved lines when the chart has not restored them yet", async () => {
+    const bag = new Map<string, unknown>();
+    const storage = {
+      get<T>(key: string, fallback: T): T {
+        return bag.has(key) ? (bag.get(key) as T) : fallback;
+      },
+      set(key: string, value: unknown) {
+        bag.set(key, value);
+      },
+      remove(key: string) {
+        bag.delete(key);
+      },
+    };
+    const adapter = new LocalSaveLoadAdapter(storage);
+    const sources = new Map<string, unknown>([
+      ["asia", { id: "asia", symbol: "FOREXCOM:XAUUSD", state: { text: "ASIA" } }],
+    ]);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources,
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    await adapter.saveFullLineToolsState({
+      sources: new Map(),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    const loaded = await adapter.loadLineToolsAndGroups(undefined, "1", "mainSeriesLineTools", {
+      symbol: "FOREXCOM:XAUUSD",
+    });
+    expect(loaded?.sources?.get("asia")).toBeTruthy();
   });
 });

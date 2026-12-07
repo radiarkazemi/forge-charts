@@ -48,9 +48,11 @@ import {
   DEFAULT_FAVORITE_INDICATORS,
   DRAWINGS_UPDATED_EVENT,
   profilePersistHeld,
+  readUserSettings,
   SETTINGS_UPDATED_EVENT,
   USER_SETTINGS_KEY,
 } from "@/features/profile-sync";
+import { candleOverridesFromSettings, candleOverridesFromState, CANDLE_COLORS_KEY } from "@/infrastructure/tradingview/candle-colors";
 
 export interface TradingViewWidgetDeps {
   readonly controller: ChartController;
@@ -246,7 +248,29 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     const rememberChart = (state: object): object => {
       const safe = packSavedChartState(state) ?? state;
       storage.set(autosaveKey, safe);
+      // The chart snapshot is not what the library paints on the next open
+      // when chart properties still hold the default green and red. Keep the
+      // colors the user saved in the profile, and put them back after ready.
+      try {
+        const colors = candleOverridesFromState(safe);
+        if (Object.keys(colors).length && settingsAdapter && !profilePersistHeld()) {
+          settingsAdapter.setValue(CANDLE_COLORS_KEY, JSON.stringify(colors));
+        }
+      } catch {
+        /* the snapshot had no series style */
+      }
       return safe;
+    };
+    const applySavedCandleColors = (chartWidget: IChartingLibraryWidget) => {
+      try {
+        const colors = candleOverridesFromSettings(readUserSettings(storage));
+        chartWidget.applyOverrides({
+          ...colors,
+          "mainSeriesProperties.showCountdown": true,
+        });
+      } catch {
+        /* chart tearing down */
+      }
     };
 
     seedDealingRangeTemplate(storage);
@@ -312,6 +336,10 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             /* chart tearing down */
           }
         }
+        applySavedCandleColors(widget);
+        window.setTimeout(() => {
+          if (!cancelled && widget) applySavedCandleColors(widget);
+        }, 400);
         const restoreDrawingStyles = () => {
           if (cancelled || !widget) return;
           try {
@@ -532,7 +560,15 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 /* the chart keeps the lines it already has */
               });
           };
+          const onSettingsUpdated = () => {
+            if (widget) applySavedCandleColors(widget);
+          };
           window.addEventListener(DRAWINGS_UPDATED_EVENT, paintRemoteDrawings);
+          window.addEventListener(SETTINGS_UPDATED_EVENT, onSettingsUpdated);
+          // The library asks for drawings on its own schedule. Ask again so a
+          // refresh paints the symbol's lines even when that request was empty.
+          const paintSoon = window.setTimeout(paintRemoteDrawings, 800);
+          const paintLater = window.setTimeout(paintRemoteDrawings, 2_200);
           try {
             widget.subscribe("study_event", schedulePersist as never);
             widget.subscribe("drawing_event", ((sourceId: string, eventType: string) => {
@@ -591,7 +627,10 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             window.clearInterval(watchSelectedStyle);
             window.clearTimeout(persistTimer);
             window.clearTimeout(drawingSyncTimer);
+            window.clearTimeout(paintSoon);
+            window.clearTimeout(paintLater);
             window.removeEventListener(DRAWINGS_UPDATED_EVENT, paintRemoteDrawings);
+            window.removeEventListener(SETTINGS_UPDATED_EVENT, onSettingsUpdated);
             window.removeEventListener("pagehide", onLeave);
             window.removeEventListener("beforeunload", onLeave);
             document.removeEventListener("visibilitychange", onVisibility);
