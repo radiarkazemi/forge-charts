@@ -290,6 +290,20 @@ function parseBar(row: unknown): Bar | null {
   return { time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 };
 }
 
+/** An open session whose last candle is hours old is a dead feed, not a close. */
+function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo): boolean {
+  if (!bars.length || !isMarketSessionOpen(symbol)) return false;
+  const last = bars[bars.length - 1]!.time;
+  return Math.floor(Date.now() / 1000) - last > 3 * 3600;
+}
+
+/** A print from another market (PAXG versus FOREXCOM) must not paint a wick. */
+function priceMatchesBook(price: number, anchor: number): boolean {
+  // No book yet: do not open the candle at whatever arrived first.
+  if (!Number.isFinite(anchor) || anchor <= 0) return false;
+  return Math.abs(price - anchor) <= 30;
+}
+
 function alignTime(tsSec: number, step: number): number {
   // step<=0 would make `%` yield NaN and crash the Charting Library (`Invalid time value`).
   if (!Number.isFinite(tsSec) || !Number.isFinite(step) || step <= 0) {
@@ -326,15 +340,25 @@ function applyTick(
   const vol = Math.max(0, volumeDelta);
   // Until the broker clock is known, keep updating the open candle. Rolling on
   // the computer clock opens the next minute early (countdown stuck near 52s).
+  // A candle whose window has already ended must still roll. Leaving it in
+  // place makes the price-scale countdown (open + length − now) blank.
   if (!brokerClockReady() && current) {
-    return {
-      time: current.time,
-      open: current.open,
-      high: Math.max(current.high, price),
-      low: Math.min(current.low, price),
-      close: price,
-      volume: Math.max(0, current.volume + vol),
-    };
+    const localNow = Math.floor(Date.now() / 1000);
+    const localBucket = fxDaily
+      ? alignFxSessionDailyTime(localNow, dailyOpenHour)
+      : sessionOpen != null
+        ? alignSessionBarTime(localNow, step, sessionOpen)
+        : alignTime(localNow, step);
+    if (current.time >= localBucket) {
+      return {
+        time: current.time,
+        open: current.open,
+        high: Math.max(current.high, price),
+        low: Math.min(current.low, price),
+        close: price,
+        volume: Math.max(0, current.volume + vol),
+      };
+    }
   }
   // A fast computer clock steps into the next minute before the broker.
   // Pull that candle back onto the broker minute.
@@ -657,6 +681,8 @@ interface CpHub {
   interval: string;
   /** NY session open hour for 2H–12H. Shared by every listener on this socket. */
   session: number | null;
+  /** The chart's broker, so the server reads that broker's book. */
+  exchange: string;
 }
 const cpHubs = new Map<string, CpHub>();
 
@@ -679,6 +705,7 @@ function connectCpHub(key: string, hub: CpHub): void {
         op: "subscribe",
         symbol: hub.symbol,
         interval: hub.interval,
+        exchange: hub.exchange,
         ...(hub.session != null ? { session: hub.session } : {}),
       }),
     );
@@ -717,8 +744,9 @@ function openCpFetcherSocket(
   interval: Interval,
   onBar: CpBarFn,
   sessionOpen: number | null = null,
+  exchange = "",
 ): Unsubscribe {
-  const key = `${apiSymbol}|${interval}|${sessionOpen ?? ""}`;
+  const key = `${apiSymbol}|${interval}|${sessionOpen ?? ""}|${exchange}`;
   let hub = cpHubs.get(key);
   if (!hub) {
     hub = {
@@ -728,6 +756,7 @@ function openCpFetcherSocket(
       symbol: apiSymbol,
       interval: String(interval),
       session: sessionOpen,
+      exchange,
     };
     cpHubs.set(key, hub);
     connectCpHub(key, hub);
@@ -857,13 +886,20 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (mongoHistoryPlan(interval) && (route.kind !== "metal" || sessionOpen != null)) {
         try {
           bars = await fetchCpChartHistory(route.apiSymbol, interval, range, {
+            exchange: route.exchange,
             fxSession: route.kind === "forex" || route.kind === "metal",
             sessionOpen: sessionOpen ?? undefined,
             dailyOpenHour: dailyOpen ?? undefined,
+            // That history host is the Iran server. When it is down the price
+            // API still has candles, and the chart should not wait on the miss.
+            timeoutMs: route.kind === "metal" ? 2_500 : undefined,
           });
         } catch {
           bars = [];
         }
+      }
+      if ((route.kind === "metal" || route.kind === "forex") && barsAreStale(bars, symbol)) {
+        bars = [];
       }
       // Mongo on the product host is often down. Every book, including FX,
       // then reads /ohlc/ so a timeframe switch still has candles.
@@ -991,6 +1027,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       // Market closed → no new forming candles (TradingView freezes the series).
       if (!isMarketSessionOpen(symbol)) return;
+      const anchor = Number.isFinite(current?.close) ? current!.close : lastPrice;
+      if (!priceMatchesBook(price, anchor)) return;
       const nowSec = Math.floor(Date.now() / 1000);
       let ts = tsSec;
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2) ts = nowSec;
@@ -1154,6 +1192,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         }
       },
         sessionOpen,
+        route.exchange,
       ),
     );
 
@@ -1187,8 +1226,12 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const fx = await this.fetchForexXau(true);
           const price = +fx.price;
           if (!Number.isFinite(price)) return;
+          const anchor = current?.close ?? lastPrice;
+          if (!priceMatchesBook(price, anchor)) return;
           const age = Math.abs(Date.now() / 1000 - parseUpdatedAt(fx.updated_at));
-          if (age > 2) return;
+          // The socket is the Iran host. While it is quiet, keep the forming
+          // candle on the HTTP quote instead of freezing after two seconds.
+          if (age > (Date.now() - lastSocketMs > 3_000 ? 20 : 2)) return;
           onTick(price, Math.floor(Date.now() / 1000), 0);
         }, FOREX_POLL_MS),
       );
@@ -1252,7 +1295,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (!Number.isFinite(price) || !isMarketSessionOpen(symbol)) return;
       const nowSec = brokerClockReady() ? brokerNowSec() : Math.floor(Date.now() / 1000);
       const bucket = nowSec - (nowSec % Math.max(1, step));
-      if (!brokerClockReady() && liveBar) {
+      if (!brokerClockReady() && liveBar && liveBar.time >= bucket) {
         liveBar = {
           time: liveBar.time,
           open: liveBar.open,
@@ -1289,6 +1332,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
 
     const onTick = (price: number, tsSec: number, volumeDelta = 0) => {
       if (!isMarketSessionOpen(symbol)) return;
+      const anchor = Number.isFinite(minute?.close) ? minute!.close : lastPrice;
+      if (!priceMatchesBook(price, anchor)) return;
       const nowSec = Math.floor(Date.now() / 1000);
       let ts = tsSec;
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2 || nowSec - ts > 180) ts = nowSec;
@@ -1383,9 +1428,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
     // The socket has no seconds stream. "30S" used to resolve to the 1m bar
     // and that whole candle was merged into one 30s slot.
     disposers.push(
-      openCpFetcherSocket(route.apiSymbol, "1", (bar) => {
-        adoptMinute(bar);
-      }),
+      openCpFetcherSocket(
+        route.apiSymbol,
+        "1",
+        (bar) => {
+          adoptMinute(bar);
+        },
+        null,
+        route.exchange,
+      ),
     );
 
     if (route.kind === "crypto") {
@@ -1416,8 +1467,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const fx = await this.fetchForexXau(true);
           const price = +fx.price;
           if (!Number.isFinite(price)) return;
+          const anchor = minute?.close ?? lastPrice;
+          if (!priceMatchesBook(price, anchor)) return;
           const age = Math.abs(Date.now() / 1000 - parseUpdatedAt(fx.updated_at));
-          if (age > 2) return;
+          if (age > (Date.now() - lastSocketMs > 3_000 ? 20 : 2)) return;
           onTick(price, Math.floor(Date.now() / 1000), 0);
         }, FOREX_POLL_MS),
       );
@@ -1542,11 +1595,16 @@ export class GermanyMarketProvider implements MarketDataProvider {
     let parents: Bar[] = [];
     if (mongoHistoryPlan("1")) {
       try {
-        parents = await fetchCpChartHistory(route.apiSymbol, "1", {
-          from: 0,
-          to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 60,
-          countBack: parentNeed,
-        });
+        parents = await fetchCpChartHistory(
+          route.apiSymbol,
+          "1",
+          {
+            from: 0,
+            to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 60,
+            countBack: parentNeed,
+          },
+          { exchange: route.exchange },
+        );
       } catch {
         parents = [];
       }

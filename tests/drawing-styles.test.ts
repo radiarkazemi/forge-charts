@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { candleOverridesFromSettings, candleOverridesFromState } from "@/infrastructure/tradingview/candle-colors";
 import {
   forgetDrawingStyle,
+  LocalSaveLoadAdapter,
   mergeDrawingStyles,
   readDrawingStyles,
   stampLineToolStyles,
@@ -105,5 +107,134 @@ describe("saved chart colors", () => {
     const fresh = widgetAppearanceOverrides("dark", false) ?? {};
     expect(fresh["mainSeriesProperties.candleStyle.upColor"]).toBeTruthy();
     expect(fresh["paneProperties.background"]).toBeTruthy();
+  });
+
+  it("reads the candle colors out of a saved chart", () => {
+    const colors = candleOverridesFromState({
+      charts: [
+        {
+          panes: [
+            {
+              sources: [
+                {
+                  type: "MainSeries",
+                  state: { candleStyle: { upColor: "#000000", downColor: "#ffffff", drawWick: true } },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(colors["mainSeriesProperties.candleStyle.upColor"]).toBe("#000000");
+    expect(colors["mainSeriesProperties.candleStyle.downColor"]).toBe("#ffffff");
+    expect(colors["mainSeriesProperties.candleStyle.drawWick"]).toBe(true);
+    const stored = candleOverridesFromSettings({
+      "forge.candleColors.v1": JSON.stringify(colors),
+    });
+    expect(stored["mainSeriesProperties.candleStyle.upColor"]).toBe("#000000");
+  });
+});
+
+describe("drawings survive an empty chart read", () => {
+  it("does not delete saved lines when the chart has not restored them yet", async () => {
+    const bag = new Map<string, unknown>();
+    const storage = {
+      get<T>(key: string, fallback: T): T {
+        return bag.has(key) ? (bag.get(key) as T) : fallback;
+      },
+      set(key: string, value: unknown) {
+        bag.set(key, value);
+      },
+      remove(key: string) {
+        bag.delete(key);
+      },
+    };
+    const adapter = new LocalSaveLoadAdapter(storage);
+    const sources = new Map<string, unknown>([
+      ["asia", { id: "asia", symbol: "FOREXCOM:XAUUSD", state: { text: "ASIA" } }],
+    ]);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources,
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    await adapter.saveFullLineToolsState({
+      sources: new Map(),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    const loaded = await adapter.loadLineToolsAndGroups(undefined, "1", "mainSeriesLineTools", {
+      symbol: "FOREXCOM:XAUUSD",
+    });
+    expect(loaded?.sources?.get("asia")).toBeTruthy();
+  });
+});
+
+describe("indicator shapes do not pile up in saved drawings", () => {
+  const memory = () => {
+    const bag = new Map<string, unknown>();
+    return {
+      bag,
+      get<T>(key: string, fallback: T): T {
+        return bag.has(key) ? (bag.get(key) as T) : fallback;
+      },
+      set(key: string, value: unknown) {
+        bag.set(key, value);
+      },
+      remove(key: string) {
+        bag.delete(key);
+      },
+    };
+  };
+  const line = (id: string) => ({ id, symbol: "FOREXCOM:XAUUSD", state: { text: id } });
+  const bucket = (storage: ReturnType<typeof memory>, key: string) =>
+    (storage.bag.get("forge.tv.lineTools") as Record<string, { sources: Array<[string, unknown]> }>)[key]!;
+
+  it("does not store a deletion for a shape that was never saved", async () => {
+    const storage = memory();
+    const adapter = new LocalSaveLoadAdapter(storage);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    for (let i = 0; i < 50; i += 1) adapter.forgetLineTool(`study-shape-${i}`);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["study-shape-1", null]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources.map(([id]) => id)).toEqual(["mine"]);
+  });
+
+  it("still remembers that a saved drawing was deleted", async () => {
+    const storage = memory();
+    const adapter = new LocalSaveLoadAdapter(storage);
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    adapter.forgetLineTool("mine");
+    await adapter.saveLineToolsAndGroups(undefined, "1", {
+      sources: new Map([["mine", line("mine")]]),
+      groups: new Map(),
+      symbol: "FOREXCOM:XAUUSD",
+    } as never);
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toEqual([["mine", null]]);
+  });
+
+  it("clears thousands of leftover deletions and keeps the drawings", async () => {
+    const storage = memory();
+    const sources: Array<[string, unknown]> = [["keep", line("keep")]];
+    for (let i = 0; i < 5000; i += 1) sources.push([`gone-${i}`, null]);
+    storage.set("forge.tv.lineTools", { "symbol::FOREXCOM:XAUUSD": { sources, groups: [], symbol: "FOREXCOM:XAUUSD" } });
+    const adapter = new LocalSaveLoadAdapter(storage);
+    const loaded = await adapter.loadLineToolsAndGroups(undefined, "1", "mainSeriesLineTools", {
+      symbol: "FOREXCOM:XAUUSD",
+    });
+    expect(loaded?.sources?.get("keep")).toBeTruthy();
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toHaveLength(1);
   });
 });

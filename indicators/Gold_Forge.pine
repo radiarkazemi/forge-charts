@@ -1,0 +1,1225 @@
+//@version=5
+// Gold Forge for TradingView.
+// Same rules as the Forge study: one dealing range, BOS / MSS, liquidity,
+// FVG / IFVG / BPR / order block / CISD, the time table, and kill-zone signals.
+// Paste this into the Pine editor and add it to the chart.
+indicator("Gold Forge", shorttitle="Gold Forge", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500, max_bars_back=1600)
+
+TZ = "America/New_York"
+STORE = 1500
+DAY = 86400000
+
+grpM = "Modules"
+showDr = input.bool(true, "Dealing Range", group=grpM)
+showStructure = input.bool(true, "BOS / MSS", group=grpM)
+showLiquidity = input.bool(true, "Liquidity", group=grpM)
+showArrays = input.bool(true, "FVG / IFVG / BPR / OB / CISD", group=grpM)
+showTime = input.bool(true, "Time and fractals", group=grpM)
+showSignals = input.bool(true, "Signals (Long / Short, SL, TP)", group=grpM)
+showHistory = input.bool(true, "Last 3 results and win rate", group=grpM)
+
+grpS = "Settings"
+lookbackDays = input.int(90, "Lookback days", minval=1, maxval=3650, group=grpS)
+minRangePct = input.float(0.15, "Min range size (% of mid)", minval=0, maxval=5, step=0.05, group=grpS)
+showLabels = input.bool(true, "Show level tags", group=grpS)
+showFibs = input.bool(false, "Show 0.618 and 0.786", group=grpS)
+sessionHour = input.int(18, "Session open hour, New York", minval=0, maxval=23, group=grpS, tooltip="Gold on FOREXCOM, FXPRO and PEPPERSTONE uses 18. OANDA gold and FX majors use 17.")
+
+var line[] keptLines = array.new_line()
+var label[] keptLabels = array.new_label()
+var box[] keptBoxes = array.new_box()
+var float[] sO = array.new_float()
+var float[] sH = array.new_float()
+var float[] sL = array.new_float()
+var float[] sC = array.new_float()
+var int[] sT = array.new_int()
+var table hud = table.new(position.top_right, 2, 12, bgcolor=color.new(#121212, 6), border_width=1, border_color=#2E2E2E, frame_color=#2E2E2E, frame_width=1)
+var int paintedAt = 0
+
+f_clear() =>
+    while array.size(keptLines) > 0
+        line.delete(array.pop(keptLines))
+    while array.size(keptLabels) > 0
+        label.delete(array.pop(keptLabels))
+    while array.size(keptBoxes) > 0
+        box.delete(array.pop(keptBoxes))
+
+f_line(int t1, float p1, int t2, float p2, color col, string sty, int width) =>
+    int right = t2 > t1 ? t2 : t1 + 1
+    line ln = na
+    if sty == "dashed"
+        ln := line.new(t1, p1, right, p2, xloc=xloc.bar_time, extend=extend.none, color=col, style=line.style_dashed, width=width)
+    else if sty == "dotted"
+        ln := line.new(t1, p1, right, p2, xloc=xloc.bar_time, extend=extend.none, color=col, style=line.style_dotted, width=width)
+    else
+        ln := line.new(t1, p1, right, p2, xloc=xloc.bar_time, extend=extend.none, color=col, style=line.style_solid, width=width)
+    array.push(keptLines, ln)
+
+f_label(int t, float p, string txt, color col, string sty) =>
+    if str.length(txt) > 0
+        label lb = na
+        if sty == "up"
+            lb := label.new(t, p, txt, xloc=xloc.bar_time, style=label.style_label_up, color=col, textcolor=color.white, size=size.small)
+        else if sty == "down"
+            lb := label.new(t, p, txt, xloc=xloc.bar_time, style=label.style_label_down, color=col, textcolor=color.white, size=size.small)
+        else if sty == "right"
+            lb := label.new(t, p, txt, xloc=xloc.bar_time, style=label.style_label_right, color=col, textcolor=color.white, size=size.small)
+        else if sty == "center"
+            lb := label.new(t, p, txt, xloc=xloc.bar_time, style=label.style_label_center, color=col, textcolor=color.white, size=size.small)
+        else
+            lb := label.new(t, p, txt, xloc=xloc.bar_time, style=label.style_label_left, color=col, textcolor=color.white, size=size.small)
+        array.push(keptLabels, lb)
+
+f_box(int t1, float p1, int t2, float p2, color border, color fill) =>
+    int right = t2 > t1 ? t2 : t1 + 1
+    float top = math.max(p1, p2)
+    float bot = math.min(p1, p2)
+    box bx = box.new(t1, top, right, bot, xloc=xloc.bar_time, border_color=border, border_width=1, bgcolor=fill)
+    array.push(keptBoxes, bx)
+
+f_wing(int sec) =>
+    sec <= 60 ? 8 : sec <= 3600 ? 5 : sec <= 14400 ? 4 : 3
+
+f_pad(int n) =>
+    n < 10 ? "0" + str.tostring(n) : str.tostring(n)
+
+f_ny_min(int t) =>
+    hour(t, TZ) * 60 + minute(t, TZ)
+
+f_weekday(int t) =>
+    dayofweek(t, TZ)
+
+f_origin(int t, int openHour) =>
+    int y = year(t, TZ)
+    int mo = month(t, TZ)
+    int d = dayofmonth(t, TZ)
+    if hour(t, TZ) < openHour
+        int back = t - DAY
+        y := year(back, TZ)
+        mo := month(back, TZ)
+        d := dayofmonth(back, TZ)
+    timestamp(TZ, y, mo, d, openHour, 0, 0)
+
+f_align(int t, int step, int openHour) =>
+    int origin = f_origin(t, openHour)
+    if t < origin
+        origin := f_origin(t - DAY, openHour)
+    origin + int(math.floor((t - origin) / step)) * step
+
+f_at(int y, int mo, int d, int minute) =>
+    timestamp(TZ, y, mo, d, int(minute / 60), minute % 60, 0)
+
+f_dir() =>
+    int wing = f_wing(timeframe.in_seconds())
+    float ph = ta.pivothigh(high, wing, wing)
+    float pl = ta.pivotlow(low, wing, wing)
+    var float lastSH = na
+    var int lastSHBar = na
+    var float lastSL = na
+    var int lastSLBar = na
+    var int brokenSH = na
+    var int brokenSL = na
+    var int dir = 0
+    var int pendSide = 0
+    var float pendPx = na
+    var int pendIdx = na
+    if not na(ph)
+        int pBar = bar_index - wing
+        bool unbroken = na(brokenSH) or brokenSH != lastSHBar
+        if na(lastSH) or not unbroken or (dir >= 0 and ph > lastSH) or (dir < 0 and ph < lastSH)
+            lastSH := ph
+            lastSHBar := pBar
+    if not na(pl)
+        int pBar = bar_index - wing
+        bool unbroken = na(brokenSL) or brokenSL != lastSLBar
+        if na(lastSL) or not unbroken or (dir <= 0 and pl < lastSL) or (dir > 0 and pl > lastSL)
+            lastSL := pl
+            lastSLBar := pBar
+    if pendSide != 0 and bar_index > pendIdx
+        bool reclaimed = pendSide == 1 ? close < pendPx : close > pendPx
+        if reclaimed
+            dir := pendSide == 1 ? -1 : 1
+            if pendSide == 1
+                brokenSH := na
+            else
+                brokenSL := na
+            pendSide := 0
+    int pre = dir
+    bool bull = not na(lastSH) and not na(lastSHBar) and lastSHBar < bar_index and close > lastSH and (na(brokenSH) or brokenSH != lastSHBar)
+    bool bear = not na(lastSL) and not na(lastSLBar) and lastSLBar < bar_index and close < lastSL and (na(brokenSL) or brokenSL != lastSLBar)
+    if bull and bear
+        if close >= open
+            bear := false
+        else
+            bull := false
+    if bull
+        bool isMss = pre == -1
+        brokenSH := lastSHBar
+        dir := 1
+        if isMss
+            pendSide := 1
+            pendPx := lastSH
+            pendIdx := bar_index
+        else if pendSide == 1
+            pendSide := 0
+    if bear
+        bool isMss = pre == 1
+        brokenSL := lastSLBar
+        dir := -1
+        if isMss
+            pendSide := -1
+            pendPx := lastSL
+            pendIdx := bar_index
+        else if pendSide == -1
+            pendSide := 0
+    dir
+
+d15 = request.security(syminfo.tickerid, "15", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+d60 = request.security(syminfo.tickerid, "60", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+d240 = request.security(syminfo.tickerid, "240", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+dD = request.security(syminfo.tickerid, "1D", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+dW = request.security(syminfo.tickerid, "1W", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+dM = request.security(syminfo.tickerid, "1M", f_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+
+f_pick(int sec, int a, int b, int c, int d) =>
+    sec <= 60 ? a : sec <= 300 ? b : sec <= 900 ? c : sec <= 3600 ? d : 0
+
+f_name(int sec, string a, string b, string c, string d) =>
+    sec <= 60 ? a : sec <= 300 ? b : sec <= 900 ? c : sec <= 3600 ? d : ""
+
+f_chart_name(int sec) =>
+    sec < 60 ? str.tostring(sec) + "S" : sec < 3600 ? str.tostring(int(sec / 60)) + "M" : sec < 86400 ? str.tostring(int(sec / 3600)) + "H" : "Daily"
+
+f_profile(int dir) =>
+    dir == 1 ? "Bullish" : dir == -1 ? "Bearish" : "—"
+
+f_atr(float[] h, float[] l, float[] c, int index) =>
+    int start = math.max(0, index - 13)
+    float sum = 0.0
+    int count = 0
+    for i = start to index
+        float prev = i > 0 ? array.get(c, i - 1) : array.get(c, i)
+        sum += math.max(array.get(h, i) - array.get(l, i), math.abs(array.get(h, i) - prev), math.abs(array.get(l, i) - prev))
+        count += 1
+    math.max(count > 0 ? sum / count : 0.0, math.abs(array.get(c, index)) * 0.00001)
+
+f_ph(float[] h, int i, int wing) =>
+    int mid = i - wing
+    float price = na
+    if mid >= wing and i < array.size(h)
+        float hv = array.get(h, mid)
+        bool ok = true
+        for j = mid - wing to mid + wing
+            if j != mid and array.get(h, j) >= hv
+                ok := false
+                break
+        if ok
+            price := hv
+    price
+
+f_pl(float[] l, int i, int wing) =>
+    int mid = i - wing
+    float price = na
+    if mid >= wing and i < array.size(l)
+        float lv = array.get(l, mid)
+        bool ok = true
+        for j = mid - wing to mid + wing
+            if j != mid and array.get(l, j) <= lv
+                ok := false
+                break
+        if ok
+            price := lv
+    price
+
+f_cell(int row, string name, string value, color tone) =>
+    table.cell(hud, 0, row, name, text_color=#808080, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, row, value, text_color=tone, text_size=size.small, text_halign=text.align_right)
+
+f_blank(int fromRow) =>
+    if fromRow < 12
+        for i = fromRow to 11
+            table.cell(hud, 0, i, "", text_color=#808080, text_size=size.small)
+            table.cell(hud, 1, i, "", text_color=#808080, text_size=size.small)
+
+f_liquidity(float[] h, float[] l, float[] c, int[] tms, int n, int lastT, float lastC) =>
+    if showLiquidity and n >= 10
+        int curDay = f_align(lastT, DAY, sessionHour)
+        int[] dayT = array.new_int()
+        float[] dayH = array.new_float()
+        float[] dayL = array.new_float()
+        int openDay = na
+        float openH = na
+        float openL = na
+        for i = 0 to n - 1
+            int bucket = f_align(array.get(tms, i), DAY, sessionHour)
+            if bucket >= curDay
+                continue
+            if na(openDay) or bucket != openDay
+                if not na(openDay)
+                    array.push(dayT, openDay)
+                    array.push(dayH, openH)
+                    array.push(dayL, openL)
+                openDay := bucket
+                openH := array.get(h, i)
+                openL := array.get(l, i)
+            else
+                openH := math.max(openH, array.get(h, i))
+                openL := math.min(openL, array.get(l, i))
+        if not na(openDay)
+            array.push(dayT, openDay)
+            array.push(dayH, openH)
+            array.push(dayL, openL)
+        if array.size(dayT) > 0
+            int last = array.size(dayT) - 1
+            float pdh = array.get(dayH, last)
+            float pdl = array.get(dayL, last)
+            bool pdhHit = false
+            bool pdlHit = false
+            for i = 0 to n - 1
+                if array.get(tms, i) < curDay
+                    continue
+                if array.get(h, i) > pdh
+                    pdhHit := true
+                if array.get(l, i) < pdl
+                    pdlHit := true
+            if not pdhHit and pdh > lastC
+                f_line(array.get(dayT, last), pdh, lastT, pdh, #26C6DA, "dashed", 1)
+                f_label(lastT, pdh, "PDH", #26C6DA, "left")
+            if not pdlHit and pdl < lastC
+                f_line(array.get(dayT, last), pdl, lastT, pdl, #F06292, "dashed", 1)
+                f_label(lastT, pdl, "PDL", #F06292, "left")
+            int prevWeek = na
+            float wh = na
+            float wl = na
+            int wt = na
+            int curWeek = curDay - (f_weekday(curDay) - 1) * DAY
+            if array.size(dayT) > 1
+                for d = 0 to array.size(dayT) - 1
+                    int wk = array.get(dayT, d) - (f_weekday(array.get(dayT, d)) - 1) * DAY
+                    if wk >= curWeek
+                        continue
+                    if na(prevWeek) or wk != prevWeek
+                        prevWeek := wk
+                        wh := array.get(dayH, d)
+                        wl := array.get(dayL, d)
+                        wt := array.get(dayT, d)
+                    else
+                        wh := math.max(wh, array.get(dayH, d))
+                        wl := math.min(wl, array.get(dayL, d))
+            bool whHit = false
+            bool wlHit = false
+            if not na(wh)
+                for i = 0 to n - 1
+                    if array.get(tms, i) < curWeek
+                        continue
+                    if array.get(h, i) > wh
+                        whHit := true
+                    if array.get(l, i) < wl
+                        wlHit := true
+            if not na(wh) and not whHit and wh > lastC
+                f_line(wt, wh, lastT, wh, #26C6DA, "dashed", 1)
+                f_label(lastT, wh, "PWH", #26C6DA, "left")
+            if not na(wl) and not wlHit and wl < lastC
+                f_line(wt, wl, lastT, wl, #F06292, "dashed", 1)
+                f_label(lastT, wl, "PWL", #F06292, "left")
+        int step4 = 4 * 60 * 60 * 1000
+        int cur4 = f_align(lastT, step4, sessionHour)
+        int b4 = na
+        float h4 = na
+        float l4 = na
+        int t4 = na
+        for i = 0 to n - 1
+            int bucket = f_align(array.get(tms, i), step4, sessionHour)
+            if bucket >= cur4
+                continue
+            if na(b4) or bucket != b4
+                b4 := bucket
+                h4 := array.get(h, i)
+                l4 := array.get(l, i)
+                t4 := bucket
+            else
+                h4 := math.max(h4, array.get(h, i))
+                l4 := math.min(l4, array.get(l, i))
+        if not na(h4)
+            bool upHit = false
+            bool dnHit = false
+            for i = 0 to n - 1
+                if array.get(tms, i) < cur4
+                    continue
+                if array.get(h, i) > h4
+                    upHit := true
+                if array.get(l, i) < l4
+                    dnHit := true
+            if not upHit and h4 > lastC
+                f_line(t4, h4, lastT, h4, #26C6DA, "dashed", 1)
+                f_label(lastT, h4, "4H High", #26C6DA, "left")
+            if not dnHit and l4 < lastC
+                f_line(t4, l4, lastT, l4, #F06292, "dashed", 1)
+                f_label(lastT, l4, "4H Low", #F06292, "left")
+        int wing = f_wing(timeframe.in_seconds())
+        int nowMin = f_ny_min(lastT)
+        int todayId = year(lastT, TZ) * 10000 + month(lastT, TZ) * 100 + dayofmonth(lastT, TZ)
+        if timeframe.in_seconds() <= 3600
+            for s = 0 to 2
+                int st = s == 0 ? 20 * 60 : s == 1 ? 3 * 60 : 8 * 60
+                int en = s == 0 ? 24 * 60 : s == 1 ? 12 * 60 : 17 * 60
+                string nm = s == 0 ? "Asia" : s == 1 ? "London" : "NY"
+                int sid = na
+                float shi = na
+                float slo = na
+                int sHiT = na
+                int sLoT = na
+                int sLast = na
+                for i = 0 to n - 1
+                    int bt = array.get(tms, i)
+                    int mn = f_ny_min(bt)
+                    if mn < st or mn >= en
+                        continue
+                    int dayId = year(bt, TZ) * 10000 + month(bt, TZ) * 100 + dayofmonth(bt, TZ)
+                    if na(sid) or dayId != sid
+                        sid := dayId
+                        shi := array.get(h, i)
+                        slo := array.get(l, i)
+                        sHiT := bt
+                        sLoT := bt
+                        sLast := bt
+                    else
+                        if array.get(h, i) >= shi
+                            shi := array.get(h, i)
+                            sHiT := bt
+                        if array.get(l, i) <= slo
+                            slo := array.get(l, i)
+                            sLoT := bt
+                        sLast := bt
+                bool done = not na(sid) and (sid < todayId or (sid == todayId and nowMin >= en))
+                if done
+                    bool hiHit = false
+                    bool loHit = false
+                    for i = 0 to n - 1
+                        if array.get(tms, i) <= sLast
+                            continue
+                        if array.get(h, i) > shi
+                            hiHit := true
+                        if array.get(l, i) < slo
+                            loHit := true
+                    if not hiHit and shi > lastC
+                        f_line(sHiT, shi, lastT, shi, #26C6DA, "dashed", 1)
+                        f_label(lastT, shi, nm + " High", #26C6DA, "left")
+                    if not loHit and slo < lastC
+                        f_line(sLoT, slo, lastT, slo, #F06292, "dashed", 1)
+                        f_label(lastT, slo, nm + " Low", #F06292, "left")
+        float prevHi = na
+        int prevHiT = na
+        int prevHiI = na
+        float eqh = na
+        int eqhT = na
+        int eqhFrom = na
+        float prevLo = na
+        int prevLoT = na
+        int prevLoI = na
+        float eql = na
+        int eqlT = na
+        int eqlFrom = na
+        if n > wing * 2
+            for i = wing * 2 to n - 1
+                float ph = f_ph(h, i, wing)
+                float plv = f_pl(l, i, wing)
+                int mid = i - wing
+                if not na(ph)
+                    if not na(prevHi)
+                        float tol = math.max(math.abs(ph) * 0.00015, 0.05)
+                        if math.abs(ph - prevHi) <= tol
+                            float price = math.max(ph, prevHi)
+                            bool broken = false
+                            if prevHiI + 1 <= mid - 1
+                                for j = prevHiI + 1 to mid - 1
+                                    if array.get(h, j) > price
+                                        broken := true
+                                        break
+                            if not broken
+                                eqh := price
+                                eqhT := prevHiT
+                                eqhFrom := array.get(tms, mid)
+                    prevHi := ph
+                    prevHiT := array.get(tms, mid)
+                    prevHiI := mid
+                if not na(plv)
+                    if not na(prevLo)
+                        float tol = math.max(math.abs(plv) * 0.00015, 0.05)
+                        if math.abs(plv - prevLo) <= tol
+                            float price = math.min(plv, prevLo)
+                            bool broken = false
+                            if prevLoI + 1 <= mid - 1
+                                for j = prevLoI + 1 to mid - 1
+                                    if array.get(l, j) < price
+                                        broken := true
+                                        break
+                            if not broken
+                                eql := price
+                                eqlT := prevLoT
+                                eqlFrom := array.get(tms, mid)
+                    prevLo := plv
+                    prevLoT := array.get(tms, mid)
+                    prevLoI := mid
+        if not na(eqh) and eqh > lastC
+            bool hit = false
+            for i = 0 to n - 1
+                if array.get(tms, i) <= eqhFrom
+                    continue
+                if array.get(h, i) > eqh
+                    hit := true
+                    break
+            if not hit
+                f_line(eqhT, eqh, lastT, eqh, #26C6DA, "dashed", 1)
+                f_label(lastT, eqh, "EQH", #26C6DA, "left")
+        if not na(eql) and eql < lastC
+            bool hitLo = false
+            for i = 0 to n - 1
+                if array.get(tms, i) <= eqlFrom
+                    continue
+                if array.get(l, i) < eql
+                    hitLo := true
+                    break
+            if not hitLo
+                f_line(eqlT, eql, lastT, eql, #F06292, "dashed", 1)
+                f_label(lastT, eql, "EQL", #F06292, "left")
+
+f_paint(float[] o, float[] h, float[] l, float[] c, int[] tms, int itfNow, int htfNow) =>
+    int n = array.size(c)
+    int sec = timeframe.in_seconds()
+    int wing = f_wing(sec)
+    int lastT = array.get(tms, n - 1)
+    float lastC = array.get(c, n - 1)
+    int profile = 0
+    string delivery = ""
+    int row = 0
+
+    if showStructure and n >= wing * 2 + 3
+        float lastSH = na
+        int lastSHBar = na
+        float lastSL = na
+        int lastSLBar = na
+        int brokenSH = na
+        int brokenSL = na
+        int falseSH = na
+        int falseSL = na
+        int dir = 0
+        int pendSide = 0
+        float pendPx = na
+        int pendT = na
+        int pendIdx = na
+        string[] kinds = array.new_string()
+        int[] et1 = array.new_int()
+        int[] et2 = array.new_int()
+        float[] ep = array.new_float()
+        for i = 0 to n - 1
+            float ph = f_ph(h, i, wing)
+            float pl = f_pl(l, i, wing)
+            if not na(ph)
+                int pBar = i - wing
+                bool unbroken = na(brokenSH) or brokenSH != lastSHBar
+                if na(lastSH) or not unbroken or (dir >= 0 and ph > lastSH) or (dir < 0 and ph < lastSH)
+                    lastSH := ph
+                    lastSHBar := pBar
+            if not na(pl)
+                int pBar = i - wing
+                bool unbroken = na(brokenSL) or brokenSL != lastSLBar
+                if na(lastSL) or not unbroken or (dir <= 0 and pl < lastSL) or (dir > 0 and pl > lastSL)
+                    lastSL := pl
+                    lastSLBar := pBar
+            float cls = array.get(c, i)
+            float hi = array.get(h, i)
+            float lo = array.get(l, i)
+            float op = array.get(o, i)
+            int bt = array.get(tms, i)
+            if pendSide != 0 and i > pendIdx
+                bool reclaimed = pendSide == 1 ? cls < pendPx : cls > pendPx
+                if reclaimed
+                    array.push(kinds, pendSide == 1 ? "False MSS+" : "False MSS-")
+                    array.push(et1, pendT)
+                    array.push(et2, bt)
+                    array.push(ep, pendPx)
+                    dir := pendSide == 1 ? -1 : 1
+                    if pendSide == 1
+                        brokenSH := na
+                    else
+                        brokenSL := na
+                    pendSide := 0
+            int pre = dir
+            bool bull = not na(lastSH) and not na(lastSHBar) and lastSHBar < i and cls > lastSH and (na(brokenSH) or brokenSH != lastSHBar)
+            bool bear = not na(lastSL) and not na(lastSLBar) and lastSLBar < i and cls < lastSL and (na(brokenSL) or brokenSL != lastSLBar)
+            if bull and bear
+                if cls >= op
+                    bear := false
+                else
+                    bull := false
+            if dir > 0 and not bear and not na(lastSL) and not na(lastSLBar) and lastSLBar < i and lo < lastSL and cls >= lastSL and falseSL != lastSLBar
+                array.push(kinds, "False MSS-")
+                array.push(et1, array.get(tms, lastSLBar))
+                array.push(et2, bt)
+                array.push(ep, lastSL)
+                falseSL := lastSLBar
+            if dir < 0 and not bull and not na(lastSH) and not na(lastSHBar) and lastSHBar < i and hi > lastSH and cls <= lastSH and falseSH != lastSHBar
+                array.push(kinds, "False MSS+")
+                array.push(et1, array.get(tms, lastSHBar))
+                array.push(et2, bt)
+                array.push(ep, lastSH)
+                falseSH := lastSHBar
+            if bull
+                bool isMss = pre == -1
+                array.push(kinds, isMss ? "MSS+" : "BOS+")
+                array.push(et1, array.get(tms, lastSHBar))
+                array.push(et2, bt)
+                array.push(ep, lastSH)
+                brokenSH := lastSHBar
+                dir := 1
+                if isMss
+                    pendSide := 1
+                    pendPx := lastSH
+                    pendT := array.get(tms, lastSHBar)
+                    pendIdx := i
+                else if pendSide == 1
+                    pendSide := 0
+            if bear
+                bool isMss = pre == 1
+                array.push(kinds, isMss ? "MSS-" : "BOS-")
+                array.push(et1, array.get(tms, lastSLBar))
+                array.push(et2, bt)
+                array.push(ep, lastSL)
+                brokenSL := lastSLBar
+                dir := -1
+                if isMss
+                    pendSide := -1
+                    pendPx := lastSL
+                    pendT := array.get(tms, lastSLBar)
+                    pendIdx := i
+                else if pendSide == -1
+                    pendSide := 0
+        profile := dir
+        int total = array.size(kinds)
+        int fromEv = math.max(0, total - 60)
+        if fromEv < total
+            for e = fromEv to total - 1
+                string kind = array.get(kinds, e)
+                bool isFalse = str.startswith(kind, "False")
+                bool isMss = str.startswith(kind, "MSS")
+                color col = isFalse ? #90A4AE : kind == "BOS+" ? #2962FF : kind == "BOS-" ? #E53935 : kind == "MSS+" ? #00BCD4 : #FF9800
+                f_line(array.get(et1, e), array.get(ep, e), array.get(et2, e), array.get(ep, e), col, isFalse ? "dotted" : isMss ? "dashed" : "solid", isMss ? 2 : 1)
+                f_label(array.get(et2, e), array.get(ep, e), kind, col, "left")
+        if profile != 0
+            f_cell(row, "Market Profile", f_profile(profile), profile == 1 ? #089981 : #F23645)
+            row += 1
+
+    if showDr and n > 20
+        int drWing = 5
+        int[] sk = array.new_int()
+        int[] si = array.new_int()
+        float[] sp = array.new_float()
+        for i = 0 to n - 1
+            float ph = f_ph(h, i, drWing)
+            float plv = f_pl(l, i, drWing)
+            if not na(ph)
+                array.push(sk, 1)
+                array.push(si, i - drWing)
+                array.push(sp, ph)
+            if not na(plv)
+                array.push(sk, -1)
+                array.push(si, i - drWing)
+                array.push(sp, plv)
+        int[] ak = array.new_int()
+        int[] ai = array.new_int()
+        float[] ap = array.new_float()
+        if array.size(sk) > 0
+            for s = 0 to array.size(sk) - 1
+                if array.size(ak) == 0
+                    array.push(ak, array.get(sk, s))
+                    array.push(ai, array.get(si, s))
+                    array.push(ap, array.get(sp, s))
+                else
+                    int lastK = array.get(ak, array.size(ak) - 1)
+                    if lastK == array.get(sk, s)
+                        bool take = array.get(sk, s) == 1 ? array.get(sp, s) >= array.get(ap, array.size(ap) - 1) : array.get(sp, s) <= array.get(ap, array.size(ap) - 1)
+                        if take
+                            array.set(ai, array.size(ai) - 1, array.get(si, s))
+                            array.set(ap, array.size(ap) - 1, array.get(sp, s))
+                    else
+                        array.push(ak, array.get(sk, s))
+                        array.push(ai, array.get(si, s))
+                        array.push(ap, array.get(sp, s))
+        int have = 0
+        int side = 0
+        int aBar = na
+        int bBar = na
+        float aPx = na
+        float bPx = na
+        if array.size(ak) > 1
+            for s = 1 to array.size(ak) - 1
+                int ka = array.get(ak, s - 1)
+                int kb = array.get(ak, s)
+                int ia = array.get(ai, s - 1)
+                int ib = array.get(ai, s)
+                float pa = array.get(ap, s - 1)
+                float pb = array.get(ap, s)
+                int leg = 0
+                if ka == 1 and kb == -1 and ib > ia and pb < pa
+                    leg := -1
+                if ka == -1 and kb == 1 and ib > ia and pb > pa
+                    leg := 1
+                if leg != 0
+                    float top0 = math.max(pa, pb)
+                    float bot0 = math.min(pa, pb)
+                    float mid0 = (top0 + bot0) / 2.0
+                    bool big = minRangePct <= 0 or (top0 - bot0) / mid0 * 100.0 >= minRangePct
+                    bool running = false
+                    if s == array.size(ak) - 1
+                        for j = ib + 1 to n - 1
+                            if leg == -1 and array.get(l, j) < pb
+                                running := true
+                            if leg == 1 and array.get(h, j) > pb
+                                running := true
+                    if big and not running and array.get(tms, ib) >= lastT - lookbackDays * DAY
+                        have := 1
+                        side := leg
+                        aBar := ia
+                        bBar := ib
+                        aPx := pa
+                        bPx := pb
+        if have == 1
+            int left = math.min(aBar, bBar)
+            int right = math.max(aBar, bBar)
+            float top = array.get(h, left)
+            float bot = array.get(l, left)
+            for j = left to right
+                top := math.max(top, array.get(h, j))
+                bot := math.min(bot, array.get(l, j))
+            float mid = (top + bot) / 2.0
+            float rng = top - bot
+            int t0 = array.get(tms, left)
+            color prem = color.new(#F23645, 84)
+            color disc = color.new(#089981, 84)
+            f_box(t0, top, lastT, mid, prem, prem)
+            f_box(t0, mid, lastT, bot, disc, disc)
+            f_line(t0, top, lastT, top, #9598A1, "solid", 1)
+            f_line(t0, mid, lastT, mid, #D1D4DC, "dashed", 1)
+            f_line(t0, bot, lastT, bot, #9598A1, "solid", 1)
+            if showLabels
+                f_label(lastT, top, "1", #9598A1, "left")
+                f_label(lastT, mid, "0.5", #D1D4DC, "left")
+                f_label(lastT, bot, "0", #9598A1, "left")
+            if showFibs
+                float ote618 = side == 1 ? top - rng * 0.618 : bot + rng * 0.618
+                float ote786 = side == 1 ? top - rng * 0.786 : bot + rng * 0.786
+                f_line(t0, ote618, lastT, ote618, #A5D6A7, "dotted", 1)
+                f_line(t0, ote786, lastT, ote786, #4DD0E1, "dotted", 1)
+            int back = na
+            for j = bBar + 1 to n - 1
+                if array.get(l, j) <= mid and array.get(h, j) >= mid
+                    back := array.get(tms, j)
+                    break
+            if not na(back)
+                f_line(back, mid, lastT, mid, #F5C451, "solid", 2)
+
+    if showArrays and n >= 3
+        int recent = math.max(0, n - 150)
+        int[] ggD = array.new_int()
+        int[] ggI = array.new_int()
+        int[] ggT = array.new_int()
+        float[] ggL = array.new_float()
+        float[] ggH = array.new_float()
+        int[] ggS = array.new_int()
+        for i = 2 to n - 1
+            float atr = f_atr(h, l, c, i)
+            float body = math.abs(array.get(c, i - 1) - array.get(o, i - 1))
+            if body >= atr * 0.3
+                float bullGap = array.get(l, i) - array.get(h, i - 2)
+                float bearGap = array.get(l, i - 2) - array.get(h, i)
+                if bullGap >= atr * 0.15
+                    array.push(ggD, 1)
+                    array.push(ggI, i)
+                    array.push(ggT, array.get(tms, i - 2))
+                    array.push(ggL, array.get(h, i - 2))
+                    array.push(ggH, array.get(l, i))
+                    array.push(ggS, 0)
+                else if bearGap >= atr * 0.15
+                    array.push(ggD, -1)
+                    array.push(ggI, i)
+                    array.push(ggT, array.get(tms, i - 2))
+                    array.push(ggL, array.get(h, i))
+                    array.push(ggH, array.get(l, i - 2))
+                    array.push(ggS, 0)
+        if array.size(ggD) > 0
+            for i = 0 to n - 1
+                float cls = array.get(c, i)
+                float hi = array.get(h, i)
+                float lo = array.get(l, i)
+                for g = 0 to array.size(ggD) - 1
+                    if i > array.get(ggI, g) and array.get(ggS, g) != 1 and array.get(ggS, g) != 3
+                        int gd = array.get(ggD, g)
+                        if array.get(ggS, g) == 0
+                            bool closedThrough = gd == 1 ? cls < array.get(ggL, g) : cls > array.get(ggH, g)
+                            bool wicked = gd == 1 ? lo <= array.get(ggL, g) : hi >= array.get(ggH, g)
+                            if closedThrough
+                                array.set(ggS, g, 2)
+                            else if wicked
+                                array.set(ggS, g, 1)
+                        else if gd == 1 ? cls > array.get(ggH, g) : cls < array.get(ggL, g)
+                            array.set(ggS, g, 3)
+        int bprI = -1
+        int bprJ = -1
+        int nG = array.size(ggD)
+        if nG > 1
+            for stepI = 0 to nG - 1
+                if bprI >= 0
+                    break
+                int i = nG - 1 - stepI
+                for stepJ = 0 to i - 1
+                    int j = i - 1 - stepJ
+                    if array.get(ggD, j) == array.get(ggD, i)
+                        continue
+                    if array.get(ggI, i) - array.get(ggI, j) > 80
+                        break
+                    float lo2 = math.max(array.get(ggL, i), array.get(ggL, j))
+                    float hi2 = math.min(array.get(ggH, i), array.get(ggH, j))
+                    float atr2 = f_atr(h, l, c, array.get(ggI, i))
+                    if hi2 - lo2 < atr2 * 0.075
+                        continue
+                    bool left = false
+                    if array.get(ggI, i) + 1 <= n - 1
+                        for k = array.get(ggI, i) + 1 to n - 1
+                            float cls2 = array.get(c, k)
+                            if cls2 > hi2 or cls2 < lo2
+                                left := true
+                                break
+                    if not left
+                        bprI := i
+                        bprJ := j
+                        break
+        int inv = -1
+        int openBull = -1
+        int openBear = -1
+        if nG > 0
+            for stepG = 0 to nG - 1
+                int g = nG - 1 - stepG
+                if array.get(ggI, g) < recent
+                    break
+                int st = array.get(ggS, g)
+                if inv < 0 and st == 2
+                    inv := g
+                if array.get(ggD, g) == 1 and openBull < 0 and st == 0
+                    openBull := g
+                if array.get(ggD, g) == -1 and openBear < 0 and st == 0
+                    openBear := g
+        if bprI >= 0 and bprJ >= 0
+            float lo = math.max(array.get(ggL, bprI), array.get(ggL, bprJ))
+            float hi = math.min(array.get(ggH, bprI), array.get(ggH, bprJ))
+            f_box(array.get(tms, array.get(ggI, bprI)), hi, lastT, lo, color.new(#FFB300, 0), color.new(#FFB300, 86))
+            f_label(lastT, (hi + lo) / 2.0, "BPR", #FFB300, "left")
+        if inv >= 0
+            f_box(array.get(ggT, inv), array.get(ggH, inv), lastT, array.get(ggL, inv), #7E57C2, color.new(#7E57C2, 86))
+            f_label(lastT, (array.get(ggH, inv) + array.get(ggL, inv)) / 2.0, array.get(ggD, inv) == 1 ? "IFVG−" : "IFVG+", #7E57C2, "left")
+        if openBull >= 0
+            f_box(array.get(ggT, openBull), array.get(ggH, openBull), lastT, array.get(ggL, openBull), #26C6DA, color.new(#26C6DA, 86))
+            f_label(lastT, (array.get(ggH, openBull) + array.get(ggL, openBull)) / 2.0, "FVG+", #26C6DA, "left")
+        if openBear >= 0
+            f_box(array.get(ggT, openBear), array.get(ggH, openBear), lastT, array.get(ggL, openBear), #EC407A, color.new(#EC407A, 86))
+            f_label(lastT, (array.get(ggH, openBear) + array.get(ggL, openBear)) / 2.0, "FVG−", #EC407A, "left")
+
+        int runD = 0
+        int runS = 0
+        float runHi = na
+        float runLo = na
+        int[] obD = array.new_int()
+        int[] obI = array.new_int()
+        int[] obK = array.new_int()
+        float[] obH = array.new_float()
+        float[] obL = array.new_float()
+        int[] csD = array.new_int()
+        int[] csT0 = array.new_int()
+        int[] csT1 = array.new_int()
+        float[] csP = array.new_float()
+        for i = 0 to n - 1
+            float op = array.get(o, i)
+            float cls = array.get(c, i)
+            int cd = cls > op ? 1 : cls < op ? -1 : 0
+            if runD == 0
+                if cd != 0
+                    runD := cd
+                    runS := i
+                    runHi := array.get(h, i)
+                    runLo := array.get(l, i)
+            else if cd == 0 or cd == runD
+                runHi := math.max(runHi, array.get(h, i))
+                runLo := math.min(runLo, array.get(l, i))
+            else
+                int rend = i - 1
+                if rend < n - 1
+                    int idx = rend
+                    for k = rend to runS
+                        int kd = array.get(c, k) > array.get(o, k) ? 1 : array.get(c, k) < array.get(o, k) ? -1 : 0
+                        if kd == runD and math.abs(array.get(c, k) - array.get(o, k)) >= f_atr(h, l, c, k) * 0.25
+                            idx := k
+                            break
+                    int dir = runD == -1 ? 1 : -1
+                    float candleH = array.get(h, idx)
+                    float candleL = array.get(l, idx)
+                    int lastK = math.min(n - 1, rend + 12)
+                    for k = rend + 1 to lastK
+                        float clx = array.get(c, k)
+                        if dir == 1 ? clx < candleL : clx > candleH
+                            break
+                        if dir == 1 ? clx > candleH : clx < candleL
+                            array.push(obD, dir)
+                            array.push(obI, idx)
+                            array.push(obK, k)
+                            array.push(obH, candleH)
+                            array.push(obL, candleL)
+                            break
+                    int fromP = math.max(0, runS - wing)
+                    if fromP < runS
+                        bool fresh = true
+                        if runD == -1
+                            float prior = array.get(l, fromP)
+                            for p = fromP to runS - 1
+                                prior := math.min(prior, array.get(l, p))
+                            fresh := runLo <= prior
+                        else
+                            float prior = array.get(h, fromP)
+                            for p = fromP to runS - 1
+                                prior := math.max(prior, array.get(h, p))
+                            fresh := runHi >= prior
+                        if fresh
+                            float level = array.get(o, runS)
+                            for k = rend + 1 to lastK
+                                float clx = array.get(c, k)
+                                if dir == 1 ? clx < runLo : clx > runHi
+                                    break
+                                if dir == 1 ? clx > level : clx < level
+                                    array.push(csD, dir)
+                                    array.push(csT0, array.get(tms, runS))
+                                    array.push(csT1, array.get(tms, k))
+                                    array.push(csP, level)
+                                    break
+                runD := cd
+                runS := i
+                runHi := array.get(h, i)
+                runLo := array.get(l, i)
+        for dir = 1 to 1
+            int picked = 0
+            if array.size(obD) > 0
+                for pass = 0 to array.size(obD) - 1
+                    int best = -1
+                    float bestDist = 1e10
+                    for b = 0 to array.size(obD) - 1
+                        if array.get(obD, b) != 1 and array.get(obD, b) != -1
+                            continue
+                        bool used = false
+                        if b < pass
+                            used := false
+                        float dist = lastC > array.get(obH, b) ? lastC - array.get(obH, b) : lastC < array.get(obL, b) ? array.get(obL, b) - lastC : 0.0
+                        if dist < bestDist
+                            bool alive = true
+                            if array.get(obK, b) + 1 <= n - 1
+                                for k = array.get(obK, b) + 1 to n - 1
+                                    float clx = array.get(c, k)
+                                    if array.get(obD, b) == 1 ? clx < array.get(obL, b) : clx > array.get(obH, b)
+                                        alive := false
+                                        break
+                            if alive and (best < 0 or dist < bestDist)
+                                best := b
+                                bestDist := dist
+                    if best >= 0 and picked < 4
+                        bool overlap = false
+                        color col = array.get(obD, best) == 1 ? #26A69A : #42A5F5
+                        f_box(array.get(tms, array.get(obI, best)), array.get(obH, best), lastT, array.get(obL, best), col, color.new(col, 88))
+                        f_label(lastT, (array.get(obH, best) + array.get(obL, best)) / 2.0, array.get(obD, best) == 1 ? "OB+" : "OB−", col, "left")
+                        array.set(obD, best, 0)
+                        picked += 1
+        if array.size(csD) > 0
+            int lastBull = -1
+            int lastBear = -1
+            for i = 0 to array.size(csD) - 1
+                if array.get(csD, i) == 1
+                    lastBull := i
+                else
+                    lastBear := i
+            if lastBull >= 0
+                f_line(array.get(csT0, lastBull), array.get(csP, lastBull), lastT, array.get(csP, lastBull), #089981, "dashed", 1)
+                f_label(lastT, array.get(csP, lastBull), "CISD+", #089981, "left")
+            if lastBear >= 0
+                f_line(array.get(csT0, lastBear), array.get(csP, lastBear), lastT, array.get(csP, lastBear), #F23645, "dashed", 1)
+                f_label(lastT, array.get(csP, lastBear), "CISD−", #F23645, "left")
+            int newest = math.max(lastBull, lastBear)
+            if newest >= 0
+                delivery := (array.get(csD, newest) == 1 ? "Bullish" : "Bearish") + " · CISD " + str.tostring(array.get(csP, newest), "#.##")
+                if profile != 0
+                    f_cell(row, "Delivery", delivery, array.get(csD, newest) == 1 ? #089981 : #F23645)
+                    row += 1
+
+    f_liquidity(h, l, c, tms, n, lastT, lastC)
+
+    if showTime and sec < 3600
+        int y = year(lastT, TZ)
+        int mo = month(lastT, TZ)
+        int d = dayofmonth(lastT, TZ)
+        int today = timestamp(TZ, y, mo, d, 0, 0, 0)
+        for back = 0 to 1
+            int date = today - back * DAY
+            int dow = f_weekday(date)
+            if dow != dayofweek.saturday and dow != dayofweek.sunday
+                int[] sStart = array.from(20 * 60, 2 * 60, 7 * 60, 10 * 60)
+                int[] sEnd = array.from(24 * 60, 5 * 60, 10 * 60, 12 * 60)
+                int[] sPrev = array.from(1, 0, 0, 0)
+                string[] sName = array.from("Asia", "London", "New York", "London close")
+                color[] sCol = array.from(#42A5F5, #FFB300, #EF5350, #AB47BC)
+                for s = 0 to 3
+                    int host = date - array.get(sPrev, s) * DAY
+                    int t1 = f_at(year(host, TZ), month(host, TZ), dayofmonth(host, TZ), array.get(sStart, s))
+                    int t2 = f_at(year(host, TZ), month(host, TZ), dayofmonth(host, TZ), array.get(sEnd, s))
+                    float top = na
+                    float bot = na
+                    for i = 0 to n - 1
+                        int bt = array.get(tms, i)
+                        if bt >= t1 and bt < t2
+                            top := na(top) ? array.get(h, i) : math.max(top, array.get(h, i))
+                            bot := na(bot) ? array.get(l, i) : math.min(bot, array.get(l, i))
+                    if not na(top) and top > bot
+                        color col = array.get(sCol, s)
+                        f_box(t1, top, t2, bot, color.new(col, 70), color.new(col, 94))
+                        f_label(t1, top, array.get(sName, s), col, "down")
+        int minute = f_ny_min(lastT)
+        int monthNum = month(lastT, TZ)
+        string season = monthNum >= 4 and monthNum <= 6 ? "Season 1 · Compression" : monthNum >= 7 and monthNum <= 9 ? "Season 2 · Extreme" : monthNum >= 10 ? "Season 3 · Expansion" : "Season 4 · Expansion"
+        int firstDow = f_weekday(timestamp(TZ, y, mo, 1, 0, 0, 0))
+        int mondayOffset = (firstDow + 5) % 7
+        int openingWeekend = firstDow == dayofweek.saturday or firstDow == dayofweek.sunday ? 1 : 0
+        int weekN = int(math.max(1, math.floor((d - 1 + mondayOffset) / 7.0) + 1 - openingWeekend))
+        string monthPhase = weekN <= 1 ? "W1 · Compression" : weekN == 2 ? "W2 · Sweep" : "W" + str.tostring(weekN) + " · Expansion"
+        int dowNow = f_weekday(lastT)
+        string weekPhase = dowNow == dayofweek.monday ? "Mon · Compression" : dowNow == dayofweek.tuesday ? "Tue · Sweep" : dowNow == dayofweek.wednesday ? "Wed · Expansion" : dowNow == dayofweek.thursday ? "Thu · Expansion" : dowNow == dayofweek.friday ? "Fri · Continue or reverse" : "Weekend"
+        string session = minute >= 20 * 60 ? "Asia · Opening range" : minute >= 2 * 60 and minute < 5 * 60 ? "London · Sweep the Asia range" : minute >= 7 * 60 and minute < 10 * 60 ? "New York · Continue or reverse" : minute >= 10 * 60 and minute < 12 * 60 ? "London close" : "Between sessions"
+        bool inMacro = (minute >= 150 and minute < 180) or (minute >= 240 and minute < 270) or (minute >= 530 and minute < 550) or (minute >= 590 and minute < 610)
+        if profile != 0
+            f_cell(row, "Cycle", season + " · " + monthPhase, #D1D4DC)
+            row += 1
+            f_cell(row, "Week", weekPhase, dowNow == dayofweek.saturday or dowNow == dayofweek.sunday ? #808080 : #D1D4DC)
+            row += 1
+            f_cell(row, "Session", session, session == "Between sessions" ? #808080 : #F1BD75)
+            row += 1
+            if not inMacro and sec <= 15 * 60
+                int nextMin = minute < 150 ? 150 : minute < 240 ? 240 : minute < 530 ? 530 : minute < 590 ? 590 : 150
+                string nextName = nextMin == 150 ? "London sweep" : nextMin == 240 ? "London continue" : nextMin == 530 ? "NY sweep" : "NY continue"
+                int when = nextMin > minute ? f_at(y, mo, d, nextMin) : f_at(y, mo, d, nextMin) + DAY
+                string teh = f_pad(hour(when, "Asia/Tehran")) + ":" + f_pad(minute(when, "Asia/Tehran"))
+                f_cell(row, "Next macro", nextName + " · " + teh + " Tehran", #808080)
+                row += 1
+
+    if profile != 0 and sec <= 3600
+        string itfLabel = f_name(sec, "15M", "1H", "4H", "Daily")
+        string htfLabel = f_name(sec, "4H", "Daily", "Weekly", "Monthly")
+        string ltfLabel = f_chart_name(sec)
+        string align = htfLabel + " " + f_profile(htfNow) + " · " + itfLabel + " " + f_profile(itfNow) + " · " + ltfLabel + " " + f_profile(profile)
+        color tone = htfNow == 1 and itfNow == 1 and profile == 1 ? #089981 : htfNow == -1 and itfNow == -1 and profile == -1 ? #F23645 : #808080
+        f_cell(row, "Alignment", align, tone)
+        row += 1
+
+    if showSignals
+        if sec > 15 * 60
+            if profile != 0
+                f_cell(row, "Signal", "Use 1M to 15M", #808080)
+                row += 1
+        else if n >= 30
+            int wins = 0
+            int decided = 0
+            int sls = 0
+            float totalR = 0.0
+            string lastText = "Waiting for a kill zone sweep and CISD"
+            color lastTone = #808080
+            int busy = -1
+            string used = ""
+            int runD = 0
+            int runS = 0
+            float runHi = na
+            float runLo = na
+            int[] sgT = array.new_int()
+            int[] sgX = array.new_int()
+            int[] sgDir = array.new_int()
+            float[] sgE = array.new_float()
+            float[] sgS = array.new_float()
+            float[] sgP = array.new_float()
+            float[] sgR = array.new_float()
+            int[] sgOut = array.new_int()
+            int[] sgZ = array.new_int()
+            for i = 0 to n - 1
+                float op = array.get(o, i)
+                float cls = array.get(c, i)
+                int cd = cls > op ? 1 : cls < op ? -1 : 0
+                bool closeRun = runD != 0 and cd != 0 and cd != runD
+                if closeRun and runS < n - 1
+                    int rend = i - 1
+                    int fromP = math.max(0, runS - wing)
+                    bool fresh = false
+                    float sweptPx = na
+                    if fromP < runS
+                        if runD == -1
+                            float prior = array.get(l, fromP)
+                            for p = fromP to runS - 1
+                                prior := math.min(prior, array.get(l, p))
+                            fresh := runLo <= prior
+                            sweptPx := prior
+                        else
+                            float prior = array.get(h, fromP)
+                            for p = fromP to runS - 1
+                                prior := math.max(prior, array.get(h, p))
+                            fresh := runHi >= prior
+                            sweptPx := prior
+                    int confirm = -1
+                    if fresh
+                        int dir = runD == -1 ? 1 : -1
+                        float level = array.get(o, runS)
+                        int lastK = math.min(n - 1, rend + 12)
+                        for k = rend + 1 to lastK
+                            float clx = array.get(c, k)
+                            if dir == 1 ? clx < runLo : clx > runHi
+                                break
+                            if dir == 1 ? clx > level : clx < level
+                                confirm := k
+                                break
+                    if confirm > busy and confirm >= 0
+                        int ct = array.get(tms, confirm)
+                        int minute = f_ny_min(ct)
+                        int dow = f_weekday(ct)
+                        bool weekend = dow == dayofweek.saturday or dow == dayofweek.sunday
+                        int zone = not weekend and minute >= 120 and minute < 300 ? 1 : not weekend and minute >= 420 and minute < 600 ? 2 : 0
+                        string zoneKey = str.tostring(year(ct, TZ)) + str.tostring(dayofmonth(ct, TZ)) + str.tostring(zone)
+                        int dir = runD == -1 ? 1 : -1
+                        int barsAgo = n - 1 - confirm
+                        int itfThen = barsAgo == 0 ? itfNow : itfNow[barsAgo]
+                        int htfThen = barsAgo == 0 ? htfNow : htfNow[barsAgo]
+                        float extreme = dir == 1 ? runLo : runHi
+                        bool reclaimed = not na(sweptPx) and (dir == 1 ? extreme < sweptPx and array.get(c, confirm) > sweptPx : extreme > sweptPx and array.get(c, confirm) < sweptPx)
+                        bool aligned = zone != 0 and not str.contains(used, zoneKey) and itfThen == dir and htfThen != -dir and fresh and reclaimed
+                        if aligned
+                            float atr = f_atr(h, l, c, confirm)
+                            float entry = array.get(c, confirm)
+                            float stop = dir == 1 ? extreme - atr * 0.1 : extreme + atr * 0.1
+                            float risk = math.abs(entry - stop)
+                            if risk >= atr * 0.25 and risk <= atr * 4
+                                float target = entry + dir * 2.0 * risk
+                                int flatAt = f_at(year(ct, TZ), month(ct, TZ), dayofmonth(ct, TZ), 12 * 60)
+                                int outcome = 0
+                                int exitI = n - 1
+                                float exitP = na
+                                if confirm + 1 <= n - 1
+                                    for k = confirm + 1 to n - 1
+                                        int kt = array.get(tms, k)
+                                        if kt >= flatAt
+                                            outcome := 3
+                                            exitI := k
+                                            exitP := array.get(o, k)
+                                            break
+                                        bool stopHit = dir == 1 ? array.get(l, k) <= stop : array.get(h, k) >= stop
+                                        bool tgtHit = dir == 1 ? array.get(h, k) >= target : array.get(l, k) <= target
+                                        if stopHit or tgtHit
+                                            outcome := stopHit ? 2 : 1
+                                            exitI := k
+                                            exitP := stopHit ? stop : target
+                                            break
+                                float mark = na(exitP) ? lastC : exitP
+                                float r = dir * (mark - entry) / risk
+                                decided += outcome == 1 or outcome == 2 ? 1 : 0
+                                wins += outcome == 1 ? 1 : 0
+                                sls += outcome == 2 ? 1 : 0
+                                if outcome != 0
+                                    totalR += r
+                                string sideName = dir == 1 ? "Long" : "Short"
+                                string zoneName = zone == 1 ? "London" : "New York"
+                                string result = outcome == 1 ? "TP" : outcome == 2 ? "SL" : outcome == 3 ? "Flat" : "Open"
+                                lastText := outcome == 0 ? sideName + " open · SL " + str.tostring(stop, "#.##") + " · TP " + str.tostring(target, "#.##") : "Waiting · last " + sideName + " " + result
+                                lastTone := outcome == 0 ? (dir == 1 ? #089981 : #F23645) : #808080
+                                array.push(sgT, ct)
+                                array.push(sgX, outcome == 0 ? lastT : array.get(tms, exitI))
+                                array.push(sgDir, dir)
+                                array.push(sgE, entry)
+                                array.push(sgS, stop)
+                                array.push(sgP, target)
+                                array.push(sgR, r)
+                                array.push(sgOut, outcome)
+                                array.push(sgZ, zone)
+                                used := used + "|" + zoneKey
+                                busy := outcome == 0 ? n : exitI
+                    if closeRun
+                        runD := cd
+                        runS := i
+                        runHi := array.get(h, i)
+                        runLo := array.get(l, i)
+                else if runD == 0 and cd != 0
+                    runD := cd
+                    runS := i
+                    runHi := array.get(h, i)
+                    runLo := array.get(l, i)
+                else if runD != 0
+                    runHi := math.max(runHi, array.get(h, i))
+                    runLo := math.min(runLo, array.get(l, i))
+            int closedN = 0
+            if array.size(sgOut) > 0
+                for s = 0 to array.size(sgOut) - 1
+                    int oc = array.get(sgOut, s)
+                    if oc == 1 or oc == 2
+                        closedN += 1
+                int seenClosed = 0
+                for s = 0 to array.size(sgOut) - 1
+                    int oc = array.get(sgOut, s)
+                    bool isClosed = oc == 1 or oc == 2
+                    if isClosed
+                        seenClosed += 1
+                    if oc == 0 or (showHistory and isClosed and seenClosed > closedN - 3)
+                        int dir = array.get(sgDir, s)
+                        color col = dir == 1 ? #089981 : #F23645
+                        string sideName = dir == 1 ? "Long" : "Short"
+                        string zoneName = array.get(sgZ, s) == 1 ? "London" : "New York"
+                        string result = oc == 1 ? "TP" : oc == 2 ? "SL" : oc == 3 ? "Flat" : "Open"
+                        f_box(array.get(sgT, s), array.get(sgE, s), array.get(sgX, s), array.get(sgP, s), color.new(#089981, 0), color.new(#089981, 80))
+                        f_box(array.get(sgT, s), array.get(sgE, s), array.get(sgX, s), array.get(sgS, s), color.new(#F23645, 0), color.new(#F23645, 80))
+                        f_label(array.get(sgT, s), array.get(sgS, s), sideName + " · " + zoneName + " · " + result + " " + str.tostring(array.get(sgR, s), "#.#") + "R", col, dir == 1 ? "up" : "down")
+            if profile != 0
+                f_cell(row, "Signal", lastText, lastTone)
+                row += 1
+                if showHistory and decided > 0
+                    int rate = int(math.round(wins * 100.0 / decided))
+                    f_cell(row, "Record", str.tostring(wins) + " TP · " + str.tostring(sls) + " SL · " + str.tostring(rate) + "% · " + str.tostring(totalR, "#.#") + "R", totalR >= 0 ? #089981 : #F23645)
+                    row += 1
+    f_blank(row)
+    profile
+
+if barstate.isconfirmed
+    array.push(sO, open)
+    array.push(sH, high)
+    array.push(sL, low)
+    array.push(sC, close)
+    array.push(sT, time)
+    if array.size(sO) > STORE
+        array.shift(sO)
+        array.shift(sH)
+        array.shift(sL)
+        array.shift(sC)
+        array.shift(sT)
+
+int chartSec = timeframe.in_seconds()
+int itfLive = f_pick(chartSec, d15, d60, d240, dD)
+int htfLive = f_pick(chartSec, d240, dD, dW, dM)
+
+if barstate.islast and array.size(sC) >= 20 and (barstate.isnew or barstate.isconfirmed or time - paintedAt > 1000)
+    paintedAt := time
+    float[] o = array.copy(sO)
+    float[] h = array.copy(sH)
+    float[] l = array.copy(sL)
+    float[] c = array.copy(sC)
+    int[] tms = array.copy(sT)
+    if not barstate.isconfirmed
+        array.push(o, open)
+        array.push(h, high)
+        array.push(l, low)
+        array.push(c, close)
+        array.push(tms, time)
+    f_clear()
+    f_paint(o, h, l, c, tms, itfLive, htfLive)

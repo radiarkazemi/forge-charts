@@ -141,7 +141,15 @@ export async function fetchCpChartHistory(
   apiSymbol: string,
   interval: Interval,
   range: BarRange,
-  options?: { readonly fxSession?: boolean; readonly sessionOpen?: number; readonly dailyOpenHour?: number },
+  options?: {
+    /** The chart's broker. The server reads that broker's book. */
+    readonly exchange?: string;
+    readonly fxSession?: boolean;
+    readonly sessionOpen?: number;
+    readonly dailyOpenHour?: number;
+    /** Cap a dead history host. The price API answers when this one does not. */
+    readonly timeoutMs?: number;
+  },
 ): Promise<Bar[]> {
   const plan = mongoHistoryPlan(interval);
   if (!plan) throw new Error(`cp-chart-history: unsupported interval ${interval}`);
@@ -177,10 +185,11 @@ export async function fetchCpChartHistory(
     limit,
     before: range.to > 0 ? range.to : undefined,
     session: sessionStep > 0 ? sessionOpen : undefined,
+    exchange: options?.exchange || undefined,
   });
 
   const json = await fetchJson<ChartHistoryResponse>(url, {
-    timeoutMs: Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(limit)),
+    timeoutMs: Math.min(options?.timeoutMs ?? REQUEST_TIMEOUT_MS, historyTimeoutMs(limit)),
   });
   if (json.detail) throw new Error(json.detail);
 
@@ -201,6 +210,7 @@ export async function fetchCpChartHistory(
       group: 1,
       limit: parentLimit,
       before: range.to > 0 ? range.to : undefined,
+      exchange: options?.exchange || undefined,
     });
     const parentJson = await fetchJson<ChartHistoryResponse>(parentUrl, {
       timeoutMs: Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(parentLimit)),

@@ -87,6 +87,48 @@ def ny_session_bucket(ts: int, step: int, open_hour: int) -> int:
     return origin + (elapsed // int(step)) * int(step)
 
 
+def fx_week_open(ts: int) -> bool:
+    """FX and metals: Sunday 18:00 New York through Friday 17:00.
+
+    Saturday is closed, and so is the 17:00–18:00 hour. A missing bar in
+    that stretch is the real close, not a hole to fill.
+    """
+    local = datetime.fromtimestamp(int(ts), tz=NY)
+    weekday = local.weekday()  # Monday 0 … Sunday 6
+    hhmm = local.hour * 100 + local.minute
+    if weekday == 5:
+        return False
+    if weekday == 4 and hhmm >= 1700:
+        return False
+    if weekday == 6 and hhmm < 1800:
+        return False
+    if 1700 <= hhmm < 1800:
+        return False
+    return True
+
+
+def gold_series_stale(last_time: int, as_of: int) -> bool:
+    """True when the last candle is behind the session that should be printing.
+
+    While the market is closed, Friday's last bar is current. Once Sunday
+    18:00 New York has passed, a series that never left Friday is a dead feed.
+    """
+    last = int(last_time)
+    moment = int(as_of)
+    if last <= 0:
+        return True
+    if last >= moment - 3 * 3600:
+        return False
+    if not fx_week_open(moment):
+        probe = moment
+        for _ in range(80):
+            probe -= 3600
+            if fx_week_open(probe):
+                break
+        return last < probe - 6 * 3600
+    return moment - last > 3 * 3600
+
+
 def session_applies(step: int, open_hour: int | None) -> bool:
     """2H–12H only. 1H is already a clock hour; daily uses the 17:00 FX day."""
     return (

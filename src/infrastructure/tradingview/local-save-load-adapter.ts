@@ -138,6 +138,33 @@ export function refreshLayoutSnapshots(store: LineToolStore, delta: SerializedLi
 }
 
 /**
+ * Indicator shapes are removed and redrawn on every repaint. Each removal used
+ * to leave a deletion in every bucket, and 20k of them made each save and sync
+ * a 2 MB write that froze the live candle. A user never deletes this many
+ * drawings of one symbol, so a bucket over the cap is that residue.
+ */
+export const MAX_DELETED_PER_BUCKET = 1000;
+
+export function compactLineToolBucket(bucket: SerializedLineTools): SerializedLineTools {
+  const sources = bucket.sources ?? [];
+  let deleted = 0;
+  for (const entry of sources) if (entry[1] == null) deleted += 1;
+  if (deleted <= MAX_DELETED_PER_BUCKET) return bucket;
+  return { ...bucket, sources: sources.filter((entry) => entry[1] != null) };
+}
+
+export function compactLineToolStore(store: LineToolStore): LineToolStore {
+  let changed = false;
+  const out: LineToolStore = {};
+  for (const [key, bucket] of Object.entries(store)) {
+    const next = bucket ? compactLineToolBucket(bucket) : bucket;
+    if (next !== bucket) changed = true;
+    out[key] = next;
+  }
+  return changed ? out : store;
+}
+
+/**
  * A null entry is a deletion. It wins over the other device's copy, and it is
  * kept so the next sync cannot put that drawing back.
  */
@@ -160,11 +187,11 @@ export function mergeLineToolBuckets(
   apply(remote, groups, remote?.groups);
   const byId = (entries: Array<[string, unknown]>) =>
     entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return {
+  return compactLineToolBucket({
     sources: byId([...sources.entries()]),
     groups: byId([...groups.entries()]),
     symbol: remote?.symbol || local?.symbol,
-  };
+  });
 }
 
 /** Keep every symbol's drawings from both devices. A deleted drawing stays deleted. */
@@ -547,7 +574,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     state: LineToolsAndGroupsState,
   ): Promise<void> {
     const all = this.lineToolStore();
-    const serialized = serializeLineTools(state);
+    const serialized = this.dropUnsavedRemovals(all, serializeLineTools(state));
     const bySymbol = new Map<string, SerializedLineTools>();
     const looseSources: Array<[string, unknown]> = [];
     for (const [id, value] of serialized.sources ?? []) {
@@ -606,7 +633,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   saveFullLineToolsState(state: LineToolsAndGroupsState): Promise<void> {
     if (!state.sources) return Promise.resolve();
     const all = this.lineToolStore();
-    const serialized = serializeLineTools(state);
+    const serialized = this.dropUnsavedRemovals(all, serializeLineTools(state));
     const bySymbol = new Map<string, SerializedLineTools>();
     for (const [id, value] of serialized.sources ?? []) {
       const fromTool =
@@ -639,6 +666,13 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       const key = symbolBucket(symbol);
       const existing = all[key];
       const incoming = bySymbol.get(symbol) ?? { sources: [], groups: [], symbol };
+      const incomingLive = (incoming.sources ?? []).filter((entry) => entry[1] != null).length;
+      const storedLive = (existing?.sources ?? []).filter((entry) => entry[1] != null).length;
+      // An empty read happens before the chart has put the saved lines back.
+      // Treating that as "the user deleted everything" wiped ASIA, BOS and the
+      // session boxes on refresh and on the other computer. A real delete
+      // already goes through forgetLineTool.
+      if (incomingLive === 0 && storedLive > 0) continue;
       const sourceIds = new Set((incoming.sources ?? []).map(([id]) => id));
       const groupIds = new Set((incoming.groups ?? []).map(([id]) => id));
       const kept = new Map(existing?.sources ?? []);
@@ -681,27 +715,44 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   /** The drawing was removed. Remember that before a stale snapshot can save it again. */
   forgetLineTool(id: string): void {
     if (!id) return;
+    this.forgotten.add(id);
     const all = this.lineToolStore();
-    const keys = Object.keys(all);
-    if (keys.length === 0) {
-      all["deleted::drawings"] = { sources: [[id, null]], groups: [], symbol: "" };
-    }
-    for (const key of keys) {
-      const bucket = all[key];
+    // Only a saved drawing needs a deletion. Indicator shapes are never saved,
+    // and marking them in every bucket grew the store without bound.
+    let changed = false;
+    for (const [key, bucket] of Object.entries(all)) {
       if (!bucket) continue;
-      const sources = [...(bucket.sources ?? [])];
+      const sources = bucket.sources ?? [];
       const index = sources.findIndex(([sid]) => sid === id);
-      if (index >= 0) sources[index] = [id, null];
-      else sources.push([id, null]);
-      all[key] = { ...bucket, sources };
+      if (index < 0 || sources[index]![1] == null) continue;
+      const next = [...sources];
+      next[index] = [id, null];
+      all[key] = { ...bucket, sources: next };
+      changed = true;
     }
+    if (!changed) return;
     this.storage.set(KEYS.lineTools, all);
     this.onChange?.();
+  }
+
+  /** Ids removed in this session, so a stale snapshot cannot save them again. */
+  private readonly forgotten = new Set<string>();
+
+  private dropUnsavedRemovals(all: LineToolStore, serialized: SerializedLineTools): SerializedLineTools {
+    const known = new Set<string>();
+    for (const bucket of Object.values(all)) {
+      for (const [id] of bucket?.sources ?? []) known.add(id);
+    }
+    const sources = (serialized.sources ?? []).filter(([id, value]) =>
+      value == null ? known.has(id) : !this.forgotten.has(id),
+    );
+    return { ...serialized, sources: serialized.sources ? sources : null };
   }
 
   /** Undo / a new drawing with the same id may be stored again. */
   reviveLineTool(id: string): void {
     if (!id) return;
+    this.forgotten.delete(id);
     const all = this.lineToolStore();
     let changed = false;
     for (const [key, bucket] of Object.entries(all)) {
@@ -827,6 +878,9 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   }
 
   private lineToolStore(): LineToolStore {
-    return asLineToolStore(this.storage.get<unknown>(KEYS.lineTools, {}));
+    const raw = asLineToolStore(this.storage.get<unknown>(KEYS.lineTools, {}));
+    const compact = compactLineToolStore(raw);
+    if (compact !== raw) this.storage.set(KEYS.lineTools, compact);
+    return compact;
   }
 }
