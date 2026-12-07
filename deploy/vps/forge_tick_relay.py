@@ -138,7 +138,9 @@ class TickHub:
                 LOG.warning("ticks upstream failed: %s", exc)
             self.upstream = None
             await asyncio.sleep(backoff)
-            backoff = min(15.0, backoff * 2)
+            # The Iran socket stays down for long stretches. Retrying it every
+            # few seconds stalls the TradingView quotes that are carrying the chart.
+            backoff = min(60.0, backoff * 2)
 
     async def forward(self, text: str) -> None:
         try:

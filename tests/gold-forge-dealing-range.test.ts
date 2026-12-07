@@ -89,7 +89,7 @@ describe("dealing range borders", () => {
     expect(dr.ote786).toBeLessThan(dr.ote618);
   });
 
-  it("does not draw the newest leg while price is still extending it", () => {
+  it("includes a wick that is still extending the active range", () => {
     const series = bearishHeld();
     const last = series[series.length - 1]!;
     series.push({
@@ -99,8 +99,13 @@ describe("dealing range borders", () => {
       low: 87,
       close: 91,
     });
-    const ranges = computeIctConfirmedRanges(series, opts(), series[series.length - 1]!.time + 1);
-    expect(ranges.some((range) => range.bot === 88 || range.bot === 87)).toBe(false);
+    const now = series[series.length - 1]!.time + 1;
+    const ranges = computeIctConfirmedRanges(series, opts(), now);
+    const dr = ranges.find((range) => !range.bullish && range.top === 120);
+    expect(dr).toBeTruthy();
+    expect(dr!.bot).toBe(87);
+    expect(dr!.t1).toBe(series[series.length - 1]!.time);
+    assertWickRange(series, dr!);
   });
 
   it("keeps the larger range when a newer one sits inside it", () => {

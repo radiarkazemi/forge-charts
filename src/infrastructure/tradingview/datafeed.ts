@@ -32,6 +32,27 @@ import type {
 /** Tiny Yahoo demo venues — sticky chips here make Symbol Search look empty. */
 const SPARSE_EXCHANGE_FILTERS = new Set(["NASDAQ", "NYSE", "AMEX", "SP"]);
 
+/**
+ * A history request sometimes lands on an address that drops the connection.
+ * One more try reaches the address that is answering, instead of the chart
+ * going blank and then loading again.
+ */
+function transientHistoryError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "AbortError") return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return /fetch|network|502|504|reset|offline|timed out|timeout|failed/i.test(message);
+}
+
+async function retryHistory<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    if (!transientHistoryError(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return load();
+  }
+}
+
 /** Full TradingView resolution set (seconds → months). */
 export const SUPPORTED_RESOLUTIONS = [
   "1S",
@@ -564,13 +585,15 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         });
         return run.then((bars) => ({ bars, providerId: "month-page", isSynthetic: false }));
       };
-      const { bars, providerId, isSynthetic } = multiMonth
-        ? await loadMonth()
-        : await this.fetchCovering(symbol, String(resolution), {
-            from,
-            to,
-            countBack,
-          });
+      const { bars, providerId, isSynthetic } = await retryHistory(() =>
+        multiMonth
+          ? loadMonth()
+          : this.fetchCovering(symbol, String(resolution), {
+              from,
+              to,
+              countBack,
+            }),
+      );
 
       if (periodParams.firstDataRequest) {
         this.source.set({ ticker: symbol.ticker, providerId, isSynthetic });

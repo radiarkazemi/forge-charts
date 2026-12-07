@@ -7,8 +7,9 @@
  *   EQ revisit → continuation higher.
  *
  * Default: range confirms when the second swing prints (no BOS wait).
- * Borders are the wick high and wick low between those swings.
- * The newest leg stays hidden while a later wick is still extending it.
+ * Borders are the wick high and wick low of every candle in the leg.
+ * The newest leg keeps those borders as later candles extend it, so the
+ * active range updates on the candle that prints the new wick.
  * Optional `requireBosConfirm` restores the older “break the 2nd extreme” gate.
  * 4H, daily, and weekly use the broker session open when one is set.
  *
@@ -343,20 +344,44 @@ function legWicks(
 }
 
 /**
- * The latest swing is still the running extreme when a later wick takes it out.
- * That leg is not a dealing range yet.
+ * The active range is the newest leg, drawn out to the current candle.
+ * Every candle from its start through the latest bar sets the borders, including
+ * a wick that is still extending the extreme. Older legs keep the swing-to-swing
+ * wicks, because the candles after them belong to the next range.
  */
-function extremeStillRunning(
+function coverActiveRange(
+  range: ConfirmedDealingRange,
   bars: readonly OrcaBar[],
-  fromIndex: number,
-  side: 1 | -1,
-  price: number,
-): boolean {
-  for (let i = fromIndex + 1; i < bars.length; i += 1) {
-    if (side === -1 && bars[i]!.low < price) return true;
-    if (side === 1 && bars[i]!.high > price) return true;
+): ConfirmedDealingRange {
+  const start = bars.findIndex((bar) => bar.time >= range.t0);
+  if (start < 0) return range;
+  let top = range.top;
+  let bot = range.bot;
+  let extremeAt = range.t1;
+  for (let i = start; i < bars.length; i += 1) {
+    const bar = bars[i]!;
+    if (bar.high > top) {
+      top = bar.high;
+      extremeAt = Math.max(extremeAt, bar.time);
+    }
+    if (bar.low < bot) {
+      bot = bar.low;
+      extremeAt = Math.max(extremeAt, bar.time);
+    }
   }
-  return false;
+  if (top === range.top && bot === range.bot) return range;
+  const mid = (top + bot) / 2;
+  const rng = top - bot;
+  const fromHigh = range.bullish;
+  return {
+    ...range,
+    top,
+    bot,
+    mid,
+    ote618: fromHigh ? top - rng * 0.618 : bot + rng * 0.618,
+    ote786: fromHigh ? top - rng * 0.786 : bot + rng * 0.786,
+    t1: Math.max(range.t1, extremeAt),
+  };
 }
 
 function makeRange(
@@ -474,14 +499,6 @@ export function computeIctConfirmedRangesAtScale(
     if (!leg) continue;
 
     if (!opts.requireBosConfirm) {
-      // Handbook only: the newest leg stays hidden while a later wick still extends it.
-      if (
-        opts.handbook === true &&
-        s === swings.length - 1 &&
-        extremeStillRunning(bars, leg.secondBar, leg.side, leg.secondPrice)
-      ) {
-        continue;
-      }
       pending = leg;
       confirmNow(b.index);
       continue;
@@ -617,7 +634,14 @@ export function computeIctConfirmedRanges(
   if (opts.handbook === true) {
     // Drop boxes inside a larger range first, then keep the newest survivors.
     completed = filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
-    return completed.slice(-maxN);
+    completed = completed.slice(-maxN);
+    // The range on screen runs to the current candle. Its borders include every
+    // candle from its start through that candle, on whichever timeframe this is.
+    if (completed.length > 0) {
+      const last = completed.length - 1;
+      completed[last] = coverActiveRange(completed[last]!, bars);
+    }
+    return completed;
   }
   completed = completed.slice(-maxN);
   return filterNestedDealingRanges(completed, opts.hideNested !== false, toSec);
