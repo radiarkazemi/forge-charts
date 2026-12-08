@@ -426,6 +426,26 @@ export class BarReplayController {
     await this.advanceClosedOne();
   }
 
+  /**
+   * Move one candle back and drop anything already played after it, so Play
+   * draws that stretch again. A forming candle counts as the step: it is
+   * discarded and the last closed bar stays. Otherwise the closed cursor
+   * moves back one bar and the series reloads up to that bar.
+   */
+  async stepBackward(): Promise<void> {
+    if (!this.state.get().active) return;
+    this.pause();
+    const forming = this.formingTarget != null;
+    this.formingTarget = null;
+    this.formingSubs = [];
+    const { cursorIndex } = this.state.get();
+    const index = forming ? cursorIndex : cursorIndex - 1;
+    if (index < 0 || index >= this.buffer.length) return;
+    this.candleStepsSinceReload = 0;
+    await this.seekToIndex(index, { pushTick: false, reload: true });
+    this.pinCursorInView(index);
+  }
+
   async jumpToStart(): Promise<void> {
     const { startIndex, active } = this.state.get();
     if (!active || startIndex < 0) return;
@@ -798,6 +818,22 @@ export class BarReplayController {
       }
     } finally {
       this.candleStepBusy = false;
+    }
+  }
+
+  /** Keep the replay cursor at the right edge after a step back. */
+  private pinCursorInView(index: number): void {
+    const chart = this.widget?.activeChart();
+    const bar = this.buffer[index];
+    if (!chart || !bar) return;
+    try {
+      const stepSec = resolutionToSec(this.state.get().resolution);
+      const end = Number(bar.time) + stepSec;
+      const visible = Math.max(80, Math.min(400, index + 1));
+      const start = Number(this.buffer[Math.max(0, index - visible + 1)]!.time);
+      void chart.setVisibleRange({ from: start, to: end });
+    } catch {
+      /* ignore */
     }
   }
 
