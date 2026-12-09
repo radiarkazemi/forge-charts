@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OrcaBar } from "@/features/pine/orca-runtime";
-import { fractalSetup } from "@/features/gold-forge/fractal-setup";
+import { chooseEntryPlace, chooseTargetPlace, fractalSetup, type PricePlace } from "@/features/gold-forge/fractal-setup";
 import { goldEntryFrames } from "@/features/gold-forge/time";
 
 function flat(time: number, price: number): OrcaBar {
@@ -40,13 +40,13 @@ describe("Gold Forge fractals", () => {
     const entry = cmds.find((cmd) => cmd.kind === "arrow");
     expect(entry?.text).toBe("Entry");
     expect(entry?.dir).toBe(1);
-    const tp = cmds.find((cmd) => cmd.text === "TP");
+    const tp = cmds.find((cmd) => cmd.kind === "line" && (cmd.text ?? "").startsWith("TP"));
     const eq = cmds.find((cmd) => cmd.text === "EQ");
     expect(tp?.kind).toBe("line");
     expect(eq?.kind).toBe("line");
     expect(eq!.p1).toBeGreaterThan(entry!.p1);
     expect(tp!.p1).toBeGreaterThan(eq!.p1);
-    expect(row.value).toContain("5M Long entry · TP ERL+");
+    expect(row.value).toContain("5M Long entry · TP ");
     expect(row.tone).toBe("bull");
   });
 
@@ -63,7 +63,7 @@ describe("Gold Forge fractals", () => {
     const { cmds, row } = fractalSetup({ label: "5M", resolution: "5", bars }, []);
     expect(cmds.some((cmd) => cmd.text === "ERL+")).toBe(true);
     expect(cmds.some((cmd) => cmd.kind === "arrow")).toBe(false);
-    expect(cmds.some((cmd) => cmd.text === "TP")).toBe(false);
+    expect(cmds.some((cmd) => (cmd.text ?? "").startsWith("TP"))).toBe(false);
     expect(row.value).toContain("Waiting");
   });
 
@@ -77,10 +77,34 @@ describe("Gold Forge fractals", () => {
       ],
     );
     expect(cmds.filter((cmd) => cmd.kind === "arrow").map((cmd) => cmd.text)).toEqual(["5M Entry", "15M Entry"]);
-    expect(cmds.some((cmd) => cmd.text === "5M TP")).toBe(true);
+    expect(cmds.some((cmd) => (cmd.text ?? "").startsWith("5M TP"))).toBe(true);
     expect(cmds.some((cmd) => cmd.text === "15M EQ")).toBe(true);
     expect(row.value).toContain("5M Long entry");
     expect(row.value).toContain("15M Long entry");
+  });
+});
+
+describe("entry context", () => {
+  const band = { lo: 100, hi: 110 };
+  const places: PricePlace[] = [
+    { price: 104, name: "PDL", side: "low", rank: 70 },
+    { price: 108, name: "Low", side: "low", rank: 45 },
+    { price: 130, name: "PDH", side: "high", rank: 70 },
+    { price: 160, name: "High", side: "high", rank: 45 },
+  ];
+
+  it("puts the entry on the important floor inside the internal band", () => {
+    expect(chooseEntryPlace(true, band, 80, places)?.name).toBe("PDL");
+    expect(chooseEntryPlace(false, { lo: 150, hi: 165 }, 80, places)?.name).toBe("High");
+  });
+
+  it("aims the take profit at the nearer liquidity ceiling", () => {
+    const target = chooseTargetPlace(true, 104, 180, places);
+    expect(target).toEqual({ price: 130, name: "PDH" });
+  });
+
+  it("keeps the external liquidity when nothing sits in front of it", () => {
+    expect(chooseTargetPlace(true, 104, 120, [])).toEqual({ price: 120, name: "ERL+" });
   });
 });
 
