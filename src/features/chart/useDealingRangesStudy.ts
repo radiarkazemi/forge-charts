@@ -478,6 +478,8 @@ function useRangeStudy(
           label: chartFrameLabel(chartSec),
           resolution: String(interval),
           bars,
+          sessionOpenHour: opts.sessionOpenHour ?? null,
+          profile: structure?.profile ?? null,
         };
         const higherSources: FractalSource[] = [];
         const entryOnOwnCandles = (frame: FractalFrame) => frame.sec === 5 * 60 || frame.sec === 15 * 60;
@@ -491,6 +493,7 @@ function useRangeStudy(
                 bars: loaded,
                 chartBars: bars,
                 ownEntry: true,
+                sessionOpenHour: opts.sessionOpenHour ?? null,
               });
             }
           });
@@ -501,6 +504,7 @@ function useRangeStudy(
               bars: itfBars,
               chartBars: bars,
               ownEntry: entryOnOwnCandles(frames.itf),
+              sessionOpenHour: opts.sessionOpenHour ?? null,
             });
           }
           if (frames && htfBars.length) {
@@ -510,6 +514,7 @@ function useRangeStudy(
               bars: htfBars,
               chartBars: bars,
               ownEntry: entryOnOwnCandles(frames.htf),
+              sessionOpenHour: opts.sessionOpenHour ?? null,
             });
           }
         }
