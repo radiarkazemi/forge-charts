@@ -15,6 +15,7 @@ import { paintOrcaOnChart, type DrawCmd, type OrcaBar } from "@/features/pine/or
 import { paintSessionsOnChart } from "@/features/sessions/runtime";
 import { publishGoldHud } from "@/features/gold-forge/hud";
 import { fractalSetup, type FractalSource } from "@/features/gold-forge/fractal-setup";
+import { separateGoldText } from "@/features/gold-forge/label-slots";
 import { detectGoldSignals, signalDrawCmds, signalRows } from "@/features/gold-forge/signals";
 import {
   alignmentRow,
@@ -478,6 +479,9 @@ function useRangeStudy(
         }
         const fractal = fractalsOn ? fractalSetup(chartSource, higherSources) : null;
         const fractalCmds = fractal?.cmds ?? [];
+        if (spec.structure) {
+          separateGoldText([cmds, structCmds, liqCmds, arrayCmds, timeCmds, signalCmds, fractalCmds], bars);
+        }
         if ((spec.time || spec.signals || spec.fractals) && publishProfile) {
           const rows: GoldHudRow[] = [];
           if (timeOn) {
