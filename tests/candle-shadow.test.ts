@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import type { Bar } from "@/domain";
+import { allowPrint, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
+
+function candle(open: number, high: number, low: number, close: number): Bar {
+  return { time: 1_700_000_000, open, high, low, close, volume: 1 };
+}
+
+describe("live candle shadow", () => {
+  it("draws a print inside a fast market and holds one that jumps past it", () => {
+    const bar = candle(3760, 3770, 3750, 3764);
+    const guard = emptyShadowGuard();
+    expect(shadowLimit(bar)).toBe(20);
+    expect(allowPrint(guard, bar, 3748, 10)).toBe(true);
+    expect(allowPrint(guard, bar, 3900, 11)).toBe(false);
+    expect(allowPrint(guard, bar, 3902, 12)).toBe(false);
+    expect(allowPrint(guard, bar, 3762, 13)).toBe(true);
+    expect(guard.pendingCount).toBe(0);
+  });
+
+  it("accepts a move that keeps printing and ignores a replay of the same quote", () => {
+    const bar = candle(3760, 3762, 3759, 3761);
+    const guard = emptyShadowGuard();
+    expect(allowPrint(guard, bar, 3790, 20)).toBe(false);
+    expect(allowPrint(guard, bar, 3790, 20)).toBe(false);
+    expect(guard.pendingCount).toBe(1);
+    expect(allowPrint(guard, bar, 3794, 21)).toBe(false);
+    expect(allowPrint(guard, bar, 3798, 22)).toBe(true);
+  });
+
+  it("does not let a fresh broker bar add a shadow the live candle never traded", () => {
+    const live = candle(3760, 3768, 3758, 3764);
+    const broker = candle(3760, 3920, 3600, 3764);
+    const next = clipFreshBrokerWick(live, broker);
+    expect(next.high).toBe(3778);
+    expect(next.low).toBe(3748);
+    expect(next.close).toBe(3764);
+  });
+
+  it("still drops a live wick the broker candle does not have", () => {
+    const live = candle(3699, 3720, 3570, 3660);
+    const broker = candle(3606, 3679, 3570, 3660);
+    const next = clipFreshBrokerWick(live, broker);
+    expect(next.open).toBe(3606);
+    expect(next.high).toBe(3679);
+    expect(next.low).toBe(3570);
+  });
+});

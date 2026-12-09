@@ -12,6 +12,7 @@ import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
 import { adoptBrokerCandle } from "./session-bars";
+import { allowPrint, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
@@ -1070,6 +1071,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
     let lastTickMs = 0;
     let lastSocketMs = 0;
     let lastPrice = Number.NaN;
+    const shadow = emptyShadowGuard();
     // TV quote volume is the session total. Keep only the increment so a busy
     // 5m print is not copied, at the same size, onto the 4h candle.
     const quoteVolume: VolumeCursor = { last: null };
@@ -1110,6 +1112,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2) ts = nowSec;
       // Late quotes still move the forming close; only drop a dead feed.
       if (nowSec - ts > 180) ts = nowSec;
+      const basis = current ?? {
+        time: 0,
+        open: anchor,
+        high: anchor,
+        low: anchor,
+        close: anchor,
+        volume: 0,
+      };
+      if (!allowPrint(shadow, basis, price, ts)) return;
       lastTickMs = Date.now();
       lastPrice = price;
       // Paint the live price immediately. Waiting for the history seed left the
@@ -1216,12 +1227,16 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const close = closeFrom === "tick" ? base.close : next.close;
           // Server OHLC volume is per candle. A 0 from FX keeps the summed
           // quote deltas already accumulated on `base`.
-          return adoptBrokerCandle({ ...base, close }, { ...next, close });
+          const merged = { ...next, close };
+          // Live prints own the wick. A broker bar may remove a wick it does
+          // not have, and it may not add one the tape never traded.
+          if (closeFrom === "tick") return clipFreshBrokerWick({ ...base, close }, merged);
+          return adoptBrokerCandle({ ...base, close }, merged);
         };
 
-        // Live ticks own the forming close. The broker bar owns the open and
-        // the wicks. Rewriting the open to the previous close made a candle
-        // the source does not have.
+        // Live ticks own the forming close and a wick they actually traded.
+        // The broker bar still supplies the open. Rewriting that open to the
+        // previous close made a candle the source does not have.
         // A just-closed bar still has to be delivered. Dropping it left the
         // tick-built candle on screen until a refresh.
         if (aligned.time < wallBucket) {
@@ -1334,7 +1349,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
             return;
           }
           if (aligned.time === current.time) {
-            emit(adoptBrokerCandle(current, { ...aligned, close: current.close }));
+            emit(clipFreshBrokerWick(current, { ...aligned, close: current.close }));
           }
         } catch {
           /* ignore */
@@ -1367,6 +1382,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const quoteVolume: VolumeCursor = { last: null };
 
     let lastPrice = Number.NaN;
+    const shadow = emptyShadowGuard();
     const paintLive = (price: number) => {
       if (!Number.isFinite(price) || !isMarketSessionOpen(symbol)) return;
       const nowSec = brokerClockReady() ? brokerNowSec() : Math.floor(Date.now() / 1000);
@@ -1413,6 +1429,15 @@ export class GermanyMarketProvider implements MarketDataProvider {
       const nowSec = Math.floor(Date.now() / 1000);
       let ts = tsSec;
       if (!Number.isFinite(ts) || ts <= 0 || ts > nowSec + 2 || nowSec - ts > 180) ts = nowSec;
+      const basis = minute ?? {
+        time: 0,
+        open: anchor,
+        high: anchor,
+        low: anchor,
+        close: anchor,
+        volume: 0,
+      };
+      if (!allowPrint(shadow, basis, price, ts)) return;
       lastTickMs = Date.now();
       lastPrice = price;
       minute = applyTick(minute, price, ts, 60, volumeDelta, false);
@@ -1430,7 +1455,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
         tickClose = false;
       } else if (t === minute.time) {
         const close = tickClose ? minute.close : bar.close;
-        minute = adoptBrokerCandle({ ...minute, close }, { ...bar, time: t, close });
+        const broker = { ...bar, time: t, close };
+        minute = tickClose
+          ? clipFreshBrokerWick({ ...minute, close }, broker)
+          : adoptBrokerCandle({ ...minute, close }, broker);
       } else {
         return;
       }

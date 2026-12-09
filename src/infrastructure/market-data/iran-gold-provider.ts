@@ -12,6 +12,7 @@ import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { targetHistoryDepth } from "./cp-chart-history";
 import { FIRST_HISTORY_PAGE, historyFetchLimit, historyTimeoutMs } from "./history-page";
+import { allowPrint, emptyShadowGuard } from "./tick-shadow";
 
 /**
  * Iran domestic gold from Faraz (native symbols):
@@ -455,6 +456,7 @@ export class IranGoldProvider implements MarketDataProvider {
     let lastEmittedTime = -1;
     let lastTickMs = 0;
     let readyForTicks = false;
+    const shadow = emptyShadowGuard();
     const pending: Array<{ price: number; tsSec: number }> = [];
 
     const emit = (bar: Bar) => {
@@ -478,6 +480,15 @@ export class IranGoldProvider implements MarketDataProvider {
         if (pending.length > 50) pending.shift();
         return;
       }
+      const basis = current ?? {
+        time: 0,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume: 0,
+      };
+      if (current && !allowPrint(shadow, basis, price, ts)) return;
       // Sparse Faraz polls: short bridge only (do not invent long flat series).
       const next = applyTick(current, price, ts, step);
       if (current && next.time > current.time + step) {
@@ -496,7 +507,6 @@ export class IranGoldProvider implements MarketDataProvider {
           }
         }
       }
-      // Leave live wicks alone — history sanitize already crushes absurd spikes.
       emit(next);
     };
 
@@ -530,6 +540,8 @@ export class IranGoldProvider implements MarketDataProvider {
       } finally {
         readyForTicks = true;
         for (const tick of pending.splice(0)) {
+          const basis = current;
+          if (basis && !allowPrint(shadow, basis, tick.price, tick.tsSec)) continue;
           emit(applyTick(current, tick.price, tick.tsSec, step));
         }
       }
