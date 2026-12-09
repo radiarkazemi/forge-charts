@@ -8,6 +8,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Typography from "@mui/material/Typography";
 import { useState, type MouseEvent } from "react";
 import { useServices } from "@/app/use-services";
+import { isDevSite } from "@/dev-site";
 import { chartSurface } from "@/features/chart/chart-surface";
 import { MOBILE_BOTTOM_BAR_HEIGHT } from "@/features/layout/mobile-chrome";
 import { useStore } from "@/shared/hooks/useStore";
@@ -81,6 +82,8 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
   const playing = snap.phase === "playing";
   const candleByCandle = snap.candleByCandle;
   const canStep = snap.cursorIndex >= 0 && snap.cursorIndex < snap.bufferLength - 1;
+  const canStepBack = snap.cursorIndex > 0 || snap.formProgress > 0 || playing;
+  const devReplay = isDevSite();
   const resolutionLabel = controller.resolutionLabel();
   const speedOptions = candleByCandle ? CANDLE_SPEED_OPTIONS : FORM_SPEED_OPTIONS;
   const speedMeta =
@@ -188,6 +191,17 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
           >
             Select bar
           </MenuItem>
+          {devReplay ? (
+            <MenuItem
+              disabled={!canStepBack}
+              onClick={() => {
+                setSelectAnchor(null);
+                void controller.stepBackward();
+              }}
+            >
+              Step back one bar
+            </MenuItem>
+          ) : null}
           <MenuItem
             disabled={snap.startIndex < 0}
             onClick={() => {
@@ -255,6 +269,18 @@ export function BarReplayToolbar({ controller, forceVisible = false }: BarReplay
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
         </ButtonBase>
+
+        {devReplay ? (
+          <ButtonBase
+            sx={chrome.iconBtn}
+            title="Back one bar"
+            aria-label="Back one bar"
+            disabled={!canStepBack}
+            onClick={() => void controller.stepBackward()}
+          >
+            <StepBackIcon />
+          </ButtonBase>
+        ) : null}
 
         {/* Step forward */}
         <ButtonBase
@@ -467,6 +493,21 @@ function PauseIcon() {
     <svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor" aria-hidden>
       <rect x="5" y="4" width="2.8" height="10" rx="0.6" />
       <rect x="10.2" y="4" width="2.8" height="10" rx="0.6" />
+    </svg>
+  );
+}
+
+function StepBackIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden>
+      <path d="M4.8 4.2v9.6" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+      <path
+        d="M13.8 4.4v9.2L7.2 9l6.6-4.6z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+        fill="none"
+      />
     </svg>
   );
 }
