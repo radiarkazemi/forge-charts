@@ -14,6 +14,9 @@
  * CISD follows handbook lesson 4.2: the open of the first candle in the run of
  * opposite candles that made the turn. A close past that open, within twelve
  * candles and before the run's extreme is taken, is the change in delivery.
+ * The order block of that same turn approves the CISD. While that block still
+ * holds, it is the IOF, and the CISD stays drawn when a later shift would
+ * otherwise replace it, so a pullback to the level is visible.
  */
 
 import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
@@ -54,7 +57,12 @@ export interface GoldArrays {
   readonly zones: readonly ArrayZone[];
   /** Order blocks no close has gone through, the two nearest to price on each side. */
   readonly blocks: readonly OrderBlock[];
-  /** The latest CISD on each side. */
+  /**
+   * The order block that approved a CISD and is still holding. Drawn even when
+   * nearer blocks would otherwise take both slots on that side.
+   */
+  readonly iof: readonly OrderBlock[];
+  /** The latest CISD on each side, plus a CISD whose IOF price just respected. */
   readonly cisd: readonly CisdLevel[];
 }
 
@@ -285,6 +293,47 @@ export function detectCisd(bars: readonly OrcaBar[], wing: number): CisdLevel[] 
   return out.sort((a, b) => a.t1 - b.t1);
 }
 
+/** How far back a pullback can reach the IOF and still keep that CISD on the chart. */
+const IOF_LOOKBACK = 72;
+
+/**
+ * The IOF is the last order block of the CISD's own turn whose near edge is
+ * the CISD open. A block from a different swing does not approve it.
+ */
+function approvingBlock(
+  bars: readonly OrcaBar[],
+  level: CisdLevel,
+  blocks: readonly OrderBlock[],
+): OrderBlock | null {
+  const start = bars.findIndex((bar) => bar.time === level.t0);
+  const confirm = bars.findIndex((bar) => bar.time === level.t1);
+  if (start < 0 || confirm < 0) return null;
+  let chosen: OrderBlock | null = null;
+  for (const block of blocks) {
+    if (block.dir !== level.dir) continue;
+    if (block.index < start || block.index > confirm || block.confirmIndex > confirm) continue;
+    const span = Math.max(block.hi - block.lo, Math.abs(level.price) * 1e-5);
+    const inside = level.price >= block.lo && level.price <= block.hi;
+    const edge = level.dir === -1 ? block.lo : block.hi;
+    if (!inside && Math.abs(edge - level.price) > span * 0.15) continue;
+    if (!chosen || block.index > chosen.index) chosen = block;
+  }
+  return chosen;
+}
+
+/** Bars since this IOF was rejected: a wick into it that closed back out. */
+function rejectionAge(bars: readonly OrcaBar[], block: OrderBlock): number | null {
+  const from = Math.max(block.confirmIndex + 1, bars.length - IOF_LOOKBACK);
+  let age: number | null = null;
+  for (let k = from; k < bars.length; k += 1) {
+    const bar = bars[k]!;
+    if (bar.high < block.lo || bar.low > block.hi) continue;
+    const rejected = block.dir === -1 ? bar.close < block.lo : bar.close > block.hi;
+    if (rejected) age = bars.length - 1 - k;
+  }
+  return age;
+}
+
 /** Order blocks with no close past their far side after they confirmed. */
 export function holdingOrderBlocks(bars: readonly OrcaBar[], blocks: readonly OrderBlock[]): OrderBlock[] {
   return blocks.filter((block) => {
@@ -297,9 +346,10 @@ export function holdingOrderBlocks(bars: readonly OrcaBar[], blocks: readonly Or
 }
 
 export function detectGoldArrays(bars: readonly OrcaBar[], interval: string): GoldArrays {
-  if (bars.length < 3) return { zones: [], blocks: [], cisd: [] };
+  if (bars.length < 3) return { zones: [], blocks: [], iof: [], cisd: [] };
   const zones = gapZones(bars);
-  const holding = holdingOrderBlocks(bars, detectOrderBlocks(bars));
+  const found = detectOrderBlocks(bars);
+  const holding = holdingOrderBlocks(bars, found);
   const close = bars[bars.length - 1]!.close;
   const distance = (block: OrderBlock) =>
     close > block.hi ? close - block.hi : close < block.lo ? block.lo - close : 0;
@@ -322,7 +372,35 @@ export function detectGoldArrays(bars: readonly OrcaBar[], interval: string): Go
     const latest = [...all].reverse().find((level) => level.dir === dir);
     if (latest) cisd.push(latest);
   }
-  return { zones, blocks, cisd: cisd.sort((a, b) => a.t1 - b.t1) };
+  const iof: OrderBlock[] = [];
+  for (const dir of [1, -1] as const) {
+    const approved = all
+      .filter((level) => level.dir === dir)
+      .map((level) => {
+        const block = approvingBlock(bars, level, holding);
+        return block ? { level, block, age: rejectionAge(bars, block) } : null;
+      })
+      .filter((item): item is { level: CisdLevel; block: OrderBlock; age: number | null } => item != null);
+    const recent = bars.slice(-IOF_LOOKBACK);
+    const extreme = dir === -1
+      ? Math.max(...recent.map((bar) => bar.high))
+      : Math.min(...recent.map((bar) => bar.low));
+    // The pullback tagged this block: the recent high (or low) traded into it.
+    const tagged = approved
+      .filter((item) => extreme >= item.block.lo && extreme <= item.block.hi)
+      .sort((a, b) => {
+        const edge = (block: OrderBlock) => (dir === -1 ? block.lo : block.hi);
+        return Math.abs(edge(a.block) - extreme) - Math.abs(edge(b.block) - extreme);
+      });
+    const respected = approved.filter((item) => item.age != null).sort((a, b) => a.age! - b.age!);
+    const pick = tagged[0] ?? respected[0] ?? approved[approved.length - 1];
+    if (!pick) continue;
+    if (!cisd.some((level) => level.t0 === pick.level.t0 && level.t1 === pick.level.t1 && level.dir === pick.level.dir)) {
+      cisd.push(pick.level);
+    }
+    iof.push(pick.block);
+  }
+  return { zones, blocks, iof, cisd: cisd.sort((a, b) => a.t1 - b.t1) };
 }
 
 function zoneColor(zone: ArrayZone): string {
@@ -353,7 +431,9 @@ export function arrayDrawCmds(arrays: GoldArrays, lastTime: number): DrawCmd[] {
     });
     cmds.push({ kind: "label", t1: lastTime, p1: (zone.hi + zone.lo) / 2, color, fill: color, text: zoneLabel(zone) });
   }
-  for (const block of arrays.blocks) {
+  const iofKey = (block: OrderBlock) => `${block.dir}|${block.t0}`;
+  const iofKeys = new Set(arrays.iof.map(iofKey));
+  const drawBlock = (block: OrderBlock, label: string, fillAlpha: number) => {
     const color = block.dir === 1 ? BULL_OB : BEAR_OB;
     cmds.push({
       kind: "rect",
@@ -363,7 +443,7 @@ export function arrayDrawCmds(arrays: GoldArrays, lastTime: number): DrawCmd[] {
       p2: block.lo,
       color,
       fill: color,
-      fillAlpha: 0.12,
+      fillAlpha,
       borderWidth: 1,
     });
     cmds.push({
@@ -372,17 +452,32 @@ export function arrayDrawCmds(arrays: GoldArrays, lastTime: number): DrawCmd[] {
       p1: (block.hi + block.lo) / 2,
       color,
       fill: color,
-      text: block.dir === 1 ? "OB+" : "OB−",
+      text: label,
     });
+  };
+  for (const block of arrays.blocks) {
+    if (iofKeys.has(iofKey(block))) continue;
+    drawBlock(block, block.dir === 1 ? "OB+" : "OB−", 0.12);
+  }
+  for (const block of arrays.iof) {
+    drawBlock(block, block.dir === 1 ? "IOF+" : "IOF−", 0.18);
   }
   const newest = arrays.cisd[arrays.cisd.length - 1];
+  const backed = (level: CisdLevel) =>
+    arrays.iof.some((block) => {
+      if (block.dir !== level.dir) return false;
+      if (level.price >= block.lo && level.price <= block.hi) return true;
+      const edge = level.dir === -1 ? block.lo : block.hi;
+      return Math.abs(edge - level.price) <= Math.max(block.hi - block.lo, Math.abs(level.price) * 1e-5) * 0.2;
+    });
   for (const level of arrays.cisd) {
     const color = level.dir === 1 ? BULL_CISD : BEAR_CISD;
+    const extend = level === newest || backed(level);
     cmds.push({
       kind: "line",
       t1: level.t0,
       p1: level.price,
-      t2: level === newest ? Math.max(lastTime, level.t1) : level.t1,
+      t2: extend ? Math.max(lastTime, level.t1) : level.t1,
       p2: level.price,
       color,
       width: 1,
