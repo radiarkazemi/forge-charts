@@ -3544,7 +3544,8 @@ async def tv_history(request: web.Request) -> web.Response:
     before_raw = request.query.get("before")
     before = float(before_raw) if before_raw not in (None, "") else None
     ip = _client_ip(request)
-    if not _ip_burst_ok(_TV_HIST_IP, ip, 2.0, 6):
+    # A VPN exit is one address for many charts. 6 calls in 2s returned empty history.
+    if not _ip_burst_ok(_TV_HIST_IP, ip, 2.0, 40):
         return web.json_response({"detail": "too many history requests", "bars": []}, status=429)
 
     cache_key = (symbol, resolution, count, int((before or 0) // 60))
@@ -3727,6 +3728,10 @@ def main() -> None:
     app.router.add_get("/tsetmc/catalog", tsetmc_catalog)
     app.router.add_get("/tv-history", tv_history)
     app.router.add_get("/health", health)
+    from forge_gpt_api import handle_chart, handle_openapi
+
+    app.router.add_get("/api/forge-gpt/chart", handle_chart)
+    app.router.add_get("/api/forge-gpt/openapi.json", handle_openapi)
     app.on_startup.append(start_background)
     app.on_cleanup.append(cleanup)
     LOG.info(
