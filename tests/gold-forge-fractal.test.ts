@@ -40,7 +40,13 @@ describe("Gold Forge fractals", () => {
     const entry = cmds.find((cmd) => cmd.kind === "arrow");
     expect(entry?.text).toBe("Entry");
     expect(entry?.dir).toBe(1);
-    expect(row.value).toContain("5M Long entry");
+    const tp = cmds.find((cmd) => cmd.text === "TP");
+    const eq = cmds.find((cmd) => cmd.text === "EQ");
+    expect(tp?.kind).toBe("line");
+    expect(eq?.kind).toBe("line");
+    expect(eq!.p1).toBeGreaterThan(entry!.p1);
+    expect(tp!.p1).toBeGreaterThan(eq!.p1);
+    expect(row.value).toContain("5M Long entry · TP ERL+");
     expect(row.tone).toBe("bull");
   });
 
@@ -57,6 +63,7 @@ describe("Gold Forge fractals", () => {
     const { cmds, row } = fractalSetup({ label: "5M", resolution: "5", bars }, []);
     expect(cmds.some((cmd) => cmd.text === "ERL+")).toBe(true);
     expect(cmds.some((cmd) => cmd.kind === "arrow")).toBe(false);
+    expect(cmds.some((cmd) => cmd.text === "TP")).toBe(false);
     expect(row.value).toContain("Waiting");
   });
 
@@ -70,6 +77,8 @@ describe("Gold Forge fractals", () => {
       ],
     );
     expect(cmds.filter((cmd) => cmd.kind === "arrow").map((cmd) => cmd.text)).toEqual(["5M Entry", "15M Entry"]);
+    expect(cmds.some((cmd) => cmd.text === "5M TP")).toBe(true);
+    expect(cmds.some((cmd) => cmd.text === "15M EQ")).toBe(true);
     expect(row.value).toContain("5M Long entry");
     expect(row.value).toContain("15M Long entry");
   });

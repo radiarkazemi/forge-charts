@@ -8,6 +8,8 @@
  * The chart fractal keeps its last few legs. The intermediate and higher
  * fractals add the leg that is active now. A 1M chart also reads the 5M and
  * 15M entries from those candles, so a 1M close does not cancel them.
+ * From an entry, EQ is the middle of the leg, where price can stall and pull
+ * back. TP is the far external liquidity.
  */
 
 import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
@@ -17,6 +19,8 @@ import type { GoldHudRow } from "./time";
 
 const BULL = "#2962FF";
 const BEAR = "#F23645";
+const TP = "#089981";
+const EQ = "#B2B5BE";
 const CHART_FRACTALS = 3;
 const HIGHER_FRACTALS = 1;
 const ENTRY_BARS = 6;
@@ -80,8 +84,8 @@ function drawFractal(
   limit: number,
   chartBars: readonly OrcaBar[] | undefined,
   ownEntry: boolean,
-): { entry: string | null; tone: GoldHudRow["tone"] } {
-  if (bars.length < 20) return { entry: null, tone: "muted" };
+): { entry: string | null; target: string | null; tone: GoldHudRow["tone"] } {
+  if (bars.length < 20) return { entry: null, target: null, tone: "muted" };
   const wing = goldStructurePivot(resolution);
   const lastTime = (chartBars ?? bars)[Math.max(0, (chartBars ?? bars).length - 1)]!.time;
   const ranges = computeIctConfirmedRanges(
@@ -104,6 +108,7 @@ function drawFractal(
     bars[bars.length - 1]!.time,
   );
   let entry: string | null = null;
+  let target: string | null = null;
   let tone: GoldHudRow["tone"] = "muted";
   const name = prefix(label, chart);
   ranges.forEach((range, index) => {
@@ -161,18 +166,49 @@ function drawFractal(
     if (failed(probe, range.t1, range.bullish, band)) return;
     const hit = formingEntry(probe, range.t1, band, range.bullish);
     if (!hit) return;
+    const entryPrice = range.bullish ? band.lo : band.hi;
+    const aim = range.bullish ? range.top : range.bot;
+    const middle = (range.top + range.bot) / 2;
     cmds.push({
       kind: "arrow",
       t1: hit.time,
-      p1: range.bullish ? band.lo : band.hi,
+      p1: entryPrice,
       color,
       dir: range.bullish ? 1 : -1,
       text: chart ? "Entry" : `${name.trim()} Entry`,
     });
+    const between = range.bullish ? middle > entryPrice && middle < aim : middle < entryPrice && middle > aim;
+    if (between) {
+      cmds.push({
+        kind: "line",
+        t1: hit.time,
+        p1: middle,
+        t2: end,
+        p2: middle,
+        color: EQ,
+        width: 1,
+        style: "dotted",
+        hAlign: "right",
+        text: chart ? "EQ" : `${name.trim()} EQ`,
+      });
+    }
+    cmds.push({
+      kind: "line",
+      t1: hit.time,
+      p1: aim,
+      t2: end,
+      p2: aim,
+      color: TP,
+      width: 1,
+      style: "dashed",
+      hAlign: "right",
+      text: chart ? "TP" : `${name.trim()} TP`,
+    });
     entry = range.bullish ? "Long" : "Short";
+    target = range.bullish ? "ERL+" : "ERL−";
     tone = range.bullish ? "bull" : "bear";
   });
-  return { entry, tone };
+  return { entry, target, tone };
 }
 
 export function fractalSetup(chart: FractalSource, higher: readonly FractalSource[]): { cmds: DrawCmd[]; row: GoldHudRow } {
@@ -191,7 +227,8 @@ export function fractalSetup(chart: FractalSource, higher: readonly FractalSourc
       source.ownEntry === true,
     );
     if (!result.entry) return;
-    parts.push(`${source.label} ${result.entry} entry`);
+    const aim = result.target ? ` · TP ${result.target}` : "";
+    parts.push(`${source.label} ${result.entry} entry${aim}`);
     tone = result.tone;
   };
   take(chart, true, CHART_FRACTALS);
