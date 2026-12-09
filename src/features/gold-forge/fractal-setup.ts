@@ -6,7 +6,8 @@
  * range liquidity. When price is trading that band and has not closed through
  * the other side, the setup is still forming and that is the entry.
  * The chart fractal keeps its last few legs. The intermediate and higher
- * fractals add the leg that is active now.
+ * fractals add the leg that is active now. A 1M chart also reads the 5M and
+ * 15M entries from those candles, so a 1M close does not cancel them.
  */
 
 import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
@@ -26,6 +27,8 @@ export interface FractalSource {
   readonly bars: readonly OrcaBar[];
   /** Chart candles, so a higher fractal entry sits on a candle this chart has. */
   readonly chartBars?: readonly OrcaBar[];
+  /** Decide the entry on this fractal's own candles. Used for 5M and 15M. */
+  readonly ownEntry?: boolean;
 }
 
 interface Band {
@@ -76,6 +79,7 @@ function drawFractal(
   chart: boolean,
   limit: number,
   chartBars: readonly OrcaBar[] | undefined,
+  ownEntry: boolean,
 ): { entry: string | null; tone: GoldHudRow["tone"] } {
   if (bars.length < 20) return { entry: null, tone: "muted" };
   const wing = goldStructurePivot(resolution);
@@ -153,7 +157,7 @@ function drawFractal(
       fontSize: 11,
       hAlign: "right",
     });
-    const probe = chartBars ?? bars;
+    const probe = ownEntry ? bars : (chartBars ?? bars);
     if (failed(probe, range.t1, range.bullish, band)) return;
     const hit = formingEntry(probe, range.t1, band, range.bullish);
     if (!hit) return;
@@ -163,7 +167,7 @@ function drawFractal(
       p1: range.bullish ? band.lo : band.hi,
       color,
       dir: range.bullish ? 1 : -1,
-      text: "Entry",
+      text: chart ? "Entry" : `${name.trim()} Entry`,
     });
     entry = range.bullish ? "Long" : "Short";
     tone = range.bullish ? "bull" : "bear";
@@ -184,6 +188,7 @@ export function fractalSetup(chart: FractalSource, higher: readonly FractalSourc
       chartFrame,
       limit,
       chartFrame ? undefined : source.chartBars ?? chart.bars,
+      source.ownEntry === true,
     );
     if (!result.entry) return;
     parts.push(`${source.label} ${result.entry} entry`);

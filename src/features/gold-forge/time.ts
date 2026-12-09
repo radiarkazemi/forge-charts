@@ -32,12 +32,25 @@ export interface FractalFrames {
   readonly htf: FractalFrame;
 }
 
+const M5: FractalFrame = { resolution: "5", label: "5M", sec: 5 * 60 };
 const M15: FractalFrame = { resolution: "15", label: "15M", sec: 15 * 60 };
 const H1: FractalFrame = { resolution: "60", label: "1H", sec: 3_600 };
 const H4: FractalFrame = { resolution: "240", label: "4H", sec: 4 * 3_600 };
 const D1: FractalFrame = { resolution: "1D", label: "Daily", sec: DAY };
 const W1: FractalFrame = { resolution: "1W", label: "Weekly", sec: 7 * DAY };
 const MN: FractalFrame = { resolution: "1M", label: "Monthly", sec: 30 * DAY };
+
+/**
+ * Entry fractals beside the chart. A 1M chart already has its own entry, and
+ * these add the 5M and 15M entries. The chart's own timeframe is left out.
+ */
+export function goldEntryFrames(chartSec: number): FractalFrame[] {
+  if (chartSec <= 0 || chartSec > 15 * 60) return [];
+  const frames: FractalFrame[] = [];
+  if (chartSec !== 5 * 60) frames.push(M5);
+  if (chartSec !== 15 * 60) frames.push(M15);
+  return frames;
+}
 
 /** Handbook 7.2 table. Charts above 1H have no execution pair. */
 export function goldFractalFrames(chartSec: number): FractalFrames | null {

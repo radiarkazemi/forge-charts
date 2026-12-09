@@ -20,6 +20,7 @@ import { detectGoldSignals, signalDrawCmds, signalRows } from "@/features/gold-f
 import {
   alignmentRow,
   chartFrameLabel,
+  goldEntryFrames,
   goldFractalFrames,
   goldTimeDrawCmds,
   goldTimeRows,
@@ -445,7 +446,12 @@ function useRangeStudy(
         const fractalsOn = spec.fractals === true && moduleOn(studyApi, "moduleFractals");
         const historyOn = signalsOn && moduleOn(studyApi, "signalHistory");
         const frames = timeOn || signalsOn || fractalsOn ? goldFractalFrames(chartSec) : null;
-        const [itfBars, htfBars, olderBars] = frames
+        const entryFrames = fractalsOn
+          ? goldEntryFrames(chartSec).filter(
+              (frame) => frame.resolution !== frames?.itf.resolution && frame.resolution !== frames?.htf.resolution,
+            )
+          : [];
+        const [itfBars, htfBars, olderBars, ...entryBarSets] = frames
           ? await Promise.all([
               loadFrameBars(datafeed, symbol, frames.itf),
               loadFrameBars(datafeed, symbol, frames.htf),
@@ -457,6 +463,7 @@ function useRangeStudy(
                     SIGNAL_HISTORY_BARS,
                   )
                 : Promise.resolve([] as OrcaBar[]),
+              ...entryFrames.map((frame) => loadFrameBars(datafeed, symbol, frame)),
             ])
           : [[], [], []];
         if (cancelled || myGen !== genRef.current) return;
@@ -473,9 +480,38 @@ function useRangeStudy(
           bars,
         };
         const higherSources: FractalSource[] = [];
-        if (fractalsOn && frames) {
-          if (itfBars.length) higherSources.push({ label: frames.itf.label, resolution: frames.itf.resolution, bars: itfBars, chartBars: bars });
-          if (htfBars.length) higherSources.push({ label: frames.htf.label, resolution: frames.htf.resolution, bars: htfBars, chartBars: bars });
+        const entryOnOwnCandles = (frame: FractalFrame) => frame.sec === 5 * 60 || frame.sec === 15 * 60;
+        if (fractalsOn) {
+          entryFrames.forEach((frame, index) => {
+            const loaded = entryBarSets[index] ?? [];
+            if (loaded.length) {
+              higherSources.push({
+                label: frame.label,
+                resolution: frame.resolution,
+                bars: loaded,
+                chartBars: bars,
+                ownEntry: true,
+              });
+            }
+          });
+          if (frames && itfBars.length) {
+            higherSources.push({
+              label: frames.itf.label,
+              resolution: frames.itf.resolution,
+              bars: itfBars,
+              chartBars: bars,
+              ownEntry: entryOnOwnCandles(frames.itf),
+            });
+          }
+          if (frames && htfBars.length) {
+            higherSources.push({
+              label: frames.htf.label,
+              resolution: frames.htf.resolution,
+              bars: htfBars,
+              chartBars: bars,
+              ownEntry: entryOnOwnCandles(frames.htf),
+            });
+          }
         }
         const fractal = fractalsOn ? fractalSetup(chartSource, higherSources) : null;
         const fractalCmds = fractal?.cmds ?? [];

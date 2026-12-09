@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrcaBar } from "@/features/pine/orca-runtime";
 import { fractalSetup } from "@/features/gold-forge/fractal-setup";
+import { goldEntryFrames } from "@/features/gold-forge/time";
 
 function flat(time: number, price: number): OrcaBar {
   return { time, open: price, high: price + 1, low: price - 1, close: price };
@@ -57,5 +58,27 @@ describe("Gold Forge fractals", () => {
     expect(cmds.some((cmd) => cmd.text === "ERL+")).toBe(true);
     expect(cmds.some((cmd) => cmd.kind === "arrow")).toBe(false);
     expect(row.value).toContain("Waiting");
+  });
+
+  it("keeps 5M and 15M entries when the 1M candles have already closed through", () => {
+    const chart = Array.from({ length: 30 }, (_, index) => flat(1_700_000_000 + index * 60, 4000));
+    const { cmds, row } = fractalSetup(
+      { label: "1M", resolution: "1", bars: chart },
+      [
+        { label: "5M", resolution: "5", bars: bullishPullback(), chartBars: chart, ownEntry: true },
+        { label: "15M", resolution: "15", bars: bullishPullback(), chartBars: chart, ownEntry: true },
+      ],
+    );
+    expect(cmds.filter((cmd) => cmd.kind === "arrow").map((cmd) => cmd.text)).toEqual(["5M Entry", "15M Entry"]);
+    expect(row.value).toContain("5M Long entry");
+    expect(row.value).toContain("15M Long entry");
+  });
+});
+
+describe("entry timeframes", () => {
+  it("adds 5M and 15M beside a 1M chart", () => {
+    expect(goldEntryFrames(60).map((frame) => frame.label)).toEqual(["5M", "15M"]);
+    expect(goldEntryFrames(5 * 60).map((frame) => frame.label)).toEqual(["15M"]);
+    expect(goldEntryFrames(15 * 60).map((frame) => frame.label)).toEqual(["5M"]);
   });
 });
