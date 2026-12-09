@@ -1,0 +1,198 @@
+/**
+ * Gold Forge, fractal by fractal.
+ *
+ * Each swing-to-swing leg is its own fractal. The outer high and low are
+ * external range liquidity. The pullback band inside that leg is internal
+ * range liquidity. When price is trading that band and has not closed through
+ * the other side, the setup is still forming and that is the entry.
+ * The chart fractal keeps its last few legs. The intermediate and higher
+ * fractals add the leg that is active now.
+ */
+
+import type { DrawCmd, OrcaBar } from "@/features/pine/orca-runtime";
+import { computeIctConfirmedRanges } from "@/features/dealing-ranges/runtime";
+import { goldStructurePivot } from "./structure";
+import type { GoldHudRow } from "./time";
+
+const BULL = "#2962FF";
+const BEAR = "#F23645";
+const CHART_FRACTALS = 3;
+const HIGHER_FRACTALS = 1;
+const ENTRY_BARS = 6;
+
+export interface FractalSource {
+  readonly label: string;
+  readonly resolution: string;
+  readonly bars: readonly OrcaBar[];
+  /** Chart candles, so a higher fractal entry sits on a candle this chart has. */
+  readonly chartBars?: readonly OrcaBar[];
+}
+
+interface Band {
+  readonly lo: number;
+  readonly hi: number;
+}
+
+function bandOf(top: number, bot: number, bullish: boolean): Band {
+  const span = top - bot;
+  const deep = bullish ? top - span * 0.786 : bot + span * 0.618;
+  const near = bullish ? top - span * 0.618 : bot + span * 0.786;
+  return { lo: Math.min(deep, near), hi: Math.max(deep, near) };
+}
+
+function overlaps(bar: OrcaBar, band: Band): boolean {
+  return bar.high >= band.lo && bar.low <= band.hi;
+}
+
+function failed(bars: readonly OrcaBar[], from: number, bullish: boolean, band: Band): boolean {
+  for (const bar of bars) {
+    if (bar.time <= from) continue;
+    if (bullish && bar.close < band.lo) return true;
+    if (!bullish && bar.close > band.hi) return true;
+  }
+  return false;
+}
+
+function formingEntry(bars: readonly OrcaBar[], from: number, band: Band, bullish: boolean): OrcaBar | null {
+  const start = Math.max(0, bars.length - ENTRY_BARS);
+  for (let i = bars.length - 1; i >= start; i -= 1) {
+    const bar = bars[i]!;
+    if (bar.time < from || !overlaps(bar, band)) continue;
+    const held = bullish ? bar.close >= band.lo : bar.close <= band.hi;
+    if (held) return bar;
+  }
+  return null;
+}
+
+function prefix(label: string, chart: boolean): string {
+  return chart ? "" : `${label} `;
+}
+
+function drawFractal(
+  cmds: DrawCmd[],
+  bars: readonly OrcaBar[],
+  resolution: string,
+  label: string,
+  chart: boolean,
+  limit: number,
+  chartBars: readonly OrcaBar[] | undefined,
+): { entry: string | null; tone: GoldHudRow["tone"] } {
+  if (bars.length < 20) return { entry: null, tone: "muted" };
+  const wing = goldStructurePivot(resolution);
+  const lastTime = (chartBars ?? bars)[Math.max(0, (chartBars ?? bars).length - 1)]!.time;
+  const ranges = computeIctConfirmedRanges(
+    bars,
+    {
+      pivotLeft: wing,
+      pivotRight: wing,
+      breakOnWick: false,
+      minRangePct: 0.12,
+      maxRanges: limit,
+      fromDate: "",
+      toDate: "",
+      lookbackDays: 60,
+      requireBosConfirm: false,
+      smartScales: false,
+      scalesText: String(wing),
+      handbook: true,
+      hideNested: false,
+    },
+    bars[bars.length - 1]!.time,
+  );
+  let entry: string | null = null;
+  let tone: GoldHudRow["tone"] = "muted";
+  const name = prefix(label, chart);
+  ranges.forEach((range, index) => {
+    const active = index === ranges.length - 1;
+    const end = active ? Math.max(lastTime, range.t1) : range.t1;
+    const color = range.bullish ? BULL : BEAR;
+    const band = bandOf(range.top, range.bot, range.bullish);
+    const tag = (text: string) => (active ? text : "");
+    cmds.push({
+      kind: "line",
+      t1: range.t0,
+      p1: range.top,
+      t2: end,
+      p2: range.top,
+      color,
+      width: 1,
+      style: "solid",
+      hAlign: "right",
+      text: tag(`${name}ERL+`),
+    });
+    cmds.push({
+      kind: "line",
+      t1: range.t0,
+      p1: range.bot,
+      t2: end,
+      p2: range.bot,
+      color,
+      width: 1,
+      style: "solid",
+      hAlign: "right",
+      text: tag(`${name}ERL−`),
+    });
+    cmds.push({
+      kind: "rect",
+      t1: range.t0,
+      p1: band.hi,
+      t2: end,
+      p2: band.lo,
+      color,
+      fill: color,
+      fillAlpha: 0.14,
+      borderWidth: 1,
+    });
+    cmds.push({
+      kind: "label",
+      t1: end,
+      p1: (band.hi + band.lo) / 2,
+      color,
+      fill: color,
+      text: tag(`${name}IRL`),
+      fontSize: 11,
+      hAlign: "right",
+    });
+    const probe = chartBars ?? bars;
+    if (failed(probe, range.t1, range.bullish, band)) return;
+    const hit = formingEntry(probe, range.t1, band, range.bullish);
+    if (!hit) return;
+    cmds.push({
+      kind: "arrow",
+      t1: hit.time,
+      p1: range.bullish ? band.lo : band.hi,
+      color,
+      dir: range.bullish ? 1 : -1,
+      text: "Entry",
+    });
+    entry = range.bullish ? "Long" : "Short";
+    tone = range.bullish ? "bull" : "bear";
+  });
+  return { entry, tone };
+}
+
+export function fractalSetup(chart: FractalSource, higher: readonly FractalSource[]): { cmds: DrawCmd[]; row: GoldHudRow } {
+  const cmds: DrawCmd[] = [];
+  const parts: string[] = [];
+  let tone: GoldHudRow["tone"] = "muted";
+  const take = (source: FractalSource, chartFrame: boolean, limit: number) => {
+    const result = drawFractal(
+      cmds,
+      source.bars,
+      source.resolution,
+      source.label,
+      chartFrame,
+      limit,
+      chartFrame ? undefined : source.chartBars ?? chart.bars,
+    );
+    if (!result.entry) return;
+    parts.push(`${source.label} ${result.entry} entry`);
+    tone = result.tone;
+  };
+  take(chart, true, CHART_FRACTALS);
+  for (const frame of higher) take(frame, false, HIGHER_FRACTALS);
+  const row = parts.length
+    ? { name: "Fractal", value: parts.join(" · "), tone }
+    : { name: "Fractal", value: "Waiting for a fractal to reach its internal liquidity", tone: "muted" as const };
+  return { cmds, row };
+}
