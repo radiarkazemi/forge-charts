@@ -1,0 +1,13 @@
+[Unit]
+Description=Forge chart API for ChatGPT
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/forge-market-ticks
+Environment=FORGE_GPT_PORT=8016
+ExecStart=/opt/cp_fetcher/.venv/bin/python /opt/forge-market-ticks/forge_gpt_api.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
