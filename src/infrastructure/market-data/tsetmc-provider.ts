@@ -12,6 +12,7 @@ import { buildUrl, fetchJson } from "../http/fetch-json";
 import { sessionDailyOpen } from "./session-bars";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 import { historyFetchLimit, historyTimeoutMs } from "./history-page";
+import { allowPrint, emptyShadowGuard } from "./tick-shadow";
 
 /**
  * Tehran Stock Exchange via the Iran VPS.
@@ -167,14 +168,19 @@ export class TsetmcProvider implements MarketDataProvider {
     const channel = `tse:${symbol.ticker}`;
     const quoteVolume: VolumeCursor = { last: null };
     let current: Bar | null = null;
+    const shadow = emptyShadowGuard();
 
     return openTseSocket(channel, (price, tsSec, reported) => {
       if (!isMarketSessionOpen(symbol) && !current) return;
       const delta = volumeDelta(quoteVolume, reported);
       const time = alignOpen(symbol, tsSec, step);
       if (!current || current.time !== time) {
+        shadow.pendingCount = 0;
+        shadow.pendingPrice = Number.NaN;
+        shadow.pendingTs = 0;
         current = { time, open: price, high: price, low: price, close: price, volume: delta };
       } else {
+        if (!allowPrint(shadow, current, price, tsSec)) return;
         current = {
           time,
           open: current.open,

@@ -1,0 +1,74 @@
+import type { Bar } from "@/domain";
+import { adoptBrokerCandle } from "./session-bars";
+
+/**
+ * One quote in a fast market can sit far from the price that is actually
+ * trading. The candle used to keep that print as a wick. A print inside the
+ * range already on the candle is the oscillation and is drawn. A print beyond
+ * that range has to show up again before it can move the wick.
+ */
+export interface ShadowGuard {
+  pendingPrice: number;
+  pendingCount: number;
+  pendingTs: number;
+}
+
+export function emptyShadowGuard(): ShadowGuard {
+  return { pendingPrice: Number.NaN, pendingCount: 0, pendingTs: 0 };
+}
+
+function scaleFloor(price: number): number {
+  const scale = Math.max(Math.abs(price), 1);
+  if (scale >= 80) return Math.max(scale * 0.00045, 0.6);
+  return Math.max(scale * 0.00045, scale * 0.0001);
+}
+
+/** How far one new print may sit from the close before it is held back. */
+export function shadowLimit(bar: Pick<Bar, "high" | "low" | "close">): number {
+  const span = Math.max(bar.high - bar.low, 0);
+  return Math.max(span, scaleFloor(bar.close) * 4);
+}
+
+export function allowPrint(guard: ShadowGuard, bar: Pick<Bar, "high" | "low" | "close">, price: number, ts: number): boolean {
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(bar.close)) return false;
+  if (Math.abs(price - bar.close) <= shadowLimit(bar)) {
+    guard.pendingCount = 0;
+    guard.pendingPrice = Number.NaN;
+    guard.pendingTs = 0;
+    return true;
+  }
+  const replay = ts > 0 && ts === guard.pendingTs && price === guard.pendingPrice;
+  if (replay) return false;
+  const sameDirection =
+    guard.pendingCount > 0 && Math.sign(price - bar.close) === Math.sign(guard.pendingPrice - bar.close);
+  guard.pendingTs = ts;
+  if (!sameDirection) {
+    guard.pendingPrice = price;
+    guard.pendingCount = 1;
+    return false;
+  }
+  guard.pendingPrice = price;
+  guard.pendingCount += 1;
+  if (guard.pendingCount < 3) return false;
+  guard.pendingCount = 0;
+  guard.pendingPrice = Number.NaN;
+  guard.pendingTs = 0;
+  return true;
+}
+
+/**
+ * While live prints are arriving, a broker wick that the tape never approached
+ * is the same glitch. The broker candle can still replace a wick it does not have.
+ */
+export function clipFreshBrokerWick(live: Bar, broker: Bar): Bar {
+  const adopted = adoptBrokerCandle(live, broker);
+  const limit = shadowLimit(live);
+  const highCap = Math.max(live.high, adopted.close, adopted.open) + limit;
+  const lowCap = Math.min(live.low, adopted.close, adopted.open) - limit;
+  let high = Math.min(adopted.high, highCap);
+  let low = Math.max(adopted.low, lowCap);
+  high = Math.max(high, adopted.open, adopted.close);
+  low = Math.min(low, adopted.open, adopted.close);
+  if (low > high) low = high;
+  return { ...adopted, high, low };
+}
