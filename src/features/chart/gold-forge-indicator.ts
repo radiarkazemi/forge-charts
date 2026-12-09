@@ -5,7 +5,9 @@
  * Liquidity paints the resting day, week, month, session, 4H, equal, and higher-timeframe levels.
  * FVG, IFVG, BPR, order block, and CISD show only what is still in play.
  * Time & Fractals paints the handbook sessions and macros and reads the
- * HTF / ITF / LTF alignment. Signals combine them into long and short positions.
+ * HTF / ITF / LTF alignment. Each fractal also marks its external and internal
+ * liquidity, and an entry while that setup is still forming.
+ * Signals combine them into long and short positions.
  */
 
 import type { CustomIndicator } from "@/infrastructure/tradingview";
@@ -35,6 +37,7 @@ export const GOLD_FORGE_DEFAULTS = {
   moduleLiquidity: true,
   moduleArrays: true,
   moduleTime: true,
+  moduleFractals: true,
   moduleSignals: true,
   signalHistory: true,
   maxRanges: 1,
@@ -134,7 +137,7 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
       id: GOLD_FORGE_STUDY_ID as never,
       name: GOLD_FORGE_STUDY_NAME,
       description: GOLD_FORGE_STUDY_NAME,
-      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · FVG · OB · CISD · Time · Signals",
+      shortDescription: "Gold Forge · Dealing Range · BOS / MSS · Liquidity · IRL / ERL · FVG · OB · CISD · Time · Entry · Signals",
       isCustomIndicator: true,
       is_price_study: true,
       linkedToSeries: true,
@@ -174,6 +177,12 @@ export function createGoldForgeIndicator(PineJS: { Std: { close: (ctx: any) => n
           id: "moduleTime",
           name: "Time & Fractals",
           defval: GOLD_FORGE_DEFAULTS.moduleTime,
+          type: "bool",
+        },
+        {
+          id: "moduleFractals",
+          name: "IRL / ERL and entry, fractal by fractal",
+          defval: GOLD_FORGE_DEFAULTS.moduleFractals,
           type: "bool",
         },
         {

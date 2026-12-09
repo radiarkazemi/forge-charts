@@ -14,9 +14,13 @@ import type { EntityId, TradingViewDatafeed } from "@/infrastructure/tradingview
 import { paintOrcaOnChart, type DrawCmd, type OrcaBar } from "@/features/pine/orca-runtime";
 import { paintSessionsOnChart } from "@/features/sessions/runtime";
 import { publishGoldHud } from "@/features/gold-forge/hud";
+import { fractalSetup, type FractalSource } from "@/features/gold-forge/fractal-setup";
+import { separateGoldText } from "@/features/gold-forge/label-slots";
 import { detectGoldSignals, signalDrawCmds, signalRows } from "@/features/gold-forge/signals";
 import {
   alignmentRow,
+  chartFrameLabel,
+  goldEntryFrames,
   goldFractalFrames,
   goldTimeDrawCmds,
   goldTimeRows,
@@ -146,6 +150,8 @@ interface RangeStudySpec {
   readonly time?: boolean;
   /** Long / short positions from the other modules. */
   readonly signals?: boolean;
+  /** IRL, ERL, and the forming entry on each fractal. */
+  readonly fractals?: boolean;
 }
 
 const DEALING_SPEC: RangeStudySpec = {
@@ -166,6 +172,7 @@ const GOLD_FORGE_SPEC: RangeStudySpec = {
   arrays: true,
   time: true,
   signals: true,
+  fractals: true,
 };
 
 function clearGoldHud(): void {
@@ -436,9 +443,15 @@ function useRangeStudy(
         const chartSec = intervalSeconds(String(interval));
         const timeOn = spec.time === true && moduleOn(studyApi, "moduleTime");
         const signalsOn = spec.signals === true && moduleOn(studyApi, "moduleSignals");
+        const fractalsOn = spec.fractals === true && moduleOn(studyApi, "moduleFractals");
         const historyOn = signalsOn && moduleOn(studyApi, "signalHistory");
-        const frames = timeOn || signalsOn ? goldFractalFrames(chartSec) : null;
-        const [itfBars, htfBars, olderBars] = frames
+        const frames = timeOn || signalsOn || fractalsOn ? goldFractalFrames(chartSec) : null;
+        const entryFrames = fractalsOn
+          ? goldEntryFrames(chartSec).filter(
+              (frame) => frame.resolution !== frames?.itf.resolution && frame.resolution !== frames?.htf.resolution,
+            )
+          : [];
+        const [itfBars, htfBars, olderBars, ...entryBarSets] = frames
           ? await Promise.all([
               loadFrameBars(datafeed, symbol, frames.itf),
               loadFrameBars(datafeed, symbol, frames.htf),
@@ -450,6 +463,7 @@ function useRangeStudy(
                     SIGNAL_HISTORY_BARS,
                   )
                 : Promise.resolve([] as OrcaBar[]),
+              ...entryFrames.map((frame) => loadFrameBars(datafeed, symbol, frame)),
             ])
           : [[], [], []];
         if (cancelled || myGen !== genRef.current) return;
@@ -460,7 +474,51 @@ function useRangeStudy(
           ? detectGoldSignals(historyOn ? mergeBars(olderBars, bars) : bars, String(interval), { chartSec, itf, htf })
           : [];
         const signalCmds = signalsOn ? signalDrawCmds(signals, historyOn) : [];
-        if ((spec.time || spec.signals) && publishProfile) {
+        const chartSource: FractalSource = {
+          label: chartFrameLabel(chartSec),
+          resolution: String(interval),
+          bars,
+        };
+        const higherSources: FractalSource[] = [];
+        const entryOnOwnCandles = (frame: FractalFrame) => frame.sec === 5 * 60 || frame.sec === 15 * 60;
+        if (fractalsOn) {
+          entryFrames.forEach((frame, index) => {
+            const loaded = entryBarSets[index] ?? [];
+            if (loaded.length) {
+              higherSources.push({
+                label: frame.label,
+                resolution: frame.resolution,
+                bars: loaded,
+                chartBars: bars,
+                ownEntry: true,
+              });
+            }
+          });
+          if (frames && itfBars.length) {
+            higherSources.push({
+              label: frames.itf.label,
+              resolution: frames.itf.resolution,
+              bars: itfBars,
+              chartBars: bars,
+              ownEntry: entryOnOwnCandles(frames.itf),
+            });
+          }
+          if (frames && htfBars.length) {
+            higherSources.push({
+              label: frames.htf.label,
+              resolution: frames.htf.resolution,
+              bars: htfBars,
+              chartBars: bars,
+              ownEntry: entryOnOwnCandles(frames.htf),
+            });
+          }
+        }
+        const fractal = fractalsOn ? fractalSetup(chartSource, higherSources) : null;
+        const fractalCmds = fractal?.cmds ?? [];
+        if (spec.structure) {
+          separateGoldText([cmds, structCmds, liqCmds, arrayCmds, timeCmds, signalCmds, fractalCmds], bars);
+        }
+        if ((spec.time || spec.signals || spec.fractals) && publishProfile) {
           const rows: GoldHudRow[] = [];
           if (timeOn) {
             rows.push(...goldTimeRows(bars, chartSec));
@@ -473,11 +531,12 @@ function useRangeStudy(
             }
           }
           if (signalsOn) rows.push(...signalRows(signals, chartSec, historyOn));
+          if (fractal) rows.push(fractal.row);
           publishGoldHud(rows.length ? { rows } : null);
         }
         const lastStruct = structCmds[structCmds.length - 1];
         const lastLiq = liqCmds[liqCmds.length - 1];
-        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}|${fingerprintCmds(timeCmds)}|${signalCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
+        const fp = `${fingerprintCmds(cmds)}|${structCmds.length}|${lastStruct?.text ?? ""}|${lastStruct?.t2 ?? ""}|${structureOn ? structure?.profile ?? "" : ""}|${liqCmds.length}|${lastLiq?.text ?? ""}|${lastLiq?.p1 ?? ""}|${arrayCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}|${fingerprintCmds(timeCmds)}|${signalCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}|${fractalCmds.map((cmd) => `${cmd.text ?? cmd.kind}@${cmd.t1}@${cmd.p1}`).join(",")}`;
         if (force !== true && fp === lastFpRef.current && lastKeyRef.current === key) {
           return;
         }
@@ -523,7 +582,14 @@ function useRangeStudy(
                 ownerStudyId: studyId,
                 maxCmds: 20,
               });
-        const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds, ...timeIds, ...signalIds];
+        const fractalIds =
+          fractalCmds.length === 0
+            ? ([] as EntityId[])
+            : await paintOrcaOnChart(api, fractalCmds, {
+                ownerStudyId: studyId,
+                maxCmds: 48,
+              });
+        const ids = [...rangeIds, ...structIds, ...liqIds, ...arrayIds, ...timeIds, ...signalIds, ...fractalIds];
         if (cancelled || myGen !== genRef.current) {
           mutePaintEvents();
           for (const id of ids) {
