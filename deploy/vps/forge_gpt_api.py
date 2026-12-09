@@ -6,6 +6,7 @@ short factual brief. Nothing here places or suggests an order.
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -13,6 +14,8 @@ from typing import Any
 _BUCKET: dict[str, list[float]] = {}
 _WINDOW_SEC = 10.0
 _BURST = 20
+_CACHE: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+_CACHE_TTL = 20.0
 
 _INTERVALS = {
     "1": "1",
@@ -177,11 +180,84 @@ def openapi_document() -> dict[str, Any]:
                             "schema": {"type": "integer", "default": 80, "minimum": 1, "maximum": 300},
                         },
                     ],
-                    "responses": {"200": {"description": "Candles plus a factual window brief"}},
+                    "responses": {
+                        "200": {
+                            "description": "Candles plus a factual window brief",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["symbol", "interval", "count", "bars"],
+                                        "properties": {
+                                            "symbol": {"type": "string"},
+                                            "interval": {"type": "string"},
+                                            "count": {"type": "integer"},
+                                            "bars": {
+                                                "type": "array",
+                                                "items": {
+                                                    "type": "object",
+                                                    "required": ["time", "open", "high", "low", "close"],
+                                                    "properties": {
+                                                        "time": {"type": "string"},
+                                                        "unix": {"type": "integer"},
+                                                        "open": {"type": "number"},
+                                                        "high": {"type": "number"},
+                                                        "low": {"type": "number"},
+                                                        "close": {"type": "number"},
+                                                        "volume": {"type": "number"},
+                                                    },
+                                                },
+                                            },
+                                            "brief": {"type": "object"},
+                                        },
+                                    }
+                                }
+                            },
+                        }
+                    },
                 }
             }
         },
     }
+
+
+def history_query(interval: str) -> tuple[str, int]:
+    """Match the chart store: 5-minute candles are five 1-minute bars."""
+    if interval == "1D":
+        return "1d", 1
+    if interval == "1W":
+        return "1d", 7
+    if interval == "1M":
+        return "1d", 30
+    minutes = int(interval) if str(interval).isdigit() else 5
+    if minutes >= 60 and minutes % 60 == 0:
+        return "1h", max(1, minutes // 60)
+    return "1m", max(1, minutes)
+
+
+async def _history_rows(session: Any, feed: str, interval: str, limit: int) -> list[list[float]]:
+    """Candles from the same store the chart paints, when that store is configured."""
+    base = os.environ.get("FORGE_CHART_HISTORY", "").strip().rstrip("/")
+    if not base or session is None:
+        return []
+    timeframe, group = history_query(interval)
+    import aiohttp
+
+    ticker = feed.split(":", 1)[-1].lower()
+    timeout = aiohttp.ClientTimeout(total=4)
+    try:
+        async with session.get(
+            f"{base}/crypto-chart/history",
+            params={"symbol": ticker, "timeframe": timeframe, "group": str(group), "limit": str(limit)},
+            timeout=timeout,
+        ) as resp:
+            if resp.status != 200:
+                return []
+            payload = await resp.json(content_type=None)
+    except Exception:
+        return []
+    rows = payload.get("bars") if isinstance(payload, dict) else None
+    return rows if isinstance(rows, list) and rows else []
 
 
 async def load_rows(session: Any, kind: str, feed: str, interval: str, limit: int) -> list[list[float]]:
@@ -189,6 +265,9 @@ async def load_rows(session: Any, kind: str, feed: str, interval: str, limit: in
         from tsetmc_feed import build_history
 
         return await build_history(session, feed, interval, 1, limit, None)
+    cached = await _history_rows(session, feed, interval, limit)
+    if cached:
+        return cached
     from market_ticks import fetch_tv_history_bars
 
     return await fetch_tv_history_bars(feed, interval, limit, before=None)
@@ -202,6 +281,10 @@ async def chart_response(session: Any, symbol: str, interval_raw: str | None, li
     except ValueError:
         limit = 80
     limit = max(1, min(limit, 300))
+    cache_key = (feed, interval, limit)
+    hit = _CACHE.get(cache_key)
+    if hit and time.monotonic() - hit[0] < _CACHE_TTL:
+        return hit[1]
     rows = await load_rows(session, kind, feed, interval, limit)
     bars = rows_to_bars(rows)[-limit:]
     payload: dict[str, Any] = {
@@ -214,6 +297,12 @@ async def chart_response(session: Any, symbol: str, interval_raw: str | None, li
         payload["brief"] = brief_for(bars)
     else:
         payload["brief"] = {"note": "No candles returned for this symbol and interval."}
+    if bars:
+        _CACHE[cache_key] = (time.monotonic(), payload)
+        if len(_CACHE) > 40:
+            oldest = sorted(_CACHE, key=lambda key: _CACHE[key][0])[:20]
+            for key in oldest:
+                _CACHE.pop(key, None)
     return payload
 
 
@@ -246,3 +335,24 @@ async def handle_openapi(_request: Any) -> Any:
     from aiohttp import web
 
     return web.json_response(openapi_document())
+
+
+def main() -> None:
+    """Own process, so a chart request is not stuck behind the live price loop."""
+    import aiohttp
+    from aiohttp import web
+
+    async def _session(app: web.Application):
+        app["session"] = aiohttp.ClientSession()
+        yield
+        await app["session"].close()
+
+    app = web.Application()
+    app.cleanup_ctx.append(_session)
+    app.router.add_get("/api/forge-gpt/chart", handle_chart)
+    app.router.add_get("/api/forge-gpt/openapi.json", handle_openapi)
+    web.run_app(app, host="127.0.0.1", port=int(os.environ.get("FORGE_GPT_PORT", "8016")), access_log=None)
+
+
+if __name__ == "__main__":
+    main()
