@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import type { SidePanelId } from "@/application";
 import { useServices } from "@/app/use-services";
@@ -9,6 +11,9 @@ import { WatchlistPanel } from "@/features/watchlist/WatchlistPanel";
 import { useStore } from "@/shared/hooks/useStore";
 import { TOKENS } from "@/shared/theme/tokens";
 import { RAIL_WIDTH_COMPACT } from "./mobile-chrome";
+import { clampSidePanelWidth, SIDE_PANEL_DEFAULT } from "./side-panel-width";
+
+const WIDTH_KEY = "forge.sidePanelWidth";
 
 interface SidePanelProps {
   readonly panel: SidePanelId;
@@ -22,7 +27,14 @@ interface SidePanelProps {
   readonly overlayRight?: number;
 }
 
-const PANEL_WIDTH = 420;
+function readPreferredWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    return Number.isFinite(saved) && saved > 0 ? saved : SIDE_PANEL_DEFAULT;
+  } catch {
+    return SIDE_PANEL_DEFAULT;
+  }
+}
 
 export function SidePanel({
   panel,
@@ -38,14 +50,46 @@ export function SidePanel({
   const paneMode = useStore(chartSurface, (s) => s.mode);
   const tokens = TOKENS[paneMode ?? appMode];
   const pine = panel === "pine";
+  const dock = !pine && !overlay;
+  const [preferred, setPreferred] = useState(readPreferredWidth);
+  const [viewport, setViewport] = useState(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
+  const preferredRef = useRef(preferred);
+  preferredRef.current = preferred;
+  useEffect(() => {
+    const onResize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const width = clampSidePanelWidth(preferred, viewport);
+
+  const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+    const move = (ev: PointerEvent) => {
+      const next = clampSidePanelWidth(startWidth + (startX - ev.clientX), window.innerWidth);
+      preferredRef.current = next;
+      setPreferred(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      try {
+        localStorage.setItem(WIDTH_KEY, String(preferredRef.current));
+      } catch {
+        /* private mode */
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   return (
     <Paper
       square
       elevation={overlay ? 8 : 0}
       sx={{
-        width: pine
-          ? "100%"
-          : { xs: `min(100%, ${PANEL_WIDTH}px)`, sm: 320 },
+        width: dock ? width : pine ? "100%" : `calc(100% - ${overlayRight}px)`,
         height: "100%",
         display: "flex",
         flexDirection: "column",
@@ -54,7 +98,8 @@ export function SidePanel({
         borderLeft: pine || overlay ? 0 : 1,
         borderColor: tokens.border,
         minHeight: 0,
-        flex: 1,
+        flex: dock ? "0 0 auto" : 1,
+        position: dock ? "relative" : undefined,
         ...(overlay
           ? {
               position: "absolute",
@@ -62,14 +107,32 @@ export function SidePanel({
               right: overlayRight,
               bottom: 0,
               zIndex: 20,
-              // Mobile: full width minus the rail (desktop keeps a capped panel).
-              width: `calc(100% - ${overlayRight}px)`,
               maxWidth: `calc(100% - ${overlayRight}px)`,
               boxShadow: "-8px 0 24px rgba(0,0,0,0.35)",
             }
           : {}),
       }}
     >
+      {dock ? (
+        <Box
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize panel"
+          title="Drag to resize"
+          onPointerDown={beginResize}
+          sx={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: 6,
+            cursor: "col-resize",
+            zIndex: 2,
+            touchAction: "none",
+            "&:hover": { bgcolor: "rgba(41,98,255,0.35)" },
+          }}
+        />
+      ) : null}
       {panel === "watchlist" ? <WatchlistPanel onClose={onClose} /> : null}
       {panel === "alerts" ? <AlertsPanel onClose={onClose} onCreate={onCreateAlert} /> : null}
       {panel === "data" ? <DataWindowPanel onClose={onClose} /> : null}
