@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+.idea/
+local.properties
+**/build/
+captures/
+*.apk
+*.aab
+!dist/Forge.apk
+*.iml

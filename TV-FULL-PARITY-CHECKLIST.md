@@ -98,7 +98,7 @@ Latest documented: **v32.1.0 @ 2026-08-17**.
 | TIER-07 | P1 | MISSING | Up to **8 charts / layout** sync (symbol/interval/crosshair/drawings) | Single chart widget | Enable multi-chart layout in widget + UI |
 | TIER-08 | P3 | OUT | tradingview.com account, cloud sync, Ideas, social feed | None | Do not clone; optional own backend |
 | TIER-09 | P3 | OUT | TradingView Screener / Heatmap / Yield Curve / Options / Calendar products | None | Own data products or partner APIs |
-| TIER-10 | P3 | OUT | TradingView mobile apps / push notification network | Web only | Own PWA + push |
+| TIER-10 | P3 | PARTIAL | TradingView mobile apps / push notification network | Native Android app in `android/` (chart, watchlist, alerts). Web terminal stays for desktop and Iran/Faraz. | Device alerts; no TV social network |
 
 ---
 

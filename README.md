@@ -7,6 +7,8 @@ multi-source market data, a watchlist, price alerts and a data window around it.
 **Parity vs TradingView (full checklist):** see [`TV-FULL-PARITY-CHECKLIST.md`](./TV-FULL-PARITY-CHECKLIST.md) —
 live Forge (CL v29.3.0) vs latest Advanced Charts / Trading Platform / tradingview.com Supercharts (~183 tracked items).
 
+**Android:** [`android/`](./android/README.md) is the phone app (chart, watchlist, alerts). It replaces the mobile browser shell and does not embed the Charting Library. The web terminal remains the desktop app, and the place Iran / Faraz data is wired.
+
 ## Requirements
 
 - Node ≥ 22, [pnpm](https://pnpm.io) (`corepack enable` or `npm i -g pnpm`)
