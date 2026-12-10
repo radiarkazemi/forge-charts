@@ -70,6 +70,10 @@ data class ChartSpec(
     val crosshairIndex: Int? = null,
     val crosshairPrice: Double? = null,
     val showVolume: Boolean = false,
+    val insetLeft: Float = ChartInsets.LEFT,
+    val insetTop: Float = ChartInsets.TOP,
+    val insetRight: Float = ChartInsets.AXIS,
+    val insetBottom: Float = ChartInsets.TIME,
 )
 
 data class ChartFrame(
@@ -100,10 +104,10 @@ fun displayBars(spec: ChartSpec): List<Bar> =
 
 fun frameFor(spec: ChartSpec): ChartFrame {
     val plot = Rect(
-        left = ChartInsets.LEFT,
-        top = ChartInsets.TOP,
-        right = (spec.width - ChartInsets.AXIS).coerceAtLeast(ChartInsets.LEFT + 1f),
-        bottom = (spec.height - ChartInsets.TIME).coerceAtLeast(ChartInsets.TOP + 1f),
+        left = spec.insetLeft,
+        top = spec.insetTop,
+        right = (spec.width - spec.insetRight).coerceAtLeast(spec.insetLeft + 1f),
+        bottom = (spec.height - spec.insetBottom).coerceAtLeast(spec.insetTop + 1f),
     )
     val series = displayBars(spec)
     val volumeBand = if (spec.showVolume && series.isNotEmpty()) plot.height * 0.18f else 0f
@@ -167,18 +171,18 @@ fun layoutChart(spec: ChartSpec): ChartScene {
     if (last != null) {
         val lineY = y(last.close, frame)
         if (lineY in frame.priceTop..frame.priceBottom) {
-            marks += Mark.Line(plot.left, lineY, plot.right, lineY, "last", 1.4f, dash = true)
+            val style = if (last.close >= last.open) "upBody" else "downBody"
+            marks += Mark.Line(plot.left, lineY, plot.right, lineY, style, 1.2f, dash = true)
             val remaining = countdownSeconds(spec.bars.lastOrNull()?.time ?: last.time, spec.interval, spec.nowEpochSec)
             marks += Mark.Tag(
                 plot.right + 2f,
                 lineY,
                 formatPrice(last.close, spec.precision),
                 formatCountdown(remaining),
-                "tag",
+                style,
             )
         }
     }
-    marks += Mark.Text(plot.left + 8f, frame.priceBottom - 16f, "FORGE", "watermark", 20f, true, TextAlign.LEFT)
     val cross = spec.crosshairIndex
     if (cross != null && cross in series.indices) {
         val x = xForIndex(cross.toFloat(), spec.viewport, plot)
@@ -195,7 +199,7 @@ fun layoutChart(spec: ChartSpec): ChartScene {
         } else {
             whenLabel.format(crossFormat)
         }
-        marks += Mark.Text(x, spec.height - 8f, text, "text", 11f, false, TextAlign.CENTER)
+        marks += Mark.Text(x, plot.bottom + 16f, text, "text", 11f, false, TextAlign.CENTER)
     }
     return ChartScene(frame, marks)
 }
@@ -287,7 +291,7 @@ private fun timeMarks(visible: List<IndexedBar>, spec: ChartSpec, plot: Rect): L
                 newDay -> zoned.dayOfMonth.toString()
                 else -> zoned.format(hourFormat)
             }
-            marks += Mark.Text(bar.x, spec.height - 8f, text, "text", 12f, false, TextAlign.CENTER)
+            marks += Mark.Text(bar.x, plot.bottom + 16f, text, "text", 12f, false, TextAlign.CENTER)
             lastX = bar.x
         }
         if (newDay) lastDay = day
@@ -339,10 +343,10 @@ private fun candle(bar: IndexedBar, frame: ChartFrame, body: Float): List<Mark> 
     val top = min(openY, closeY)
     val bottom = max(openY, closeY).coerceAtLeast(top + 1f)
     val up = bar.bar.close >= bar.bar.open
+    val style = if (up) "upBody" else "downBody"
     return listOf(
-        Mark.Line(bar.x, y(bar.bar.high, frame), bar.x, y(bar.bar.low, frame), "wick", 1.4f),
-        Mark.FillRect(Rect(bar.x - body / 2f, top, bar.x + body / 2f, bottom), if (up) "upBody" else "downBody"),
-        Mark.StrokeRect(Rect(bar.x - body / 2f, top, bar.x + body / 2f, bottom), if (up) "upStroke" else "downStroke", 1.5f),
+        Mark.Line(bar.x, y(bar.bar.high, frame), bar.x, y(bar.bar.low, frame), style, 1.3f),
+        Mark.FillRect(Rect(bar.x - body / 2f, top, bar.x + body / 2f, bottom), style),
     )
 }
 

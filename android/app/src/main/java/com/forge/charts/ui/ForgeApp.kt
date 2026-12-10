@@ -61,7 +61,7 @@ private val Active = Color(0xFF2962FF)
 
 private enum class Panel { WATCHLIST, ALERTS }
 
-private enum class Drawer { MENU, MORE, DRAW, INDICATORS, TYPE, ALERT }
+private enum class Drawer { MENU, MORE, INDICATORS, TYPE, ALERT }
 
 private val QuickIntervals = listOf(
     Interval.M1,
@@ -87,11 +87,9 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
     val symbol = saved.selectedSymbol()
     val interval = saved.selectedInterval()
     val quote = state.header ?: state.quotes[symbol.ticker]
-    val activeAlerts = saved.alerts.count { it.active }
     var panel by remember { mutableStateOf<Panel?>(null) }
     var drawer by remember { mutableStateOf<Drawer?>(null) }
     var searching by remember { mutableStateOf(false) }
-    var tool by remember { mutableStateOf(DrawTool.PAN) }
     var followToken by remember { mutableIntStateOf(0) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -115,12 +113,11 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
         viewModel.alertEvents.collect { notifyAlert(context, it) }
     }
 
-    BackHandler(enabled = searching || drawer != null || panel != null || tool != DrawTool.PAN) {
+    BackHandler(enabled = searching || drawer != null || panel != null) {
         when {
             searching -> searching = false
             drawer != null -> drawer = null
-            panel != null -> panel = null
-            else -> tool = DrawTool.PAN
+            else -> panel = null
         }
     }
 
@@ -136,7 +133,13 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
                 onInterval = { viewModel.setInterval(it) },
             )
             Box(Modifier.weight(1f).fillMaxWidth().background(page)) {
-                ChartScreen(viewModel, tool, followToken, Modifier.fillMaxSize())
+                ChartScreen(
+                    viewModel = viewModel,
+                    followToken = followToken,
+                    onWatchlist = { panel = if (panel == Panel.WATCHLIST) null else Panel.WATCHLIST },
+                    onSettings = { drawer = Drawer.TYPE },
+                    modifier = Modifier.fillMaxSize(),
+                )
                 when (panel) {
                     Panel.WATCHLIST -> WatchlistPanel(viewModel, onClose = { panel = null }, onSearch = { searching = true })
                     Panel.ALERTS -> AlertsPanel(
@@ -147,25 +150,6 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
                     null -> Unit
                 }
             }
-            PwaToolRow(
-                price = quote?.let { formatPrice(it.price, symbol.precision) },
-                change = quote?.changePercent,
-                drawActive = tool != DrawTool.PAN || drawer == Drawer.DRAW,
-                indicatorsActive = drawer == Drawer.INDICATORS,
-                moreActive = drawer == Drawer.MORE,
-                onDraw = { drawer = Drawer.DRAW },
-                onIndicators = { drawer = Drawer.INDICATORS },
-                onMore = { drawer = Drawer.MORE },
-            )
-            PwaTabs(
-                panel = panel,
-                menuOpen = drawer == Drawer.MENU,
-                alertCount = activeAlerts,
-                onWatchlist = { panel = if (panel == Panel.WATCHLIST) null else Panel.WATCHLIST },
-                onChart = { panel = null },
-                onAlerts = { panel = if (panel == Panel.ALERTS) null else Panel.ALERTS },
-                onMenu = { drawer = if (drawer == Drawer.MENU) null else Drawer.MENU },
-            )
         }
 
         if (searching) {
@@ -181,6 +165,8 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
                             drawer = null
                         },
                         onAlert = { drawer = Drawer.ALERT },
+                        onIndicators = { drawer = Drawer.INDICATORS },
+                        onAlerts = { panel = Panel.ALERTS; drawer = null },
                         onChartSettings = { drawer = Drawer.TYPE },
                         onDismiss = { drawer = null },
                     )
@@ -205,10 +191,6 @@ fun ForgeApp(viewModel: MarketViewModel = viewModel()) {
                         },
                         onDismiss = { drawer = null },
                     )
-                    Drawer.DRAW -> DrawPicker(tool) {
-                        tool = it
-                        drawer = null
-                    }
                     Drawer.INDICATORS -> IndicatorPicker(
                         saved.showVolume,
                         saved.showSma,
@@ -421,14 +403,17 @@ private fun TabButton(
 private fun MenuDrawer(
     onTheme: () -> Unit,
     onAlert: () -> Unit,
+    onIndicators: () -> Unit,
+    onAlerts: () -> Unit,
     onChartSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(
             "Theme" to onTheme,
+            "Alerts" to onAlerts,
             "Create alert" to onAlert,
-            "Pine Editor" to onDismiss,
+            "Indicators" to onIndicators,
             "Chart settings" to onChartSettings,
             "Account / profile" to onDismiss,
         ).forEach { (label, action) ->

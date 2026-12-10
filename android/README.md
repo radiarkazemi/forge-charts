@@ -1,8 +1,8 @@
 # Forge Charts for Android
 
-Native phone terminal for phase 1 of the web app. The shell matches the mobile PWA: profile, symbol pill, and scrolling timeframes on top; a full-bleed chart; last price with Draw, Indicators, and More; then Watchlist, Chart, Alerts, and Menu. Watchlist and alerts open over the chart. Menu and More are the same bottom sheets as the site.
+Native phone terminal for phase 1 of the web app. The chart surface matches the mobile web widget: profile and symbol pill with scrolling timeframes, a left drawing rail, the symbol legend with last price and session line, green and red candles, the price scale with the countdown tag, the Forge mark, and the date-range footer (clock, log, auto).
 
-The chart is drawn in the app. It does not embed the TradingView Charting Library, so it can ship without that license. Pan, pinch-zoom, and a drag on the price scale are handled on the canvas. Long-press reads OHLC. Double-tap jumps back to the live bar.
+The chart is drawn in the app. It does not embed the TradingView Charting Library, so it can ship without that license. Pan, pinch-zoom, and a drag on the price scale are handled on the canvas. Long-press reads OHLC. Double-tap jumps back to the live bar. The star on the footer opens the watchlist.
 
 ## What you can do
 

@@ -14,6 +14,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
@@ -76,6 +78,12 @@ fun CandleChart(
     onPlaceTrend: (TrendLine) -> Unit,
     onErase: (EraseHit) -> Unit,
     onCrosshair: (Bar?) -> Unit,
+    insetLeft: Dp = 44.dp,
+    insetTop: Dp = 86.dp,
+    insetRight: Dp = 72.dp,
+    insetBottom: Dp = 56.dp,
+    resetScale: Int = 0,
+    onAutoScale: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = chartPalette(dark, type)
@@ -113,9 +121,15 @@ fun CandleChart(
     LaunchedEffect(crossIndex, bars) {
         onCrosshair(crossIndex?.let { bars.getOrNull(it) })
     }
+    LaunchedEffect(resetScale) {
+        if (resetScale > 0) manual = null
+    }
+    LaunchedEffect(manual) {
+        onAutoScale(manual == null)
+    }
 
     Box(
-        modifier.pointerInput(Unit) {
+        modifier.pointerInput(insetLeft, insetTop, insetRight, insetBottom) {
             val slop = viewConfiguration.touchSlop
             val longPress = viewConfiguration.longPressTimeoutMillis
             val doubleTap = viewConfiguration.doubleTapTimeoutMillis
@@ -139,6 +153,7 @@ fun CandleChart(
                     val spec = specOf(
                         currentBars, viewport, width, height, typeState.value, precisionState.value, intervalState.value,
                         overlaysState.value, hLinesState.value, trendsState.value, manual, zone, null, null, volumeState.value,
+                        insetLeft.toPx(), insetTop.toPx(), insetRight.toPx(), insetBottom.toPx(),
                     )
                     val frame = frameFor(spec)
                     if (event == null) {
@@ -223,6 +238,7 @@ fun CandleChart(
             val spec = specOf(
                 bars, viewport, size.width, size.height, type, precision, interval,
                 overlays, hLines, trends, manual, zone, crossIndex, crossPrice, showVolume,
+                insetLeft.toPx(), insetTop.toPx(), insetRight.toPx(), insetBottom.toPx(),
             )
             val scene = layoutChart(spec.copy(nowEpochSec = System.currentTimeMillis() / 1000))
             drawRect(palette.background)
@@ -265,6 +281,10 @@ private fun specOf(
     crossIndex: Int?,
     crossPrice: Double?,
     showVolume: Boolean,
+    insetLeft: Float,
+    insetTop: Float,
+    insetRight: Float,
+    insetBottom: Float,
 ) = ChartSpec(
     bars = bars,
     viewport = viewport,
@@ -281,6 +301,10 @@ private fun specOf(
     crosshairIndex = crossIndex,
     crosshairPrice = crossPrice,
     showVolume = showVolume,
+    insetLeft = insetLeft,
+    insetTop = insetTop,
+    insetRight = insetRight,
+    insetBottom = insetBottom,
 )
 
 private fun handleTap(
@@ -419,16 +443,20 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMark(
         is Mark.Tag -> {
             val style = TextStyle(color = androidx.compose.ui.graphics.Color.White, fontSize = (12f / density).sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
             val layout = measurer.measure(mark.text, style)
-            val width = layout.size.width + 16f
-            val height = layout.size.height + 6f
-            val top = mark.y - height / 2f
-            drawRoundRect(color(mark.style), Offset(mark.x, top), Size(width, height), CornerRadius(4f, 4f))
-            drawText(layout, topLeft = Offset(mark.x + 8f, top + 3f))
             val caption = mark.caption
-            if (caption != null) {
-                val capStyle = TextStyle(color = Muted, fontSize = (11f / density).sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.SansSerif)
-                val cap = measurer.measure(caption, capStyle)
-                drawText(cap, topLeft = Offset(mark.x + (width - cap.size.width) / 2f, top + height + 2f))
+            val cap = caption?.let {
+                measurer.measure(
+                    it,
+                    TextStyle(color = androidx.compose.ui.graphics.Color.White, fontSize = (10f / density).sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.SansSerif),
+                )
+            }
+            val width = maxOf(layout.size.width, cap?.size?.width ?: 0) + 16f
+            val height = layout.size.height + (cap?.size?.height ?: 0) + if (cap != null) 8f else 6f
+            val top = mark.y - height / 2f
+            drawRoundRect(color(mark.style), Offset(mark.x, top), Size(width, height), CornerRadius(3f, 3f))
+            drawText(layout, topLeft = Offset(mark.x + 8f, top + 3f))
+            if (cap != null) {
+                drawText(cap, topLeft = Offset(mark.x + (width - cap.size.width) / 2f, top + layout.size.height + 2f))
             }
         }
     }

@@ -15,19 +15,18 @@ val Raised = Color(0xFF2A2E39)
 
 data class ChartPalette(val background: Color, val ink: Color, val colors: Map<String, Color>)
 
-fun chartPalette(dark: Boolean, type: ChartType): ChartPalette {
-    val colored = dark || type == ChartType.COLORED || type == ChartType.HEIKIN
+fun chartPalette(dark: Boolean, @Suppress("UNUSED_PARAMETER") type: ChartType): ChartPalette {
     val background = if (dark) Ink else Color.White
     val ink = if (dark) Color(0xFFD1D4DC) else Ink
-    val up = if (colored) if (dark) UpDark else Up else background
-    val down = if (colored) if (dark) DownDark else Down else ink
+    val up = if (dark) UpDark else Up
+    val down = if (dark) DownDark else Down
     val colors = mapOf(
         "grid" to if (dark) Color(0xFF2A2E39) else Color(0xFFF0F3FA),
         "wick" to ink,
         "upBody" to up,
         "downBody" to down,
-        "upStroke" to if (colored) up else ink,
-        "downStroke" to if (colored) down else ink,
+        "upStroke" to up,
+        "downStroke" to down,
         "text" to if (dark) Muted else Ink,
         "textBold" to ink,
         "last" to if (dark) Color(0xFF9598A1) else Ink,

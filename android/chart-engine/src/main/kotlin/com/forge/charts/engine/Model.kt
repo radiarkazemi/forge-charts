@@ -90,7 +90,7 @@ data class AppState(
     val ticker: String = "XAUUSD",
     val interval: String = Interval.H1.name,
     val chartType: String = ChartType.CANDLES.name,
-    val dark: Boolean = true,
+    val dark: Boolean = false,
     val showVolume: Boolean = false,
     val showSma: Boolean = false,
     val showEma: Boolean = false,
