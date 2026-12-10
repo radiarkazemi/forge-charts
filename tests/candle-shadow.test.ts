@@ -10,7 +10,7 @@ describe("live candle shadow", () => {
   it("draws a print inside a fast market and holds one that jumps past it", () => {
     const bar = candle(3760, 3770, 3750, 3764);
     const guard = emptyShadowGuard();
-    expect(shadowLimit(bar)).toBe(20);
+    expect(shadowLimit(bar)).toBeCloseTo(3.39, 1);
     expect(allowPrint(guard, bar, 3748, 10)).toBe(true);
     expect(allowPrint(guard, bar, 3900, 11)).toBe(false);
     expect(allowPrint(guard, bar, 3902, 12)).toBe(false);
@@ -32,9 +32,17 @@ describe("live candle shadow", () => {
     const live = candle(3760, 3768, 3758, 3764);
     const broker = candle(3760, 3920, 3600, 3764);
     const next = clipFreshBrokerWick(live, broker);
-    expect(next.high).toBe(3778);
-    expect(next.low).toBe(3748);
+    expect(next.high).toBeCloseTo(3771.4, 0);
+    expect(next.low).toBeCloseTo(3754.6, 0);
     expect(next.close).toBe(3764);
+  });
+
+  it("does not let one print jump an oscillating candle by its whole range", () => {
+    const bar = candle(4180, 4195, 4170, 4182);
+    const guard = emptyShadowGuard();
+    expect(allowPrint(guard, bar, 4188, 1)).toBe(true);
+    expect(allowPrint(guard, bar, 4210, 2)).toBe(false);
+    expect(allowPrint(guard, bar, 4196, 3)).toBe(true);
   });
 
   it("still drops a live wick the broker candle does not have", () => {
