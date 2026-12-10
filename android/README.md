@@ -1,0 +1,36 @@
+# Forge Charts for Android
+
+Native phone terminal that replaces the mobile browser shell. The layout follows the TradingView Android app: symbol and last price above a full-bleed chart, a black tool row (symbol, interval, draw, indicators, Forge, more), and Watchlist / Chart / Explore / Community / Menu.
+
+The chart is drawn in the app. It does not embed the TradingView Charting Library, so it can ship without that license. Pan, pinch-zoom, and a drag on the price scale are handled on the canvas. Long-press reads OHLC. Double-tap or the lightning button jumps back to the live bar.
+
+## What you can do
+
+- Candles, colored candles, bars, line, area, and Heikin Ashi
+- Intervals from 1 minute to 1 month (4 hour bars are rolled up from 1 hour on Yahoo)
+- SMA 20, EMA 21, Bollinger Bands, and volume
+- Horizontal lines, trend lines, and an eraser
+- A watchlist with sparklines, saved on the device
+- Price alerts that fire when the last price crosses the level, with a phone notification
+- An ideas desk plus a plain-language read of the last 20 bars
+
+## Market data
+
+Quotes and history come from the same public feeds the web app uses as fallbacks:
+
+- Yahoo Finance chart and spark for FX, metals, indices, stocks, and crypto
+- Binance spot klines and 24 hour tickers for crypto, with Yahoo used when Binance answers 451
+
+Gold (`XAUUSD`) is the COMEX front month (`GC=F`). That tracks spot gold and can sit a few dollars away from a broker spot book. Iran domestic gold and the Faraz session stay on the web terminal, which is the one wired to that feed.
+
+## Build
+
+Java 17+, Android SDK 35, and build-tools 35.
+
+```bash
+cd android
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+./gradlew :chart-engine:test :app:assembleDebug
+```
+
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
