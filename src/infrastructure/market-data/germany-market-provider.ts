@@ -12,7 +12,7 @@ import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
 import { adoptBrokerCandle } from "./session-bars";
-import { allowPrint, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
+import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
@@ -423,6 +423,7 @@ function hasMidSessionHoles(bars: readonly Bar[], stepSec: number): boolean {
   if (bars.length < 2 || stepSec <= 0 || stepSec >= 86_400) return false;
   for (let i = 1; i < bars.length; i += 1) {
     if (isFillableHole(bars[i - 1]!.time, bars[i]!.time, stepSec)) return true;
+    if (candlesLeavePriceGap(bars[i - 1]!, bars[i]!, stepSec)) return true;
   }
   return false;
 }
@@ -1228,8 +1229,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
           // Server OHLC volume is per candle. A 0 from FX keeps the summed
           // quote deltas already accumulated on `base`.
           const merged = { ...next, close };
-          // Live prints own the wick. A broker bar may remove a wick it does
-          // not have, and it may not add one the tape never traded.
+          // Live prints own a wick the broker does not have. The broker candle
+          // keeps the wick it traded, so the minute stays joined to the last one.
           if (closeFrom === "tick") return clipFreshBrokerWick({ ...base, close }, merged);
           return adoptBrokerCandle({ ...base, close }, merged);
         };

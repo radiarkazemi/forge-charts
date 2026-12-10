@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bar } from "@/domain";
-import { allowPrint, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
+import { allowPrint, brokerWickRoom, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
 
 function candle(open: number, high: number, low: number, close: number): Bar {
   return { time: 1_700_000_000, open, high, low, close, volume: 1 };
@@ -32,9 +32,19 @@ describe("live candle shadow", () => {
     const live = candle(3760, 3768, 3758, 3764);
     const broker = candle(3760, 3920, 3600, 3764);
     const next = clipFreshBrokerWick(live, broker);
-    expect(next.high).toBeCloseTo(3771.4, 0);
-    expect(next.low).toBeCloseTo(3754.6, 0);
+    const room = brokerWickRoom(3764);
+    expect(next.high).toBeCloseTo(3768 + room, 2);
+    expect(next.low).toBeCloseTo(3758 - room, 2);
     expect(next.close).toBe(3764);
+  });
+
+  it("keeps the broker wick that joins the 1m candles", () => {
+    const live = candle(4204, 4208, 4200, 4202);
+    const broker = candle(4204, 4206, 4188, 4194);
+    const next = clipFreshBrokerWick(live, broker);
+    expect(next.low).toBe(4188);
+    expect(next.high).toBe(4206);
+    expect(next.close).toBe(4202);
   });
 
   it("does not let one print jump an oscillating candle by its whole range", () => {
@@ -52,5 +62,15 @@ describe("live candle shadow", () => {
     expect(next.open).toBe(3606);
     expect(next.high).toBe(3679);
     expect(next.low).toBe(3570);
+  });
+
+  it("flags a 1m price hole and leaves the daily break alone", () => {
+    const prev = { time: 1_700_000_000, high: 4208, low: 4200, close: 4204 };
+    const gapped = { time: prev.time + 60, high: 4190, low: 4182, close: 4186 };
+    const joined = { time: prev.time + 60, high: 4202, low: 4194, close: 4198 };
+    const afterBreak = { time: prev.time + 3600, high: 4190, low: 4182, close: 4186 };
+    expect(candlesLeavePriceGap(prev, gapped, 60)).toBe(true);
+    expect(candlesLeavePriceGap(prev, joined, 60)).toBe(false);
+    expect(candlesLeavePriceGap(prev, afterBreak, 60)).toBe(false);
   });
 });
