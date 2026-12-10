@@ -1,8 +1,8 @@
 # Forge Charts for Android
 
-Native phone terminal that replaces the mobile browser shell. The layout follows the TradingView Android app: symbol and last price above a full-bleed chart, a black tool row (symbol, interval, draw, indicators, Forge, more), and Watchlist / Chart / Explore / Community / Menu.
+Native phone terminal for phase 1 of the web app. The shell matches the mobile PWA: profile, symbol pill, and scrolling timeframes on top; a full-bleed chart; last price with Draw, Indicators, and More; then Watchlist, Chart, Alerts, and Menu. Watchlist and alerts open over the chart. Menu and More are the same bottom sheets as the site.
 
-The chart is drawn in the app. It does not embed the TradingView Charting Library, so it can ship without that license. Pan, pinch-zoom, and a drag on the price scale are handled on the canvas. Long-press reads OHLC. Double-tap or the lightning button jumps back to the live bar.
+The chart is drawn in the app. It does not embed the TradingView Charting Library, so it can ship without that license. Pan, pinch-zoom, and a drag on the price scale are handled on the canvas. Long-press reads OHLC. Double-tap jumps back to the live bar.
 
 ## What you can do
 
@@ -10,9 +10,8 @@ The chart is drawn in the app. It does not embed the TradingView Charting Librar
 - Intervals from 1 minute to 1 month (4 hour bars are rolled up from 1 hour on Yahoo)
 - SMA 20, EMA 21, Bollinger Bands, and volume
 - Horizontal lines, trend lines, and an eraser
-- A watchlist with sparklines, saved on the device
+- A watchlist saved on the device, opened over the chart
 - Price alerts that fire when the last price crosses the level, with a phone notification
-- An ideas desk plus a plain-language read of the last 20 bars
 
 ## Market data
 

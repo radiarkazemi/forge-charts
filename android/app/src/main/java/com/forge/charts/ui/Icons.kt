@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -13,7 +12,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 
-enum class ForgeIcon { WATCHLIST, CHART, EXPLORE, COMMUNITY, MENU, DRAW, INDICATORS, MORE, BOLT }
+enum class ForgeIcon { WATCHLIST, CHART, ALERTS, MENU, DRAW, INDICATORS, MORE, PERSON, SEARCH, PLUS, CLOSE }
 
 @Composable
 fun ForgeGlyph(icon: ForgeIcon, tint: Color, modifier: Modifier = Modifier) {
@@ -33,30 +32,35 @@ fun ForgeGlyph(icon: ForgeIcon, tint: Color, modifier: Modifier = Modifier) {
                     tint,
                     style = stroke,
                 )
-                ForgeIcon.CHART -> {
-                    candle(tint, stroke, 7f, 9f, 16f)
-                    candle(tint, stroke, 12f, 6f, 16f)
-                    candle(tint, stroke, 17f, 11f, 16f)
-                }
-                ForgeIcon.EXPLORE -> {
-                    drawCircle(tint, radius = 7.2f, center = Offset(12f, 12f), style = stroke)
-                    drawLine(tint, Offset(12f, 7f), Offset(14.5f, 12f), strokeWidth = 1.7f, cap = StrokeCap.Round)
-                    drawLine(tint, Offset(14.5f, 12f), Offset(10f, 13.5f), strokeWidth = 1.7f, cap = StrokeCap.Round)
-                }
-                ForgeIcon.COMMUNITY -> {
-                    drawCircle(tint, 2.3f, Offset(9f, 8f), style = stroke)
-                    drawCircle(tint, 2.3f, Offset(15.5f, 8.5f), style = stroke)
+                ForgeIcon.CHART -> drawPath(
+                    Path().apply {
+                        moveTo(4f, 16f)
+                        lineTo(4f, 10f)
+                        lineTo(8.5f, 7f)
+                        lineTo(13f, 12f)
+                        lineTo(17.5f, 5.5f)
+                        lineTo(17.5f, 16f)
+                    },
+                    tint,
+                    style = stroke,
+                )
+                ForgeIcon.ALERTS -> {
                     drawPath(
                         Path().apply {
-                            moveTo(4.5f, 18.5f)
-                            cubicTo(4.5f, 15f, 7f, 13.5f, 9.2f, 13.5f)
-                            cubicTo(11.4f, 13.5f, 12.2f, 15f, 13f, 15f)
-                            cubicTo(14.2f, 15f, 14.6f, 13.8f, 16.4f, 13.8f)
-                            cubicTo(18.6f, 13.8f, 20.5f, 15.4f, 20.5f, 18.5f)
+                            moveTo(12f, 4.2f)
+                            cubicTo(15.2f, 4.2f, 17.6f, 6.6f, 17.6f, 9.8f)
+                            lineTo(17.6f, 13f)
+                            lineTo(19f, 15.2f)
+                            lineTo(5f, 15.2f)
+                            lineTo(6.4f, 13f)
+                            lineTo(6.4f, 9.8f)
+                            cubicTo(6.4f, 6.6f, 8.8f, 4.2f, 12f, 4.2f)
+                            close()
                         },
                         tint,
                         style = stroke,
                     )
+                    drawLine(tint, Offset(10f, 17.4f), Offset(14f, 17.4f), 1.6f, StrokeCap.Round)
                 }
                 ForgeIcon.MENU -> {
                     drawLine(tint, Offset(5f, 7f), Offset(19f, 7f), 1.8f, StrokeCap.Round)
@@ -80,41 +84,41 @@ fun ForgeGlyph(icon: ForgeIcon, tint: Color, modifier: Modifier = Modifier) {
                     style = stroke,
                 )
                 ForgeIcon.INDICATORS -> {
-                    drawLine(tint, Offset(6f, 18f), Offset(6f, 12f), 1.8f, StrokeCap.Round)
-                    drawLine(tint, Offset(12f, 18f), Offset(12f, 7f), 1.8f, StrokeCap.Round)
-                    drawLine(tint, Offset(18f, 18f), Offset(18f, 10f), 1.8f, StrokeCap.Round)
-                    drawLine(tint, Offset(5f, 14f), Offset(12f, 8f), 1.4f, StrokeCap.Round)
-                    drawLine(tint, Offset(12f, 8f), Offset(19f, 12f), 1.4f, StrokeCap.Round)
+                    drawLine(tint, Offset(5f, 16.5f), Offset(5f, 12f), 1.7f, StrokeCap.Round)
+                    drawLine(tint, Offset(9.5f, 16.5f), Offset(9.5f, 7.5f), 1.7f, StrokeCap.Round)
+                    drawLine(tint, Offset(14f, 16.5f), Offset(14f, 10f), 1.7f, StrokeCap.Round)
+                    drawLine(tint, Offset(18.5f, 16.5f), Offset(18.5f, 5.5f), 1.7f, StrokeCap.Round)
                 }
                 ForgeIcon.MORE -> {
-                    drawCircle(tint, 1.3f, Offset(6f, 12f))
-                    drawCircle(tint, 1.3f, Offset(12f, 12f))
-                    drawCircle(tint, 1.3f, Offset(18f, 12f))
+                    drawCircle(tint, 1.35f, Offset(6f, 12f))
+                    drawCircle(tint, 1.35f, Offset(12f, 12f))
+                    drawCircle(tint, 1.35f, Offset(18f, 12f))
                 }
-                ForgeIcon.BOLT -> drawPath(
-                    Path().apply {
-                        moveTo(13f, 2.5f)
-                        lineTo(5.5f, 13.5f)
-                        lineTo(11f, 13.5f)
-                        lineTo(10f, 21.5f)
-                        lineTo(18.5f, 10f)
-                        lineTo(12.5f, 10f)
-                        close()
-                    },
-                    tint,
-                )
+                ForgeIcon.PERSON -> {
+                    drawCircle(tint, 3.1f, Offset(12f, 8f))
+                    drawPath(
+                        Path().apply {
+                            moveTo(6.2f, 18.8f)
+                            cubicTo(6.6f, 15.2f, 9f, 13.6f, 12f, 13.6f)
+                            cubicTo(15f, 13.6f, 17.4f, 15.2f, 17.8f, 18.8f)
+                            close()
+                        },
+                        tint,
+                    )
+                }
+                ForgeIcon.SEARCH -> {
+                    drawCircle(tint, 4.2f, Offset(10.5f, 10.5f))
+                    drawLine(tint, Offset(13.6f, 13.6f), Offset(18f, 18f), 1.8f, StrokeCap.Round)
+                }
+                ForgeIcon.PLUS -> {
+                    drawLine(tint, Offset(12f, 6f), Offset(12f, 18f), 1.8f, StrokeCap.Round)
+                    drawLine(tint, Offset(6f, 12f), Offset(18f, 12f), 1.8f, StrokeCap.Round)
+                }
+                ForgeIcon.CLOSE -> {
+                    drawLine(tint, Offset(7f, 7f), Offset(17f, 17f), 1.7f, StrokeCap.Round)
+                    drawLine(tint, Offset(17f, 7f), Offset(7f, 17f), 1.7f, StrokeCap.Round)
+                }
             }
         }
     }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.candle(
-    tint: Color,
-    stroke: Stroke,
-    x: Float,
-    top: Float,
-    bottom: Float,
-) {
-    drawLine(tint, Offset(x, top - 2.4f), Offset(x, bottom + 2.4f), strokeWidth = 1.4f)
-    drawRect(tint, Offset(x - 1.7f, top), Size(3.4f, bottom - top), style = stroke)
 }
