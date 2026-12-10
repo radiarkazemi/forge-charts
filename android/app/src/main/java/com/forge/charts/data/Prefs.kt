@@ -22,6 +22,6 @@ class Prefs(context: Context) {
     }
 
     private companion object {
-        const val KEY = "state"
+        const val KEY = "state.v2"
     }
 }
