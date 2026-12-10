@@ -64,12 +64,25 @@ export function allowPrint(guard: ShadowGuard, bar: Pick<Bar, "high" | "low" | "
 }
 
 /**
- * While live prints are arriving, a broker wick that the tape never approached
- * is the same glitch. The broker candle can still replace a wick it does not have.
+ * How far a broker wick may sit from the price that is trading.
+ * One live quote uses {@link shadowLimit}. The broker candle is the whole
+ * minute, so it keeps a wick inside this room — the same room that rejects
+ * another market's print. A wider wick is still cut.
+ */
+export function brokerWickRoom(price: number): number {
+  const scale = Math.max(Math.abs(price), 1);
+  return Math.max(30, scale * 0.008);
+}
+
+/**
+ * While live prints are arriving, a broker wick from another market is the
+ * same glitch. A wick the broker actually traded is kept, so the 1m candle
+ * stays connected to its neighbors. The broker candle can still replace a
+ * wick it does not have.
  */
 export function clipFreshBrokerWick(live: Bar, broker: Bar): Bar {
   const adopted = adoptBrokerCandle(live, broker);
-  const limit = shadowLimit(live);
+  const limit = brokerWickRoom(adopted.close);
   const highCap = Math.max(live.high, adopted.close, adopted.open) + limit;
   const lowCap = Math.min(live.low, adopted.close, adopted.open) - limit;
   let high = Math.min(adopted.high, highCap);
@@ -78,4 +91,18 @@ export function clipFreshBrokerWick(live: Bar, broker: Bar): Bar {
   low = Math.min(low, adopted.open, adopted.close);
   if (low > high) low = high;
   return { ...adopted, high, low };
+}
+
+/**
+ * Two candles with a hole between their wicks. The broker's own 1m series
+ * does not do this during a session. The daily break is a long time gap and
+ * is left alone.
+ */
+export function candlesLeavePriceGap(prev: Pick<Bar, "time" | "high" | "low" | "close">, next: Pick<Bar, "time" | "high" | "low" | "close">, stepSec: number): boolean {
+  if (!(stepSec >= 60 && stepSec <= 3_600)) return false;
+  const dt = next.time - prev.time;
+  if (!(dt > 0) || dt > stepSec * 3) return false;
+  const scale = Math.max(Math.abs(next.close), Math.abs(prev.close), 1);
+  const slack = Math.max(scale * 0.00005, 0.05);
+  return next.low > prev.high + slack || prev.low > next.high + slack;
 }
