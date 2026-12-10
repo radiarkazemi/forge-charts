@@ -1,5 +1,7 @@
 node_modules/
 dist/
+!android/dist/
+!android/dist/Forge.apk
 .DS_Store
 *.local
 .vscode/

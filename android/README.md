@@ -33,4 +33,6 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew :chart-engine:test :app:assembleDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. A copy you can install is committed at [`dist/Forge.apk`](./dist/Forge.apk):
+
+https://github.com/radiarkazemi/forge-charts/raw/cursor/android-trading-app-df9e/android/dist/Forge.apk

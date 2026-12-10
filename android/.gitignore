@@ -6,4 +6,5 @@ local.properties
 captures/
 *.apk
 *.aab
+!dist/Forge.apk
 *.iml
