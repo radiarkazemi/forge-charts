@@ -15,6 +15,7 @@ import { adoptBrokerCandle } from "./session-bars";
 import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
+import { isLiveHistoryPage } from "./history-page";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 /**
@@ -932,6 +933,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
     let bars: Bar[] = [];
     const nowSec = Math.floor(Date.now() / 1000);
     const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+    // The first paint already waited on history. A dead price API must not add
+    // another long blank stretch on a VPN.
+    const historyWait = isLiveHistoryPage(range) ? 8_000 : 12_000;
     if (unit === "seconds") {
       bars = await this.fetchSecondBars(route, step, germanyLimit, range);
     } else {
@@ -955,9 +959,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
             fxSession: route.kind === "forex" || route.kind === "metal",
             sessionOpen: sessionOpen ?? undefined,
             dailyOpenHour: dailyOpen ?? undefined,
-            // That history host is the Iran server. When it is down the price
-            // API still has candles, and the chart should not wait on the miss.
-            timeoutMs: route.kind === "metal" ? 2_500 : undefined,
+            // That history host is slow over a VPN, and often down. The price
+            // API still has candles, so the first paint must not sit on the miss.
+            timeoutMs: isLiveHistoryPage(range) ? (route.kind === "metal" ? 2_500 : 4_000) : undefined,
           });
         } catch {
           bars = [];
@@ -980,7 +984,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
           route.exchange,
           "60",
           Math.min(MAX_BARS, 1_000),
-          12_000,
+          historyWait,
           end,
         ).catch(() => [] as Bar[]);
         const rolled = aggregateSessionBars(parents, step, sessionOpen);
@@ -988,10 +992,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
       } else if (needsRepair) {
         // Mongo keeps a full page of copied closes. The chart draws that as a
         // dashed line. The price API has the real candles, so use that page.
-        const fill = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
+        const fill = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
         if (fill.length) bars = fill;
       } else if (!bars.length) {
-        bars = await this.fetchOhlcBars(route, interval, germanyLimit, 12_000, end).catch(() => [] as Bar[]);
+        bars = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
       }
     }
 

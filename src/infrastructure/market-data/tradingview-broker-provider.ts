@@ -170,6 +170,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
       return await fetchCpChartHistory(symbol.ticker, interval, range, {
         exchange: symbol.exchange,
         sessionOpen: intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval) ?? undefined,
+        // A hung history host used to hold the first paint for the full page
+        // timeout. The TradingView history route still has these candles.
+        timeoutMs: isLiveHistoryPage(range) ? 4_000 : undefined,
       });
     } catch {
       return [];
