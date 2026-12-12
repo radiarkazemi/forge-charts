@@ -189,6 +189,47 @@ describe("closed market does not grow candles", () => {
   });
 });
 
+describe("index 4h session candle", () => {
+  const dow: SymbolInfo = {
+    ticker: "US30",
+    name: "US 30",
+    exchange: "FOREXCOM",
+    type: "index",
+    pricePrecision: 2,
+    session: "1800-1700",
+    timezone: "America/New_York",
+  };
+
+  it("keeps the 4h candle that opens in the New York break and drops the empty hour", () => {
+    const afternoon = at("2026-12-10T18:00:00Z");
+    const sessionOpen = at("2026-12-10T22:00:00Z");
+    const night = at("2026-12-11T02:00:00Z");
+    const breakHour = at("2026-12-10T22:30:00Z");
+    const shown = presentCandleSeries(
+      dow,
+      "240",
+      [
+        bar(afternoon, 49101.8, 49497.8, 49037.8, 49351.3),
+        bar(sessionOpen, 49351.3, 49361.3, 48979.8, 49078.3),
+        bar(night, 49078.3, 49120, 49010, 49090),
+      ],
+      14_400,
+    );
+    expect(shown.map((row) => row.time)).toEqual([afternoon, sessionOpen, night]);
+    const minutes = presentCandleSeries(
+      dow,
+      "60",
+      [
+        bar(afternoon, 49101, 49200, 49050, 49180),
+        bar(breakHour, 49180, 49180, 49180, 49180),
+        bar(night, 49078, 49120, 49010, 49090),
+      ],
+      3600,
+    );
+    expect(minutes.map((row) => row.time)).toEqual([afternoon, night]);
+  });
+});
+
 describe("false gold prints", () => {
   it("drops a close the next session rejects and keeps a real wick", () => {
     const friday = at("2026-12-04T21:58:00Z");
