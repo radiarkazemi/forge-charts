@@ -53,6 +53,12 @@ export const SESSION_US_EQUITY = "0930-1600";
  */
 export const SESSION_FX = "1800-1700:123456";
 /**
+ * FOREXCOM / OANDA index CFDs. TradingView opens the day at 17:00 New York
+ * and stamps 4h candles at 17:00, 21:00, 01:00, 05:00, 09:00, 13:00.
+ * The 18:00 metal session showed those candles an hour later on a UTC−5 clock.
+ */
+export const SESSION_INDEX = "1700-1700:123456";
+/**
  * Iran gold / Faraz cash session (exchange TZ Asia/Tehran).
  * 09:00–22:00 every day — overnight is outside session so the chart
  * collapses it (Faraz-style no-gap) instead of painting 11h holes.

@@ -6,6 +6,10 @@
  * books stay 24x7.
  */
 const FX_SESSION = "1800-1700:123456";
+const INDEX_SESSION = "1700-1700:123456";
+/** Books whose 4h candles open at 17:00 New York, same as TradingView. */
+const INDEX_17_EXCHANGES = new Set(["FOREXCOM", "OANDA", "FXPRO", "FXCM", "TVC", ""]);
+const INDEX_TICKERS = new Set(["NAS100", "US30", "US500", "SPX500", "GER40", "UK100", "JPN225", "AUS200"]);
 const FX_TICKERS = new Set([
   "XAUUSD",
   "XAGUSD",
@@ -27,6 +31,11 @@ function tickerOf(value: unknown): string {
   const raw = String(value ?? "").toUpperCase();
   const short = raw.includes(":") ? raw.slice(raw.lastIndexOf(":") + 1) : raw;
   return short.replace(/[^A-Z0-9!]/g, "");
+}
+
+function exchangeOf(value: unknown): string {
+  const raw = String(value ?? "").toUpperCase();
+  return raw.includes(":") ? raw.slice(0, raw.indexOf(":")) : "";
 }
 
 const MULTI_MONTH = new Set(["3M", "6M", "12M"]);
@@ -71,8 +80,17 @@ function restoreSession(node: unknown): void {
   }
   if (!node || typeof node !== "object") return;
   const record = node as Record<string, unknown>;
-  const ticker = tickerOf(record.symbol ?? record.ticker ?? record.short_name ?? record.name);
-  if (FX_TICKERS.has(ticker) && record.session === "24x7") {
+  const symbol = record.symbol ?? record.ticker ?? record.short_name ?? record.name;
+  const ticker = tickerOf(symbol);
+  const exchange = exchangeOf(symbol);
+  const saved = typeof record.session === "string" ? record.session : "";
+  if (
+    INDEX_TICKERS.has(ticker) &&
+    INDEX_17_EXCHANGES.has(exchange) &&
+    (saved === "24x7" || saved.startsWith("1800-1700"))
+  ) {
+    record.session = INDEX_SESSION;
+  } else if (FX_TICKERS.has(ticker) && saved === "24x7") {
     record.session = FX_SESSION;
   }
   for (const value of Object.values(record)) restoreSession(value);
