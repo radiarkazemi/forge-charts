@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour } from "@/infrastructure/market-data/broker-session";
+import { StaticSymbolRepository } from "@/infrastructure/symbols/static-symbol-repository";
 
 function utc(y: number, m: number, d: number, hh: number, mm = 0): number {
   return Math.floor(Date.UTC(y, m - 1, d, hh, mm) / 1000);
@@ -44,6 +45,10 @@ describe("broker session 4H", () => {
     expect(brokerIntradayOpenHour("FOREXCOM", "USOIL")).toBeNull();
     expect(brokerIntradayOpenHour("PEPPERSTONE", "NAS100")).toBe(18);
     expect(brokerIntradayOpenHour("FOREXCOM", "US30")).toBe(17);
+    const symbols = new StaticSymbolRepository();
+    expect(symbols.findByTicker("US30", "FOREXCOM")?.session).toBe("1700-1700:123456");
+    expect(symbols.findByTicker("XAUUSD", "FOREXCOM")?.session).toBe("1800-1700:123456");
+    expect(symbols.findByTicker("US30", "PEPPERSTONE")?.session).toBe("1800-1700:123456");
     expect(brokerIntradayOpenHour("BINANCE", "BTCUSDT")).toBeNull();
     expect(brokerIntradayOpenHour("IRAN", "G18")).toBeNull();
   });
