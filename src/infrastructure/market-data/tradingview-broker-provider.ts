@@ -267,12 +267,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
       if (!bars.length) throw new Error("empty");
       return bars;
     };
-    // TF switch / first paint: Mongo only. Starting /tv-history here is a 3s stall.
-    // Monthly history in that store is a short daily rollup. The broker book has the rest.
-    if (unit !== "months" && isLiveHistoryPage(range)) {
-      const mongo = await this.fetchMongoFallback(symbol, interval, range);
-      if (mongo.length) return mongo;
-    }
+    // Ask the broker book and the candle store together. US30's store does not
+    // answer, and waiting for it used to expire the chart's history request,
+    // which draws "No data here" even though the broker book has the candles.
     try {
       return await Promise.any([nonempty(fromTv()), nonempty(this.fetchMongoFallback(symbol, interval, range))]);
     } catch {

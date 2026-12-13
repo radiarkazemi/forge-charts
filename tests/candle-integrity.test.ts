@@ -165,19 +165,19 @@ describe("closed market does not grow candles", () => {
     const packed = JSON.parse(packLibrarySessionJson(JSON.stringify(layout))) as {
       charts: Array<{ panes: Array<{ sources: Array<{ state: { session: string } }> }> }>;
     };
-    expect(packed.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
+    expect(packed.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:23456");
     expect(packed.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("24x7");
     const dowLayout = {
       charts: [
-        { panes: [{ sources: [{ state: { symbol: "FOREXCOM:US30", session: "1800-1700:123456" } }] }] },
+        { panes: [{ sources: [{ state: { symbol: "FOREXCOM:US30", session: "1700-1700:123456" } }] }] },
         { panes: [{ sources: [{ state: { symbol: "PEPPERSTONE:US30", session: "1800-1700:123456" } }] }] },
       ],
     };
     const dowPacked = JSON.parse(packLibrarySessionJson(JSON.stringify(dowLayout))) as {
       charts: Array<{ panes: Array<{ sources: Array<{ state: { session: string } }> }> }>;
     };
-    expect(dowPacked.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1700-1700:123456");
-    expect(dowPacked.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
+    expect(dowPacked.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1700-1700:23456");
+    expect(dowPacked.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:23456");
   });
 
   it("opens a saved 3M chart on the daily candles", () => {

@@ -128,6 +128,8 @@ export class BarReplayController {
   private playTimer = 0;
   private markerId: EntityId | null = null;
   private selectToken = 0;
+  /** Drops a timeframe rebuild that finished after a newer switch. */
+  private resolutionGen = 0;
   private formStartedAtMs = 0;
   private formProgressAtStart = 0;
   private formingTarget: Bar | null = null;
@@ -363,9 +365,19 @@ export class BarReplayController {
     const wasPlaying = this.isPlayClockActive();
     this.stopPlayTimer();
     this.formingTarget = null;
+    this.formingSubs = [];
 
+    const gen = ++this.resolutionGen;
     const cursorTime = this.buffer[this.state.get().cursorIndex]?.time;
-    await this.rebuildBufferAt(next, cursorTime);
+    // The library already reloads the series for the new timeframe. A second
+    // reset while that load is in flight is what stuck the chart or sent the
+    // replay back to the start. getBars waits for this buffer instead.
+    const ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+    if (gen !== this.resolutionGen) return;
+    if (!ok) {
+      (this.datafeed as { releaseReplayWait?: () => void } | null)?.releaseReplayWait?.();
+      return;
+    }
     if (wasPlaying && this.state.get().cursorIndex >= 0) {
       this.patch({ phase: "playing" });
       if (!this.state.get().candleByCandle) {
@@ -512,7 +524,7 @@ export class BarReplayController {
   private async rebuildBufferAt(
     resolution: string,
     anchorTimeSec: number | undefined,
-    opts: { resetStart?: boolean; selecting?: boolean } = {},
+    opts: { resetStart?: boolean; selecting?: boolean; reload?: boolean; applyGen?: number } = {},
   ): Promise<boolean> {
     const widget = this.widget;
     const datafeed = this.datafeed;
@@ -530,17 +542,21 @@ export class BarReplayController {
     // Chart export first — keeps candles the user already sees (including those
     // before the click). A fresh provider page often starts after the selection
     // and used to snap the cutoff to buffer[0], wiping prior history.
+    // The series still on screen belongs to the previous timeframe. Mixing it
+    // into the new one shifted the replay cursor.
     let exported: Bar[] = [];
-    try {
-      exported = barsFromExport(
-        await chart.exportData({
-          includeTime: true,
-          includeSeries: true,
-          includedStudies: [],
-        }),
-      );
-    } catch {
-      exported = [];
+    if (opts.reload !== false) {
+      try {
+        exported = barsFromExport(
+          await chart.exportData({
+            includeTime: true,
+            includeSeries: true,
+            includedStudies: [],
+          }),
+        );
+      } catch {
+        exported = [];
+      }
     }
 
     let buffer = await datafeed.fetchReplayBuffer(symbol, resolution, parentNeed);
@@ -566,6 +582,7 @@ export class BarReplayController {
 
     buffer = densifyReplayBuffer(buffer, micro, stepSec);
 
+    if (opts.applyGen != null && opts.applyGen !== this.resolutionGen) return false;
     if (buffer.length === 0) return false;
 
     const prev = this.state.get();
@@ -627,7 +644,6 @@ export class BarReplayController {
       formProgress: 0,
     });
 
-    datafeed.setReplayBuffer(buffer, resolution);
     datafeed.setReplayCutoff(buffer[index]!.time);
     datafeed.setReplayClock(buffer[index]!.time);
     try {
@@ -636,18 +652,22 @@ export class BarReplayController {
     } catch {
       datafeed.setReplayPushTarget(null, resolution);
     }
+    // Install the buffer last so a waiting getBars reads the cutoff above.
+    datafeed.setReplayBuffer(buffer, resolution);
     await this.removeMarker();
     await this.drawMarker(buffer[index]!.time);
-    this.reloadSeries();
-    // Pin the viewport so the selection sits at the right edge with history
-    // to the left (TradingView Bar Replay behavior).
-    try {
-      const end = Number(buffer[index]!.time) + stepSec;
-      const visible = Math.max(80, Math.min(400, index + 1));
-      const start = Number(buffer[Math.max(0, index - visible + 1)]!.time);
-      void chart.setVisibleRange({ from: start, to: end });
-    } catch {
-      /* ignore */
+    // Selecting a start point has to reload the live series. A timeframe
+    // change already did that, and doing it again resets the replay.
+    if (opts.reload !== false) {
+      this.reloadSeries();
+      try {
+        const end = Number(buffer[index]!.time) + stepSec;
+        const visible = Math.max(80, Math.min(400, index + 1));
+        const start = Number(buffer[Math.max(0, index - visible + 1)]!.time);
+        void chart.setVisibleRange({ from: start, to: end });
+      } catch {
+        /* ignore */
+      }
     }
     return true;
   }
