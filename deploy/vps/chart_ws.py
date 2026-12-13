@@ -286,7 +286,8 @@ def pack_bar(rows: list[list[float]]) -> list[float] | None:
 
 class PriceHub:
     def __init__(self) -> None:
-        self.client = MongoClient(MONGO_URI, maxPoolSize=20, serverSelectionTimeoutMS=5000)
+        # A dead database must not hold the chart. The price API answers when this misses.
+        self.client = MongoClient(MONGO_URI, maxPoolSize=20, serverSelectionTimeoutMS=800)
         self.db = self.client[MONGO_DB_LAST]
         self.hist = self.client[MONGO_DB_HIST]
         # sub value: symbol, parent, group, label (requested interval string)
@@ -942,7 +943,11 @@ async def start_http() -> web.AppRunner:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    hub.ping()
+    try:
+        hub.ping()
+    except Exception:
+        # The candle database can be down. Stay up so the chart can use the price feed.
+        LOG.exception("candle database is down")
     http_runner = await start_http()
     asyncio.create_task(broadcaster())
     async with websockets.serve(
