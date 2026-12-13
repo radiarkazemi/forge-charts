@@ -46,9 +46,9 @@ describe("broker session 4H", () => {
     expect(brokerIntradayOpenHour("PEPPERSTONE", "NAS100")).toBe(18);
     expect(brokerIntradayOpenHour("FOREXCOM", "US30")).toBe(17);
     const symbols = new StaticSymbolRepository();
-    expect(symbols.findByTicker("US30", "FOREXCOM")?.session).toBe("1700-1700:123456");
-    expect(symbols.findByTicker("XAUUSD", "FOREXCOM")?.session).toBe("1800-1700:123456");
-    expect(symbols.findByTicker("US30", "PEPPERSTONE")?.session).toBe("1800-1700:123456");
+    expect(symbols.findByTicker("US30", "FOREXCOM")?.session).toBe("1700-1700:23456");
+    expect(symbols.findByTicker("XAUUSD", "FOREXCOM")?.session).toBe("1800-1700:23456");
+    expect(symbols.findByTicker("US30", "PEPPERSTONE")?.session).toBe("1800-1700:23456");
     expect(brokerIntradayOpenHour("BINANCE", "BTCUSDT")).toBeNull();
     expect(brokerIntradayOpenHour("IRAN", "G18")).toBeNull();
   });

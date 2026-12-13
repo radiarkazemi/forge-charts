@@ -41,23 +41,24 @@ export const SESSION_24X7 = "24x7";
 /** US equities regular session (exchange TZ America/New_York). */
 export const SESSION_US_EQUITY = "0930-1600";
 /**
- * Spot FX / metals. 17:00 America/New_York → next day 17:00.
- * TradingView day index: 1=Sunday … 6=Friday.
- * Friday has to be a start day too. Without it the library treats the
- * Thursday session (it ends Friday afternoon) as outside the week
- * and deletes those candles, so gold 1H shows a hole into every weekend.
- * Saturday is not listed, and there is no Saturday tape.
- * The feed prints nothing from 17:00 to 18:00 New York. That hour stays
- * outside the session, so the chart closes up there. No flat candle is
- * inserted, and no empty slot is reserved.
+ * Spot FX / metals. Monday's session starts Sunday 18:00 New York and ends
+ * Monday 17:00. Days are 2–6 (Monday–Friday). Friday has to be listed: without
+ * it the library drops the Thursday session, and gold 1H gets a hole into
+ * every weekend.
+ * Day 1 (Sunday) must stay off this list. An overnight session on Sunday runs
+ * from Saturday 17:00/18:00 until Sunday 17:00, so Sunday morning looks open
+ * and a timeframe change asks for a session that has no candles.
+ * Saturday is not listed. The feed prints nothing from 17:00 to 18:00 New
+ * York, so that hour stays outside the session.
  */
-export const SESSION_FX = "1800-1700:123456";
+export const SESSION_FX = "1800-1700:23456";
 /**
- * FOREXCOM / OANDA index CFDs. TradingView opens the day at 17:00 New York
- * and stamps 4h candles at 17:00, 21:00, 01:00, 05:00, 09:00, 13:00.
- * The 18:00 metal session showed those candles an hour later on a UTC−5 clock.
+ * FOREXCOM / OANDA index CFDs. Monday starts Sunday 17:00 New York, so 4h
+ * candles land at 17:00, 21:00, 01:00, 05:00, 09:00, 13:00. The 18:00 metal
+ * session showed those candles an hour later. Same Monday–Friday days as FX:
+ * Sunday before 17:00 is closed.
  */
-export const SESSION_INDEX = "1700-1700:123456";
+export const SESSION_INDEX = "1700-1700:23456";
 /**
  * Iran gold / Faraz cash session (exchange TZ Asia/Tehran).
  * 09:00–22:00 every day — overnight is outside session so the chart

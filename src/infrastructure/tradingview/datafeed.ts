@@ -536,19 +536,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.replayBufferResolution &&
         !this.replayBufferMatches(String(resolution))
       ) {
-        const epoch = this.replayEpoch;
         await this.waitForReplayBuffer(String(resolution));
-        if (
-          this.replayEpoch !== epoch &&
-          this.replayActive &&
-          this.replayBufferResolution &&
-          !this.replayBufferMatches(String(resolution))
-        ) {
-          // This timeframe was replaced by a newer switch. A live fetch here
-          // paints the wrong candles and the chart resets.
-          onResult([], { noData: true });
-          return;
-        }
+        // A newer switch owns the buffer. Loading this resolution's own
+        // history keeps the chart on candles. An empty reply is what draws
+        // "No data here".
       }
       if (this.replayActive && this.replayBufferMatches(String(resolution))) {
         const liveCutoff = this.replayCutoffSec;
@@ -578,19 +569,19 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         if (periodParams.firstDataRequest) {
           this.source.set({ ticker: symbol.ticker, providerId: "replay-buffer", isSynthetic: false });
         }
-        if (slice.length === 0) {
-          onResult([], { noData: true });
+        if (slice.length > 0) {
+          const collapsed = this.closeBarHoles(symbol, resolution, slice);
+          const ready =
+            symbol.exchange.toUpperCase() === "TSE"
+              ? this.packTseBars(symbol, String(resolution), collapsed, periodParams)
+              : collapsed;
+          onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), {
+            noData: false,
+          });
           return;
         }
-        const collapsed = this.closeBarHoles(symbol, resolution, slice);
-        const ready =
-          symbol.exchange.toUpperCase() === "TSE"
-            ? this.packTseBars(symbol, String(resolution), collapsed, periodParams)
-            : collapsed;
-        onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), {
-          noData: false,
-        });
-        return;
+        // The cutoff window has no candles. History below still ends at the
+        // replay cursor, so the timeframe change does not come up empty.
       }
 
       const nowSec = Math.floor(Date.now() / 1000);

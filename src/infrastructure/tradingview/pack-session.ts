@@ -5,8 +5,8 @@
  * go back to Sunday 18:00–Friday 17:00. Bitcoin and the other 24-hour
  * books stay 24x7.
  */
-const FX_SESSION = "1800-1700:123456";
-const INDEX_SESSION = "1700-1700:123456";
+const FX_SESSION = "1800-1700:23456";
+const INDEX_SESSION = "1700-1700:23456";
 /** Books whose 4h candles open at 17:00 New York, same as TradingView. */
 const INDEX_17_EXCHANGES = new Set(["FOREXCOM", "OANDA", "FXPRO", "FXCM", "TVC", ""]);
 const INDEX_TICKERS = new Set(["NAS100", "US30", "US500", "SPX500", "GER40", "UK100", "JPN225", "AUS200"]);
@@ -87,10 +87,13 @@ function restoreSession(node: unknown): void {
   if (
     INDEX_TICKERS.has(ticker) &&
     INDEX_17_EXCHANGES.has(exchange) &&
-    (saved === "24x7" || saved.startsWith("1800-1700"))
+    (saved === "24x7" || saved.startsWith("1800-1700") || saved.startsWith("1700-1700"))
   ) {
     record.session = INDEX_SESSION;
-  } else if (FX_TICKERS.has(ticker) && saved === "24x7") {
+  } else if (
+    (FX_TICKERS.has(ticker) || INDEX_TICKERS.has(ticker)) &&
+    (saved === "24x7" || saved.startsWith("1800-1700"))
+  ) {
     record.session = FX_SESSION;
   }
   for (const value of Object.values(record)) restoreSession(value);
