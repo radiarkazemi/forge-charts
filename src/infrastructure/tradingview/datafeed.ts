@@ -655,9 +655,24 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.source.set({ ticker: symbol.ticker, providerId, isSynthetic });
       }
 
-      const filtered = cutoffOn ? bars.filter((b) => Number(b.time) <= cutoff!) : bars;
+      let filtered = cutoffOn ? bars.filter((b) => Number(b.time) <= cutoff!) : bars;
+      if (filtered.length === 0 && periodParams.firstDataRequest && !cutoffOn) {
+        // The library often asks for "now" while the book is closed. An empty
+        // reply with noData stops the chart. One older page still has Friday.
+        const olderTo = Math.min(to, nowSec) - 3 * 86_400;
+        if (olderTo > 86_400) {
+          try {
+            const older = await retryHistory(() =>
+              this.fetchCovering(symbol, String(resolution), { from: 0, to: olderTo, countBack }, true),
+            );
+            filtered = older.bars;
+          } catch {
+            filtered = [];
+          }
+        }
+      }
       if (filtered.length === 0) {
-        onResult([], { noData: true });
+        onResult([], { noData: !periodParams.firstDataRequest });
         return;
       }
       const collapsed = this.closeBarHoles(symbol, resolution, filtered);
@@ -666,7 +681,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           ? await this.packTseBars(symbol, String(resolution), collapsed, periodParams)
           : collapsed;
       if (ready.length === 0) {
-        onResult([], { noData: true });
+        onResult([], { noData: !periodParams.firstDataRequest });
         return;
       }
       const step = barStep(resolution);
