@@ -69,9 +69,10 @@ export function presentCandleSeries(
   const session = (symbol.session || "").toLowerCase();
   const traded = dropClosedSessionBars(symbol, filled, stepSec);
   const fxBook = session.startsWith("1800-1700") || session.startsWith("1700-1700");
-  // The 17:00–18:00 hour is empty. A 2h–12h candle that opens at 17:00 also
-  // covers the hours after 18:00, so only a bar that ends inside the break is removed.
-  const openSession = fxBook ? traded.filter((bar) => !barEndsInDailyBreak(bar.time, stepSec)) : traded;
+  // Metals and FX halt 17:00–18:00. A longer candle that only opens in that
+  // hour still trades after 18:00. Index books that open at 17:00 keep the hour.
+  const haltsAt1700 = session.startsWith("1800-1700");
+  const openSession = haltsAt1700 ? traded.filter((bar) => !barEndsInDailyBreak(bar.time, stepSec)) : traded;
   // Gold's fallback feed prints a close the next session rejects. Drop that
   // print before the chart draws it. Real wicks and real moves stay.
   const repaired = fxBook ? repairRevertedCloses(openSession) : openSession;

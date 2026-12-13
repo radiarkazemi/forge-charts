@@ -167,6 +167,17 @@ describe("closed market does not grow candles", () => {
     };
     expect(packed.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
     expect(packed.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("24x7");
+    const dowLayout = {
+      charts: [
+        { panes: [{ sources: [{ state: { symbol: "FOREXCOM:US30", session: "1800-1700:123456" } }] }] },
+        { panes: [{ sources: [{ state: { symbol: "PEPPERSTONE:US30", session: "1800-1700:123456" } }] }] },
+      ],
+    };
+    const dowPacked = JSON.parse(packLibrarySessionJson(JSON.stringify(dowLayout))) as {
+      charts: Array<{ panes: Array<{ sources: Array<{ state: { session: string } }> }> }>;
+    };
+    expect(dowPacked.charts[0]?.panes[0]?.sources[0]?.state.session).toBe("1700-1700:123456");
+    expect(dowPacked.charts[1]?.panes[0]?.sources[0]?.state.session).toBe("1800-1700:123456");
   });
 
   it("opens a saved 3M chart on the daily candles", () => {
@@ -196,11 +207,11 @@ describe("index 4h session candle", () => {
     exchange: "FOREXCOM",
     type: "index",
     pricePrecision: 2,
-    session: "1800-1700",
+    session: "1700-1700",
     timezone: "America/New_York",
   };
 
-  it("keeps the 4h candle that opens in the New York break and drops the empty hour", () => {
+  it("keeps the 17:00 New York hour, because that is when the FOREXCOM day opens", () => {
     const afternoon = at("2026-12-10T18:00:00Z");
     const sessionOpen = at("2026-12-10T22:00:00Z");
     const night = at("2026-12-11T02:00:00Z");
@@ -226,7 +237,7 @@ describe("index 4h session candle", () => {
       ],
       3600,
     );
-    expect(minutes.map((row) => row.time)).toEqual([afternoon, night]);
+    expect(minutes.map((row) => row.time)).toEqual([afternoon, sessionOpen, night]);
   });
 });
 

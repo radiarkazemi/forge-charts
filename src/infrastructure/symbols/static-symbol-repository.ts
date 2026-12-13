@@ -3,6 +3,7 @@ import {
   symbolMatches,
   SESSION_24X7,
   SESSION_FX,
+  SESSION_INDEX,
   SESSION_IRAN_GOLD,
   SESSION_TSE,
   SESSION_US_EQUITY,
@@ -232,6 +233,10 @@ const CFD_EXCHANGES = new Set<string>([
 function sessionFor(type: SymbolType, exchange: string): { session: string; timezone: string } {
   const ex = exchange.toUpperCase();
   if (ex === "TSE") return { session: SESSION_TSE, timezone: TEHRAN };
+  // Index CFDs whose 4h series opens at 17:00 New York. Pepperstone opens at 18:00.
+  if (CFD_EXCHANGES.has(ex) && type === "index" && ex !== "PEPPERSTONE" && ex !== "IG" && ex !== "CAPITALCOM") {
+    return { session: SESSION_INDEX, timezone: NY };
+  }
   if (CFD_EXCHANGES.has(ex) && (type === "index" || type === "forex" || type === "commodity" || type === "futures")) {
     return { session: SESSION_FX, timezone: NY };
   }
