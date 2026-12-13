@@ -51,18 +51,25 @@ function releaseOtherChartPointers(root: HTMLElement | null, keepIndex: number):
   iframes.forEach((iframe, index) => {
     if (index === keepIndex) return;
     const doc = iframe.contentDocument;
-    if (!doc) return;
-    const nodes = doc.querySelectorAll(
-      ".chart-gui-wrapper, .chart-container, .chart-markup-table, .pane, canvas, body",
-    );
-    nodes.forEach((target) => {
+    const view = iframe.contentWindow;
+    if (!doc || !view) return;
+    const nodes: EventTarget[] = [doc, doc.documentElement, doc.body];
+    doc
+      .querySelectorAll(".chart-gui-wrapper, .chart-container, .chart-markup-table, .pane, canvas, body")
+      .forEach((node) => nodes.push(node));
+    for (const target of nodes) {
       for (const type of ["pointerleave", "pointerout", "pointercancel", "mouseleave", "mouseout"]) {
-        target.dispatchEvent(new Event(type, { bubbles: true }));
+        target.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            view,
+            clientX: -10000,
+            clientY: -10000,
+          }),
+        );
       }
-      target.dispatchEvent(
-        new MouseEvent("mousemove", { bubbles: true, clientX: -10000, clientY: -10000 }),
-      );
-    });
+    }
   });
   layoutSyncBus.releaseCrosshair(keepIndex);
 }
@@ -596,11 +603,16 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
               // The primary iframe is full-size under these panes. Leaving the
               // crosshair alive there draws a column of lines and steals the cursor.
               releaseOtherChartPointers(workspaceRef.current, index);
+              layoutSyncBus.setPaneCrosshairVisible(index, true);
             }}
             onPointerLeave={() => {
               if (!shown) return;
               const iframe = workspaceRef.current?.querySelectorAll("iframe")[index];
-              const clear = () => releaseOtherChartPointers(iframe ? iframe.parentElement : null, -1);
+              const clear = () => {
+                releaseOtherChartPointers(iframe ? iframe.parentElement : null, -1);
+                layoutSyncBus.setPaneCrosshairVisible(index, false);
+                layoutSyncBus.setPaneCrosshairVisible(0, true);
+              };
               // A fast jump can redraw the crosshair after the first leave.
               clear();
               window.setTimeout(() => {

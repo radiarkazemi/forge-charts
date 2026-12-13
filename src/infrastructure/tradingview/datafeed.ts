@@ -231,6 +231,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private replayBuffer: Bar[] | null = null;
   /** Resolution the replay buffer was built for — reject mismatches after TF changes. */
   private replayBufferResolution: string | null = null;
+  /** Resolution the selected window is rebuilding. Other panes must not wait on it. */
+  private replayAwaitResolution: string | null = null;
   /**
    * Other panes in the same replay. The driver buffer stays on
    * `replayBuffer`; these let a 5m window move while the selected window is 1m.
@@ -268,10 +270,19 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayBuffer = null;
     this.replayBufferResolution = null;
     this.replaySeries.clear();
+    this.replayAwaitResolution = null;
     this.replayPushTicker = opts?.ticker ? normalizeTicker(stripExchange(opts.ticker)) : null;
     this.replayPushResolution = opts?.resolution
       ? normalizeReplayResolution(opts.resolution)
       : null;
+  }
+
+  /**
+   * The selected window is changing timeframe. Only that resolution may wait
+   * for the new buffer. The other windows keep their own candles.
+   */
+  expectReplayResolution(resolution: string | null): void {
+    this.replayAwaitResolution = resolution ? normalizeReplayResolution(resolution) : null;
   }
 
   /** Narrow which pane subscriptions receive forming/stepped replay ticks. */
@@ -421,6 +432,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayBuffer = null;
     this.replayBufferResolution = null;
     this.replaySeries.clear();
+    this.replayAwaitResolution = null;
     this.replayPushTicker = null;
     this.replayPushResolution = null;
     this.releaseReplayBufferWait();
@@ -628,11 +640,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         const side = this.sideReplaySeries(String(resolution));
         if (side) {
           if (this.replyFromReplayBars(symbol, String(resolution), periodParams, side, onResult)) return;
-        } else {
-          // A timeframe change calls getBars before the new buffer exists.
-          // Waiting here avoids a second history load that leaves the chart
-          // spinning or jumps the replay back to the start. Another pane's
-          // series is served above and must not wait on this switch.
+        } else if (this.replayAwaitResolution === normalizeReplayResolution(String(resolution))) {
+          // The selected window changed timeframe before its buffer exists.
+          // Waiting here avoids a second history load that jumps the replay.
+          // Any other window falls through and loads its own candles now.
           await this.waitForReplayBuffer(String(resolution));
         }
       }

@@ -127,6 +127,7 @@ export function TradingViewChart({
             settings.rememberChart(settings.settings.get().lastSymbol, interval);
             // Bar Replay must rebind its buffer to the new TF (5m steps on 5m, etc.).
             if (barReplay.state.get().active) {
+              datafeed.expectReplayResolution(String(interval));
               void barReplay.onResolutionChanged(String(interval));
             }
           }
@@ -136,6 +137,7 @@ export function TradingViewChart({
         // Only mirrors when Interval sync is ON (default OFF).
         layoutSyncBus.notifyInterval(paneIndex, interval);
         if (barReplay.state.get().active && layoutSyncBus.getActivePane() === paneIndex) {
+          datafeed.expectReplayResolution(String(interval));
           void barReplay.onResolutionChanged(String(interval));
         }
       },

@@ -919,6 +919,68 @@ class LayoutSyncBus {
       if (index === keepIndex) continue;
       this.dropCrosshairMarker(index);
     }
+    this.sweepStuckCrossLines(keepIndex);
+    if (keepIndex >= 0) {
+      this.setPaneCrosshairVisible(keepIndex, true);
+      for (const { index } of this.panes.values()) {
+        if (index !== keepIndex) this.setPaneCrosshairVisible(index, false);
+      }
+    }
+  }
+
+  /**
+   * The chart library draws its cross on a canvas and often misses the leave
+   * event when the pointer moves onto another window. Hiding that color takes
+   * the line with it. The window under the pointer keeps the normal color.
+   */
+  setPaneCrosshairVisible(index: number, visible: boolean): void {
+    const widget = this.panes.get(index)?.controller.getWidget();
+    if (!widget) return;
+    try {
+      widget.applyOverrides({
+        "paneProperties.crossHairProperties.color": visible ? "#9598a1" : "rgba(0,0,0,0)",
+        "paneProperties.crossHairProperties.transparency": visible ? 0 : 100,
+      });
+    } catch {
+      /* chart not ready */
+    }
+  }
+
+  /**
+   * A cross moved from one window to the other can leave its vertical line
+   * behind. Those lines are locked and not saved. A dashed replay cursor is kept.
+   */
+  private sweepStuckCrossLines(keepIndex: number): void {
+    for (const { index, controller } of this.panes.values()) {
+      if (index === keepIndex || index >= this.activeCount || !controller.isReady) continue;
+      const chart = controller.getWidget()?.activeChart();
+      if (!chart?.getAllShapes) continue;
+      let shapes: Array<{ id: EntityId; name?: string }> = [];
+      try {
+        shapes = chart.getAllShapes();
+      } catch {
+        continue;
+      }
+      for (const info of shapes) {
+        const name = String(info.name ?? "").toLowerCase();
+        if (!name.includes("vert") && !name.includes("hor")) continue;
+        try {
+          const api = chart.getShapeById(info.id);
+          const locked =
+            (typeof api.isSavingEnabled === "function" && api.isSavingEnabled() === false) ||
+            (typeof api.isSelectionEnabled === "function" && api.isSelectionEnabled() === false);
+          if (!locked) continue;
+          const props = (api.getProperties?.() ?? {}) as Record<string, unknown>;
+          const style = Number(props.linestyle);
+          // Dashed is the replay cursor. A solid locked line is the cross that got left behind.
+          if (!Number.isFinite(style) || style === 2) continue;
+          controller.removeEntity(info.id);
+          controller.forgetIgnoredDrawing(info.id);
+        } catch {
+          /* shape already gone */
+        }
+      }
+    }
   }
 
   private clearCrosshairMarkers(): void {

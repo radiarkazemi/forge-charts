@@ -139,6 +139,8 @@ export class BarReplayController {
   private microBuffer: Bar[] = [];
   private playTimer = 0;
   private markerId: EntityId | null = null;
+  /** Replay cursor line on each window, so a line left on another pane can be removed. */
+  private readonly markerByPane = new Map<number, EntityId>();
   private selectToken = 0;
   /** Drops a timeframe rebuild that finished after a newer switch. */
   private resolutionGen = 0;
@@ -228,6 +230,7 @@ export class BarReplayController {
     this.formingTarget = null;
     this.formingSubs = [];
     this.markerId = null;
+    this.markerByPane.clear();
     this.state.set(INITIAL);
   }
 
@@ -436,6 +439,9 @@ export class BarReplayController {
     this.stopPlayTimer();
     this.formingTarget = null;
     this.formingSubs = [];
+    (this.datafeed as { expectReplayResolution?: (resolution: string | null) => void } | null)?.expectReplayResolution?.(
+      next,
+    );
     const savedDrawings = this.captureDrawings(this.widget);
 
     const gen = ++this.resolutionGen;
@@ -443,7 +449,16 @@ export class BarReplayController {
     // The library already reloads the series for the new timeframe. A second
     // reset while that load is in flight is what stuck the chart or sent the
     // replay back to the start. getBars waits for this buffer instead.
-    const ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+    let ok = false;
+    try {
+      ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+    } finally {
+      if (gen === this.resolutionGen) {
+        (this.datafeed as { expectReplayResolution?: (resolution: string | null) => void } | null)?.expectReplayResolution?.(
+          null,
+        );
+      }
+    }
     if (gen !== this.resolutionGen) return;
     if (!ok) {
       (this.datafeed as { releaseReplayWait?: () => void } | null)?.releaseReplayWait?.();
@@ -464,6 +479,15 @@ export class BarReplayController {
     if (this.isPlayClockActive()) {
       this.pause();
       return;
+    }
+    // The other windows have to be on the cursor before the first tick.
+    // Catching up after a click leaves a hole in their candles.
+    if (!this.followersArmed) {
+      await this.prepareFollowers();
+      const shots = this.captureFollowerDrawings();
+      this.reloadFollowerCharts();
+      this.followerTail.clear();
+      this.holdFollowerDrawings(shots);
     }
     this.patch({ phase: "playing" });
     if (this.state.get().candleByCandle) {
@@ -526,7 +550,7 @@ export class BarReplayController {
     const index = forming ? cursorIndex : cursorIndex - 1;
     if (index < 0 || index >= this.buffer.length) return;
     this.candleStepsSinceReload = 0;
-    await this.seekToIndex(index, { pushTick: false, reload: true });
+    await this.seekToIndex(index, { pushTick: false, reload: true, reloadFollowers: true });
     this.pinCursorInView(index);
   }
 
@@ -537,7 +561,7 @@ export class BarReplayController {
     this.formingTarget = null;
     this.formingSubs = [];
     this.patch({ formProgress: 0 });
-    await this.seekToIndex(startIndex, { pushTick: false, reload: true });
+    await this.seekToIndex(startIndex, { pushTick: false, reload: true, reloadFollowers: true });
   }
 
   async jumpToRealtime(): Promise<void> {
@@ -732,7 +756,6 @@ export class BarReplayController {
     }
     // Install the buffer last so a waiting getBars reads the cutoff above.
     datafeed.setReplayBuffer(buffer, resolution);
-    await this.removeMarker();
     await this.drawMarker(buffer[index]!.time);
     // Selecting a start point has to reload the live series. A timeframe
     // change already did that, and doing it again resets the replay.
@@ -809,7 +832,6 @@ export class BarReplayController {
       formProgress: 0,
       phase: this.isPlayClockActive() ? "playing" : "ready",
     });
-    await this.removeMarker();
     await this.drawMarker(target.time);
   }
 
@@ -828,13 +850,13 @@ export class BarReplayController {
     const reloadEvery = speed >= 20 ? 40 : speed >= 10 ? 60 : 120;
     const reload = this.candleStepsSinceReload >= reloadEvery;
     if (reload) this.candleStepsSinceReload = 0;
-    await this.seekToIndex(next, { pushTick: !reload, reload });
+    await this.seekToIndex(next, { pushTick: !reload, reload, reloadFollowers: false });
     return true;
   }
 
   private async seekToIndex(
     index: number,
-    opts: { pushTick: boolean; reload: boolean },
+    opts: { pushTick: boolean; reload: boolean; reloadFollowers?: boolean },
   ): Promise<void> {
     const datafeed = this.datafeed;
     const bar = this.buffer[index];
@@ -850,15 +872,16 @@ export class BarReplayController {
       phase: keepPlaying ? "playing" : "ready",
       formProgress: 0,
     });
-    await this.removeMarker();
     await this.drawMarker(bar.time);
 
     if (opts.reload) {
-      const followerDrawings = this.captureFollowerDrawings();
       this.reloadSeries();
-      this.reloadFollowerCharts();
-      this.followerTail.clear();
-      this.holdFollowerDrawings(followerDrawings);
+      if (opts.reloadFollowers) {
+        const followerDrawings = this.captureFollowerDrawings();
+        this.reloadFollowerCharts();
+        this.followerTail.clear();
+        this.holdFollowerDrawings(followerDrawings);
+      }
       return;
     }
     if (opts.pushTick) {
@@ -962,11 +985,21 @@ export class BarReplayController {
   }
 
   private async drawMarker(timeSec: number): Promise<void> {
+    await this.removeMarkersExcept(this.driverPane);
     const chart = this.widget?.activeChart();
     if (!chart) return;
+    const existing = this.markerByPane.get(this.driverPane);
+    if (existing) {
+      try {
+        chart.getShapeById(existing).setPoints([{ time: timeSec }]);
+        this.markerId = existing;
+        return;
+      } catch {
+        this.markerByPane.delete(this.driverPane);
+      }
+    }
     try {
-      await this.removeMarker();
-      this.markerId = await chart.createShape(
+      const id = await chart.createShape(
         { time: timeSec },
         {
           shape: "vertical_line",
@@ -982,18 +1015,43 @@ export class BarReplayController {
           },
         },
       );
+      this.markerId = id;
+      if (id) this.markerByPane.set(this.driverPane, id);
     } catch {
       this.markerId = null;
     }
   }
 
+  private async removeMarkersExcept(keepPane: number): Promise<void> {
+    for (const [pane, id] of [...this.markerByPane]) {
+      if (pane === keepPane) continue;
+      const widget = this.panes.get(pane);
+      this.markerByPane.delete(pane);
+      if (!widget) continue;
+      try {
+        widget.activeChart().removeEntity(id);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   private async removeMarker(): Promise<void> {
-    const chart = this.widget?.activeChart();
     const id = this.markerId;
     this.markerId = null;
-    if (!chart || !id) return;
+    for (const [pane, marker] of [...this.markerByPane]) {
+      const widget = this.panes.get(pane) ?? this.widget;
+      this.markerByPane.delete(pane);
+      if (!widget) continue;
+      try {
+        widget.activeChart().removeEntity(marker);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!id) return;
     try {
-      chart.removeEntity(id);
+      this.widget?.activeChart().removeEntity(id);
     } catch {
       /* ignore */
     }
@@ -1100,6 +1158,22 @@ export class BarReplayController {
     return (cut >= 0 ? symbol.slice(cut + 1) : symbol).trim().toUpperCase();
   }
 
+  /** "US 30" and "US30" are the same market. A different ticker is not. */
+  private sameMarket(a: string, b: string): boolean {
+    const norm = (symbol: string) => this.bareSymbol(symbol).replace(/[^A-Z0-9]/g, "");
+    const left = norm(a);
+    const right = norm(b);
+    return left.length > 0 && left === right;
+  }
+
+  /** End of the candle the replay cursor is on, so other windows do not draw past it. */
+  private cursorEndSec(): number {
+    const cursor = this.formingTarget ?? this.buffer[this.state.get().cursorIndex];
+    const step = resolutionToSec(this.state.get().resolution);
+    if (!cursor) return Math.floor(Date.now() / 1000);
+    return Number(cursor.time) + Math.max(step, 1);
+  }
+
   private sameResolution(a: string, b: string): boolean {
     return a.trim().toUpperCase() === b.trim().toUpperCase();
   }
@@ -1113,14 +1187,16 @@ export class BarReplayController {
   private async followerBars(symbol: string, resolution: string): Promise<Bar[]> {
     const step = resolutionToSec(resolution);
     const hour = replayOpenHour(symbol, step);
-    const built = projectBars(this.barsForPane(step), step, hour, Number.POSITIVE_INFINITY, null);
+    const clock = this.cursorEndSec();
+    const built = projectBars(this.barsForPane(step), step, hour, clock, null);
     if (built.length >= 10) return built;
     const datafeed = this.datafeed;
     if (!datafeed) return built;
     try {
       const fetched = await datafeed.fetchReplayBuffer(symbol, resolution, step < 60 ? 12_000 : 5_000);
-      if (fetched.length === 0) return built;
-      return densifyReplayBuffer([...fetched], this.microBuffer, step, hour);
+      const cut = fetched.filter((bar) => Number(bar.time) < clock);
+      if (cut.length === 0) return built;
+      return densifyReplayBuffer([...cut], this.microBuffer, step, hour).filter((bar) => Number(bar.time) < clock);
     } catch {
       return built;
     }
@@ -1134,11 +1210,10 @@ export class BarReplayController {
     const driverSymbol = this.chartSymbol(this.widget);
     if (!driverSymbol) return;
     const driverRes = String(this.state.get().resolution);
-    const driverBare = this.bareSymbol(driverSymbol);
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
       const symbol = this.chartSymbol(widget);
-      if (!symbol || this.bareSymbol(symbol) !== driverBare) continue;
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
       let resolution = driverRes;
       try {
         resolution = String(widget.activeChart().resolution());
@@ -1152,31 +1227,43 @@ export class BarReplayController {
   }
 
   private reloadFollowerCharts(): void {
-    const driverBare = this.bareSymbol(this.chartSymbol(this.widget));
-    if (!driverBare) return;
+    const driverSymbol = this.chartSymbol(this.widget);
+    if (!driverSymbol) return;
+    const cursor = this.buffer[this.state.get().cursorIndex];
+    let reset = 0;
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
-      if (this.bareSymbol(this.chartSymbol(widget)) !== driverBare) continue;
+      const symbol = this.chartSymbol(widget);
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
+      let resolution = this.state.get().resolution;
       try {
+        resolution = String(widget.activeChart().resolution());
         widget.resetCache();
         widget.activeChart().resetData();
+        reset += 1;
+        if (cursor) {
+          const step = resolutionToSec(resolution);
+          const end = Number(cursor.time) + step;
+          const start = end - step * 80;
+          void widget.activeChart().setVisibleRange({ from: start, to: end });
+        }
       } catch {
         /* ignore */
       }
     }
-    this.followersArmed = true;
+    if (reset > 0) this.followersArmed = true;
   }
 
   private publishFollowers(clockSec: number, forming: Bar | null): void {
     const datafeed = this.datafeed;
     if (!datafeed || !Number.isFinite(clockSec)) return;
-    const driverBare = this.bareSymbol(this.chartSymbol(this.widget));
+    const driverSymbol = this.chartSymbol(this.widget);
     const driverRes = String(this.state.get().resolution);
-    if (!driverBare) return;
+    if (!driverSymbol) return;
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
       const symbol = this.chartSymbol(widget);
-      if (!symbol || this.bareSymbol(symbol) !== driverBare) continue;
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
       let resolution = "";
       try {
         resolution = String(widget.activeChart().resolution());
@@ -1193,11 +1280,14 @@ export class BarReplayController {
         forming,
       );
       if (projected.length === 0) continue;
-      const key = `${driverBare}|${resolution.trim().toUpperCase()}`;
+      const key = `${this.bareSymbol(symbol)}|${resolution.trim().toUpperCase()}`;
       const tail = this.followerTail.get(key);
       const fresh = tail == null ? projected.slice(-1) : projected.filter((bar) => bar.time >= tail);
-      for (const bar of fresh) datafeed.pushReplayBar(bar, resolution);
-      const last = fresh[fresh.length - 1] ?? projected[projected.length - 1];
+      // A bar that skips ahead of the candle already on screen opens a hole.
+      const stepLimited =
+        tail == null ? fresh : fresh.filter((bar) => bar.time <= tail + step * 2);
+      for (const bar of stepLimited) datafeed.pushReplayBar(bar, resolution);
+      const last = stepLimited[stepLimited.length - 1];
       if (last) this.followerTail.set(key, last.time);
     }
   }
@@ -1231,7 +1321,7 @@ export class BarReplayController {
     const out: Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> = [];
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
-      if (this.bareSymbol(this.chartSymbol(widget)) !== driverBare) continue;
+      if (!this.sameMarket(this.chartSymbol(widget), this.chartSymbol(this.widget))) continue;
       const drawings = this.captureDrawings(widget);
       if (drawings.length > 0) out.push({ widget, drawings });
     }
