@@ -93,20 +93,19 @@ export class BinanceProvider implements MarketDataProvider {
     const { count } = parseInterval(interval);
     if (unit === "months" && count > 1) {
       const parents = await this.fetchBars(symbol, "1M", {
-        ...range,
-        countBack: Math.min(MAX_LIMIT, Math.max(range.countBack * count, count * 8)),
+        from: 0,
+        to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 86_400,
+        countBack: MAX_LIMIT,
       });
       const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
-      return aggregateMonthBars(parents, count)
-        .filter((bar) => bar.time < before)
-        .slice(-Math.max(range.countBack, 1));
+      return aggregateMonthBars(parents, count).filter((bar) => bar.time < before);
     }
 
     const url = buildUrl(`${REST_BASE}/klines`, {
       symbol: this.pair(symbol),
       interval: this.klineInterval(interval) ?? "1m",
       endTime: range.to * 1000 - 1,
-      limit: Math.min(MAX_LIMIT, Math.max(1, range.countBack)),
+      limit: Math.min(MAX_LIMIT, Math.max(1, unit === "months" ? MAX_LIMIT : range.countBack)),
     });
     const rows = await this.request<Kline[]>(url);
     return rows.map(klineToBar);

@@ -15,7 +15,7 @@ import { adoptBrokerCandle } from "./session-bars";
 import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
-import { isLiveHistoryPage } from "./history-page";
+import { isLiveHistoryPage, MONTH_SERIES_BARS } from "./history-page";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 /**
@@ -793,12 +793,13 @@ async function fetchOhlcOnce(
   limit: number,
   timeoutMs: number,
   endSec?: number,
+  maxLimit = MAX_BARS,
 ): Promise<Bar[]> {
   const json = await fetchJson<OhlcResponse>(
     buildUrl(`${BASE}/ohlc/`, {
       symbol: apiSymbol,
       interval,
-      limit: Math.min(MAX_BARS, Math.max(1, limit)),
+      limit: Math.min(maxLimit, Math.max(1, limit)),
       compat: "forge",
       exchange,
       ...(endSec && endSec > 0 ? { end: endSec } : {}),
@@ -822,13 +823,14 @@ async function fetchOhlc(
   limit: number,
   timeoutMs = REQUEST_TIMEOUT_MS,
   endSec?: number,
+  maxLimit = MAX_BARS,
 ): Promise<Bar[]> {
   try {
-    return await fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec);
+    return await fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec, maxLimit);
   } catch (error) {
     if (!transientFeedError(error)) throw error;
     await new Promise((resolve) => setTimeout(resolve, 400));
-    return fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec);
+    return fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec, maxLimit);
   }
 }
 
@@ -925,10 +927,10 @@ export class GermanyMarketProvider implements MarketDataProvider {
     if (!route) throw new Error(`germany-market: unsupported ${symbol.ticker}`);
     const { unit, count } = parseInterval(interval);
     const step = intervalSeconds(interval);
-    const germanyLimit =
-      unit === "months" && count > 1
-        ? Math.min(MAX_BARS, Math.max(400, count * 31 * Math.max(range.countBack, 8)))
-        : Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
+    if (unit === "months") {
+      return this.fetchMonthHistory(route, count, range);
+    }
+    const germanyLimit = Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
 
     let bars: Bar[] = [];
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1669,6 +1671,29 @@ export class GermanyMarketProvider implements MarketDataProvider {
     }
 
     return out;
+  }
+
+  /**
+   * The broker's own monthly candles, then 3M / 6M / 12M rolled from them.
+   * A page of daily bars only reaches about 2024.
+   */
+  private async fetchMonthHistory(route: Route, count: number, range: BarRange): Promise<Bar[]> {
+    let parents = await fetchOhlc(
+      route.apiSymbol,
+      route.exchange,
+      "1M",
+      MONTH_SERIES_BARS,
+      20_000,
+      undefined,
+      MONTH_SERIES_BARS,
+    ).catch(() => [] as Bar[]);
+    if (!parents.length) {
+      const book = `${route.exchange}:${route.kind === "metal" ? "XAUUSD" : route.apiSymbol}`;
+      parents = await fetchBrokerBook(book, "1M", MONTH_SERIES_BARS);
+    }
+    const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+    const rolled = count > 1 ? aggregateMonthBars(parents, count) : parents;
+    return rolled.filter((bar) => bar.time < before).sort((a, b) => a.time - b.time);
   }
 
   /** Fresh minute+ history from Germany `/ohlc/` — aggregate non-native TFs from parents. */

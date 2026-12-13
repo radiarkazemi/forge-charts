@@ -2,7 +2,7 @@ import { intervalSeconds, parseInterval, type Bar, type BarRange, type Interval 
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateSessionBars, onSessionGrid } from "./broker-session";
-import { historyFetchLimit, historyTimeoutMs, MULTI_MONTH_BARS } from "./history-page";
+import { historyFetchLimit, historyTimeoutMs, MONTH_SERIES_BARS } from "./history-page";
 
 /** VPS cp_fetcher chart_ws HTTP (nginx `/crypto-chart/` → :8003). */
 const CHART_HISTORY_BASE = "/crypto-chart/history";
@@ -156,18 +156,14 @@ export async function fetchCpChartHistory(
 
   const parsed = parseInterval(interval);
   if (parsed.unit === "months" && parsed.count > 1) {
-    const periods = Math.min(MULTI_MONTH_BARS, Math.max(4, range.countBack));
-    const dailyNeed = Math.min(900, Math.max(120, parsed.count * 31 * periods));
-    const daily = await fetchCpChartHistory(
+    const months = await fetchCpChartHistory(
       apiSymbol,
-      "1D",
-      { ...range, countBack: dailyNeed },
+      "1M",
+      { from: 0, to: range.to, countBack: MONTH_SERIES_BARS },
       options,
     );
     const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
-    const rolled = aggregateMonthBars(daily, parsed.count).filter((bar) => bar.time < before);
-    if (!rolled.length) return [];
-    return rolled.slice(-Math.max(range.countBack, 1));
+    return aggregateMonthBars(months, parsed.count).filter((bar) => bar.time < before);
   }
 
   const target = targetHistoryDepth(interval);

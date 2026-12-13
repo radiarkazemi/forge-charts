@@ -11,7 +11,8 @@ import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { sessionDailyOpen } from "./session-bars";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
-import { historyFetchLimit, historyTimeoutMs } from "./history-page";
+import { historyFetchLimit, historyTimeoutMs, MONTH_SERIES_BARS } from "./history-page";
+import { aggregateMonthBars } from "./calendar-bars";
 import { allowPrint, emptyShadowGuard } from "./tick-shadow";
 
 /**
@@ -118,7 +119,8 @@ export class TsetmcProvider implements MarketDataProvider {
     if (symbol.exchange.toUpperCase() !== "TSE") return false;
     const { unit, count } = parseInterval(interval);
     if (unit === "minutes") return count >= 1 && count <= 240;
-    if (unit === "days" || unit === "weeks" || unit === "months") return count === 1;
+    if (unit === "days" || unit === "weeks") return count === 1;
+    if (unit === "months") return count === 1 || count === 3 || count === 6 || count === 12;
     return false;
   }
 
@@ -127,8 +129,18 @@ export class TsetmcProvider implements MarketDataProvider {
   }
 
   async fetchBars(symbol: SymbolInfo, interval: Interval, range: BarRange): Promise<Bar[]> {
+    const parsed = parseInterval(interval);
+    if (parsed.unit === "months" && parsed.count > 1) {
+      const parents = await this.fetchBars(symbol, "1M", {
+        from: 0,
+        to: range.to,
+        countBack: MONTH_SERIES_BARS,
+      });
+      const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+      return aggregateMonthBars(parents, parsed.count).filter((bar) => bar.time < before);
+    }
     const adjust = symbol.ticker.endsWith(".U") ? 0 : 1;
-    const limit = Math.min(5_000, historyFetchLimit(range.countBack || 300));
+    const limit = Math.min(5_000, historyFetchLimit(range.countBack || 300, intervalSeconds(interval)));
     const url = buildUrl(HISTORY_BASE, {
       symbol: symbol.ticker,
       interval: intervalParam(interval),
@@ -160,6 +172,7 @@ export class TsetmcProvider implements MarketDataProvider {
       });
     }
     bars.sort((a, b) => a.time - b.time);
+    if (parsed.unit === "months") return bars;
     return bars.slice(-Math.max(range.countBack || bars.length, 1));
   }
 

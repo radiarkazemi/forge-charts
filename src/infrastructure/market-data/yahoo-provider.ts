@@ -12,6 +12,7 @@ import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson, HttpError } from "../http/fetch-json";
 import { startPolling } from "./polling";
 import { aggregateMonthBars } from "./calendar-bars";
+import { MONTH_SERIES_BARS } from "./history-page";
 import { aggregateBars, synthesizeFromMinuteBars, SYNTH_SECONDS_INTERVALS } from "./synthesize-seconds";
 
 const CHART_BASE = "/api/yahoo/v8/finance/chart";
@@ -210,13 +211,12 @@ export class YahooProvider implements MarketDataProvider {
     const parsed = parseInterval(interval);
     if (parsed.unit === "months" && parsed.count > 1) {
       const parents = await this.fetchBars(symbol, "1M", {
-        ...range,
-        countBack: Math.max(range.countBack * parsed.count, parsed.count * 8),
+        from: 0,
+        to: range.to > 0 ? range.to : Math.floor(Date.now() / 1000) + 86_400,
+        countBack: MONTH_SERIES_BARS,
       });
       const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
-      return aggregateMonthBars(parents, parsed.count)
-        .filter((bar) => bar.time < before)
-        .slice(-Math.max(range.countBack, 1));
+      return aggregateMonthBars(parents, parsed.count).filter((bar) => bar.time < before);
     }
 
     const plan = this.aggregatePlan(interval);
@@ -237,7 +237,7 @@ export class YahooProvider implements MarketDataProvider {
     const earliest = now - spec.maxLookbackSec;
     if (range.to <= earliest) return [];
 
-    const period1 = Math.max(range.from, earliest);
+    const period1 = spec.yahoo === "1mo" ? 0 : Math.max(range.from, Number.isFinite(earliest) ? earliest : range.from);
     const yahooSym = YAHOO_BY_TICKER[symbol.ticker.toUpperCase()] ?? symbol.ticker;
     const url = buildUrl(`${CHART_BASE}/${encodeURIComponent(yahooSym)}`, {
       interval: spec.yahoo,
