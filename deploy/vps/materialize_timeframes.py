@@ -8,8 +8,9 @@ Usage (on VPS):
   /opt/cp_fetcher/.venv/bin/python /opt/cp_fetcher/ws/materialize_timeframes.py
   /opt/cp_fetcher/.venv/bin/python /opt/cp_fetcher/ws/materialize_timeframes.py --symbol btcusdt --tf 5m
 
-Note: chart_ws already aggregates on read for history + live; this script is
-optional for tools that want native derived collections.
+Note: chart_ws already aggregates on read for history + live. Writing these
+copies fills the disk. compact_candles.py removes them. Run this only when a
+tool needs the copied collections, and expect the daily compact job to drop them.
 """
 
 from __future__ import annotations
