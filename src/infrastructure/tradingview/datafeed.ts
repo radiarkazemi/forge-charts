@@ -231,6 +231,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private replayBuffer: Bar[] | null = null;
   /** Resolution the replay buffer was built for — reject mismatches after TF changes. */
   private replayBufferResolution: string | null = null;
+  /** Bumps only when a buffer is installed, so a failed switch can still load. */
+  private replayEpoch = 0;
+  /** Released when a new replay buffer is installed, so a timeframe switch can wait. */
+  private wakeReplayBuffer: () => void = () => {};
+  private replayBufferWait: Promise<void> = new Promise((resolve) => {
+    this.wakeReplayBuffer = resolve;
+  });
   /** Optional pin so pushReplayBar only feeds matching ticker/TF (set by BarReplayController). */
   private replayPushTicker: string | null = null;
   private replayPushResolution: string | null = null;
@@ -290,6 +297,48 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       bars.length > 0 && resolution != null && String(resolution).trim()
         ? String(resolution).trim()
         : this.replayBufferResolution;
+    this.replayEpoch += 1;
+    this.releaseReplayBufferWait();
+  }
+
+  /** Let a timeframe switch that is waiting on history continue. */
+  releaseReplayWait(): void {
+    this.releaseReplayBufferWait();
+  }
+
+  private releaseReplayBufferWait(): void {
+    const wake = this.wakeReplayBuffer;
+    this.replayBufferWait = new Promise((resolve) => {
+      this.wakeReplayBuffer = resolve;
+    });
+    wake();
+  }
+
+  private replayBufferMatches(resolution: string): boolean {
+    if (!this.replayBuffer || this.replayBuffer.length === 0) return false;
+    if (!this.replayBufferResolution) return true;
+    return (
+      normalizeReplayResolution(this.replayBufferResolution) === normalizeReplayResolution(resolution)
+    );
+  }
+
+  /** A timeframe change fetches its buffer after getBars has already been called. */
+  private async waitForReplayBuffer(resolution: string, timeoutMs = 28_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.replayBufferMatches(resolution)) return true;
+      const pending = this.replayBufferWait;
+      const left = Math.max(0, deadline - Date.now());
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, left);
+        }),
+      ]);
+      if (this.replayBufferMatches(resolution)) return true;
+      if (pending === this.replayBufferWait) return false;
+    }
+    return this.replayBufferMatches(resolution);
   }
 
   getReplayCutoff(): number | null {
@@ -341,6 +390,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayBufferResolution = null;
     this.replayPushTicker = null;
     this.replayPushResolution = null;
+    this.releaseReplayBufferWait();
   }
 
   /** Prefetch a deep history buffer for stepping (before cutoff is applied). */
@@ -375,9 +425,6 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       to,
       countBack,
     });
-    if (bars.length > 0) {
-      this.replayBufferResolution = String(resolution);
-    }
     return bars;
   }
 
@@ -481,16 +528,31 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
       // Prefer the prefetched replay buffer — providers often only return the
       // latest window, so re-fetching with to=pastCutoff yields empty history.
-      // Skip when the chart TF no longer matches the buffer (e.g. 1m → 5m).
-      const bufferResOk =
-        !this.replayBufferResolution || this.replayBufferResolution === String(resolution);
+      // A timeframe change calls getBars before the new buffer exists. Waiting
+      // here avoids a second history load that leaves the chart spinning or
+      // jumps the replay back to the start.
       if (
         this.replayActive &&
-        bufferResOk &&
-        this.replayBuffer &&
-        this.replayBuffer.length > 0
+        this.replayBufferResolution &&
+        !this.replayBufferMatches(String(resolution))
       ) {
-        const end = cutoffOn ? cutoff! : Number.POSITIVE_INFINITY;
+        const epoch = this.replayEpoch;
+        await this.waitForReplayBuffer(String(resolution));
+        if (
+          this.replayEpoch !== epoch &&
+          this.replayActive &&
+          this.replayBufferResolution &&
+          !this.replayBufferMatches(String(resolution))
+        ) {
+          // This timeframe was replaced by a newer switch. A live fetch here
+          // paints the wrong candles and the chart resets.
+          onResult([], { noData: true });
+          return;
+        }
+      }
+      if (this.replayActive && this.replayBufferMatches(String(resolution))) {
+        const liveCutoff = this.replayCutoffSec;
+        const end = liveCutoff != null && Number.isFinite(liveCutoff) ? liveCutoff : Number.POSITIVE_INFINITY;
         const countBack = Math.max(periodParams.countBack || 300, 1);
         const upToCutoff = this.replayBuffer.filter((b) => Number(b.time) <= end);
 

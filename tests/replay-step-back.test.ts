@@ -93,6 +93,81 @@ describe("replay step back", () => {
     expect(controller.state.get().cursorIndex).toBe(1);
     expect(cutoffs.at(-1)).toBe(bars[1]!.time);
   });
+
+  it("keeps the replay place when the timeframe changes and ignores a stale switch", async () => {
+    vi.stubGlobal("window", {
+      setInterval: () => 1,
+      clearInterval() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+    });
+    const base = 1_700_000_000 - (1_700_000_000 % 900);
+    const five = [0, 1, 2, 3, 4, 5].map((i) => candle(base + i * 300, 100 + i));
+    const fifteen = [0, 1, 2, 3].map((i) => candle(base + i * 900, 200 + i));
+    const hour = [0, 1, 2].map((i) => candle(base + i * 3600, 300 + i));
+    const reloads: number[] = [];
+    const resolutions: string[] = [];
+    let releaseFifteen: ((bars: Bar[]) => void) | null = null;
+
+    const chart = {
+      resolution: () => "5",
+      symbol: () => "FOREXCOM:XAUUSD",
+      cancelSelectBar() {},
+      requestSelectBar: () => Promise.resolve(five[4]!.time),
+      exportData: async () => ({ data: [], schema: [] }),
+      resetData() {
+        reloads.push(1);
+      },
+      setVisibleRange() {},
+      createShape: async () => "marker",
+      removeEntity() {},
+    };
+    const widget = {
+      activeChart: () => chart,
+      resetCache() {
+        reloads.push(1);
+      },
+      applyOverrides() {},
+    };
+    const datafeed = {
+      beginReplay() {},
+      endReplay() {},
+      setReplayBuffer(_bars: readonly Bar[], resolution?: string) {
+        if (resolution) resolutions.push(resolution);
+      },
+      setReplayCutoff() {},
+      setReplayClock() {},
+      setReplayPushTarget() {},
+      pushReplayBar() {},
+      fetchReplayBuffer: ( _ticker: string, resolution: string ) => {
+        if (resolution === "15") {
+          return new Promise<Bar[]>((resolve) => {
+            releaseFifteen = resolve;
+          });
+        }
+        if (resolution === "60") return Promise.resolve(hour);
+        return Promise.resolve(five);
+      },
+      fetchReplayBufferBefore: async () => [],
+    };
+
+    const controller = new BarReplayController();
+    controller.attach(widget as unknown as IChartingLibraryWidget, datafeed as unknown as TradingViewDatafeed);
+    await controller.enter();
+    await until(() => controller.state.get().cursorIndex >= 0);
+    const reloadsAtSelection = reloads.length;
+
+    const stalled = controller.onResolutionChanged("15");
+    const switched = controller.onResolutionChanged("60");
+    await switched;
+    releaseFifteen?.(fifteen);
+    await stalled;
+
+    expect(controller.state.get().resolution).toBe("60");
+    expect(controller.state.get().cursorIndex).toBe(0);
+    expect(resolutions.at(-1)).toBe("60");
+    expect(reloads.length).toBe(reloadsAtSelection);
+  });
 });
 
 async function until(ready: () => boolean): Promise<void> {
