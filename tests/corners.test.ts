@@ -136,12 +136,12 @@ describe("interval corners", () => {
 
   it("sizes the first page and tells a fresh page from a scroll page", () => {
     expect(firstHistoryPage(1)).toBe(240);
-    expect(firstHistoryPage(60)).toBe(500);
+    expect(firstHistoryPage(60)).toBe(400);
     expect(historyFetchLimit(10, 60)).toBe(10);
-    expect(historyFetchLimit(300, 14_400)).toBe(1_200);
+    expect(historyFetchLimit(300, 14_400)).toBe(800);
     expect(historyFetchLimit(9_000, 60)).toBe(5_000);
     expect(historyTimeoutMs(100)).toBe(8_000);
-    expect(historyTimeoutMs(800)).toBe(12_000);
+    expect(historyTimeoutMs(800)).toBe(8_000);
     expect(historyTimeoutMs(2_000)).toBe(20_000);
     const now = Math.floor(Date.now() / 1000);
     expect(isLiveHistoryPage({ to: now, countBack: 300 })).toBe(true);

@@ -159,13 +159,13 @@ describe("session merge", () => {
 describe("history page size", () => {
   it("asks for enough 4h bars to fill the viewport and a short page for seconds", () => {
     expect(firstHistoryPage(30)).toBe(240);
-    expect(firstHistoryPage(60)).toBe(500);
-    expect(firstHistoryPage(300)).toBe(1_800);
-    expect(firstHistoryPage(1_800)).toBe(800);
-    expect(firstHistoryPage(14_400)).toBe(1_200);
+    expect(firstHistoryPage(60)).toBe(400);
+    expect(firstHistoryPage(300)).toBe(480);
+    expect(firstHistoryPage(1_800)).toBe(400);
+    expect(firstHistoryPage(14_400)).toBe(800);
     expect(firstHistoryPage(86_400)).toBe(600);
     expect(firstHistoryPage(3 * 30 * 86_400)).toBe(12);
-    expect(historyFetchLimit(300, 14_400)).toBe(1_200);
+    expect(historyFetchLimit(300, 14_400)).toBe(800);
   });
 
   it("refuses a century-wide 3M request and leaves a normal chart alone", () => {

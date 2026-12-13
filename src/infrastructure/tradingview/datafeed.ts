@@ -589,11 +589,16 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const { bars, providerId, isSynthetic } = await retryHistory(() =>
         multiMonth
           ? loadMonth()
-          : this.fetchCovering(symbol, String(resolution), {
-              from,
-              to,
-              countBack,
-            }),
+          : this.fetchCovering(
+              symbol,
+              String(resolution),
+              {
+                from,
+                to,
+                countBack,
+              },
+              periodParams.firstDataRequest,
+            ),
       );
 
       if (periodParams.firstDataRequest) {
@@ -1001,14 +1006,25 @@ export class TradingViewDatafeed implements IBasicDataFeed {
    * next page before `from`. Providers return the newest `countBack` bars
    * before `to`, so anything between `from` and that page was never loaded
    * and stayed a hole until reload. Keep paging back until `from` is reached.
+   * The first paint returns its page immediately. Waiting on the extra pages
+   * left the chart blank for the whole walk on a slow link; scrolling still
+   * covers the range.
    */
   private async fetchCovering(
     symbol: SymbolInfo,
     resolution: string,
     range: { from: number; to: number; countBack: number },
+    firstPaint = false,
   ) {
     const first = await this.marketData.fetchHistory(symbol, resolution, range);
-    if (symbol.exchange.toUpperCase() === "TSE" || range.from <= 0 || first.bars.length === 0) return first;
+    if (
+      firstPaint ||
+      symbol.exchange.toUpperCase() === "TSE" ||
+      range.from <= 0 ||
+      first.bars.length === 0
+    ) {
+      return first;
+    }
     const step = barStep(resolution);
     let bars = [...first.bars].sort((a, b) => a.time - b.time);
     for (let page = 0; page < MAX_COVER_PAGES; page += 1) {

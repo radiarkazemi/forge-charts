@@ -36,6 +36,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 from broker_session import ny_session_bucket, resolve_session, session_applies
+from candle_pack import unpack_bars
 
 LOG = logging.getLogger("cp_fetcher.chart_ws")
 
@@ -286,7 +287,8 @@ def pack_bar(rows: list[list[float]]) -> list[float] | None:
 
 class PriceHub:
     def __init__(self) -> None:
-        self.client = MongoClient(MONGO_URI, maxPoolSize=20, serverSelectionTimeoutMS=5000)
+        # A dead database must not hold the chart. The price API answers when this misses.
+        self.client = MongoClient(MONGO_URI, maxPoolSize=20, serverSelectionTimeoutMS=800)
         self.db = self.client[MONGO_DB_LAST]
         self.hist = self.client[MONGO_DB_HIST]
         # sub value: symbol, parent, group, label (requested interval string)
@@ -527,6 +529,16 @@ class PriceHub:
                 continue
             bars.append([t, o, h, l, c, v])
         bars.reverse()
+        if len(bars) < raw_limit and parent in ("1m", "1h"):
+            oldest = int(bars[0][0]) if bars else None
+            packed = self._packed_history(symbol, parent, before, oldest, raw_limit - len(bars))
+            if packed:
+                by_time = {int(row[0]): row for row in packed}
+                for row in bars:
+                    by_time[int(row[0])] = row
+                bars = [by_time[stamp] for stamp in sorted(by_time)]
+                if len(bars) > raw_limit:
+                    bars = bars[-raw_limit:]
         step = STEP_SEC[parent]
         # Heal holes from coarser hist before aggregating derived TFs (5m/15m/…).
         need = max(limit, limit * max(group, 1))
@@ -555,6 +567,50 @@ class PriceHub:
             for key, _ in oldest:
                 self._cache.pop(key, None)
         return payload
+
+    def _packed_history(
+        self,
+        symbol: str,
+        parent: str,
+        before: int | None,
+        oldest_loose: int | None,
+        need: int,
+    ) -> list[list[float]]:
+        """Older minutes live in one compressed document per day."""
+        if need <= 0:
+            return []
+        query: dict[str, Any] = {}
+        if oldest_loose:
+            # That calendar day is still stored as loose documents.
+            cap = datetime.fromtimestamp(int(oldest_loose), tz=timezone.utc).strftime("%Y-%m-%d")
+            query["_id"] = {"$lt": cap}
+        elif before:
+            cap = datetime.fromtimestamp(int(before), tz=timezone.utc).strftime("%Y-%m-%d")
+            query["_id"] = {"$lte": cap}
+        # A quiet symbol can have far fewer than 1440 bars in a day.
+        per_day = 60 if parent == "1m" else 4
+        doc_limit = min(800, max(3, (need // per_day) + 2))
+        try:
+            docs = self.hist[f"{symbol}{HIST_SUFFIX[parent]}_d"].find(
+                query, projection={"pack": 1}
+            ).sort("_id", -1).limit(doc_limit)
+        except Exception:
+            LOG.exception("packed candles unreadable")
+            return []
+        bars: list[list[float]] = []
+        for doc in docs:
+            blob = doc.get("pack")
+            if not blob:
+                continue
+            try:
+                bars.extend(unpack_bars(blob))
+            except Exception:
+                continue
+        if before:
+            bars = [row for row in bars if row[0] < before]
+        if oldest_loose:
+            bars = [row for row in bars if row[0] < oldest_loose]
+        return bars
 
     def materialize_finer_from_coarser(
         self,
@@ -942,7 +998,11 @@ async def start_http() -> web.AppRunner:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    hub.ping()
+    try:
+        hub.ping()
+    except Exception:
+        # The candle database can be down. Stay up so the chart can use the price feed.
+        LOG.exception("candle database is down")
     http_runner = await start_http()
     asyncio.create_task(broadcaster())
     async with websockets.serve(

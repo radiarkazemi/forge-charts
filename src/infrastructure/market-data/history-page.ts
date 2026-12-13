@@ -1,9 +1,11 @@
 import { parseInterval, type Interval } from "@/domain";
 
 /**
- * First-paint bar counts by timeframe. 4H/1H/1D viewports are months wide;
- * capping them at ~240 bars left weeks of empty time on the axis (gold 4H
- * looked like a missing October).
+ * First-paint bar counts by timeframe. 4H still covers about six months
+ * (800 session bars). A ~240 bar cap left weeks of empty time on that axis.
+ * Intraday pages stay near one screen: a 1h page of 2,400 bars and a 5m page
+ * of 1,800 bars kept the chart blank on a slow link, and the library asks
+ * for older bars when the user scrolls.
  */
 
 /** Typical Charting Library first `getBars` for sub-hour charts. */
@@ -60,17 +62,19 @@ export function clampMultiMonthRequest(
   return { from: nextFrom, to, countBack: count };
 }
 
-/** How many bars the first 4H/1H/1D page must include to fill a 6M-style viewport. */
+/** How many bars the first page loads before the chart can paint. */
 export function firstHistoryPage(stepSec: number): number {
   // 3M / 6M / 12M. 600 of those bars is more than a century, and the library
   // tries to build every one before the chart can appear.
   if (stepSec >= 60 * 86_400) return MULTI_MONTH_BARS;
   if (stepSec >= 86_400) return 600;
-  if (stepSec >= 14_400) return 1_200;
-  if (stepSec >= 3_600) return 2_400;
-  if (stepSec >= 900) return 800;
-  if (stepSec >= 300) return 1_800;
-  if (stepSec >= 60) return 500;
+  // ~6 months of a 4h session (about six bars a day).
+  if (stepSec >= 14_400) return 800;
+  // One month of hourly bars. Deeper history loads when the user scrolls.
+  if (stepSec >= 3_600) return 720;
+  if (stepSec >= 900) return 400;
+  if (stepSec >= 300) return 480;
+  if (stepSec >= 60) return 400;
   return FIRST_HISTORY_PAGE;
 }
 
@@ -86,8 +90,8 @@ export function historyFetchLimit(countBack: number | undefined, stepSec = 60): 
 export function historyTimeoutMs(limit: number): number {
   // The product history route is down, so the first paint waits on `/ohlc/`.
   // A 2.5s cutoff returned an empty chart before Yahoo or Binance answered.
-  if (limit <= 300) return 8_000;
-  if (limit <= 1_000) return 12_000;
+  if (limit <= 800) return 8_000;
+  if (limit <= 1_500) return 12_000;
   return 20_000;
 }
 
