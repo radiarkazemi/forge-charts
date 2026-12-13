@@ -15,6 +15,13 @@ import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
 /** Runs at least this long of one copied close are the dashed line, not quiet trading. */
 const COPIED_RUN = 3;
 
+/** True when the candle opens and ends inside the 17:00–18:00 New York break. */
+function barEndsInDailyBreak(timeSec: number, stepSec: number): boolean {
+  if (!isFxDailyBreak(timeSec)) return false;
+  const span = Math.max(1, Math.floor(stepSec));
+  return isFxDailyBreak(timeSec + span - 1);
+}
+
 function isFlat(bar: Bar): boolean {
   const scale = Math.max(Math.abs(bar.close), 1);
   return bar.high - bar.low < Math.max(1e-8, scale * 1e-8) && Math.abs(bar.open - bar.close) <= scale * 1e-8;
@@ -60,9 +67,11 @@ export function presentCandleSeries(
   const sessionWall = sessionOpen == null ? undefined : alignSessionBarTime(nowSec, stepSec, sessionOpen);
   const filled = mergeSessionBars(aligned, stepSec, sessionWall);
   const session = (symbol.session || "").toLowerCase();
-  const traded = dropClosedSessionBars(symbol, filled);
+  const traded = dropClosedSessionBars(symbol, filled, stepSec);
   const fxBook = session.startsWith("1800-1700") || session.startsWith("1700-1700");
-  const openSession = fxBook ? traded.filter((bar) => !isFxDailyBreak(bar.time)) : traded;
+  // The 17:00–18:00 hour is empty. A 2h–12h candle that opens at 17:00 also
+  // covers the hours after 18:00, so only a bar that ends inside the break is removed.
+  const openSession = fxBook ? traded.filter((bar) => !barEndsInDailyBreak(bar.time, stepSec)) : traded;
   // Gold's fallback feed prints a close the next session rejects. Drop that
   // print before the chart draws it. Real wicks and real moves stay.
   const repaired = fxBook ? repairRevertedCloses(openSession) : openSession;

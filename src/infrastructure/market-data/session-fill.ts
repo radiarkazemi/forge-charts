@@ -45,8 +45,20 @@ export function mergeSessionBars(bars: readonly Bar[], stepSec: number, wallSec?
  * Saturday, the Friday close, Sunday before 18:00 New York, and the
  * 17:00–18:00 break so a closed market cannot grow a new candle.
  */
-export function dropClosedSessionBars(symbol: SymbolInfo, bars: readonly Bar[]): Bar[] {
+/**
+ * A candle is closed only when the session is shut for its whole length.
+ * The FOREXCOM 4h index candle opens at 17:00 New York, inside the daily
+ * break, and trades from 18:00. Dropping it on the open stamp removed that
+ * candle and left a price gap the broker does not have. A 1h bar that sits
+ * entirely inside 17:00–18:00 is still closed.
+ */
+export function dropClosedSessionBars(symbol: SymbolInfo, bars: readonly Bar[], stepSec = 0): Bar[] {
   const session = (symbol.session || "").trim().toLowerCase();
   if (!session || session === "24x7") return [...bars];
-  return bars.filter((bar) => isMarketSessionOpen(symbol, bar.time * 1000));
+  const span = Math.floor(stepSec);
+  return bars.filter((bar) => {
+    if (isMarketSessionOpen(symbol, bar.time * 1000)) return true;
+    if (span <= 60) return false;
+    return isMarketSessionOpen(symbol, (bar.time + span - 1) * 1000);
+  });
 }
