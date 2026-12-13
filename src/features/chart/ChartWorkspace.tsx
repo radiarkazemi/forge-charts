@@ -86,6 +86,7 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
   const lastInterval = useStore(settings.settings, (s) => s.lastInterval || "15");
   const layoutSync = useStore(settings.settings, (s) => s.layoutSync);
   const replayActive = useStore(barReplay.state, (s) => s.active);
+  useEffect(() => layoutSyncBus.subscribeActivePane((index) => barReplay.setActivePane(index)), [barReplay]);
   const grid = getChartLayoutGrid(chartLayout ?? "s");
   const multi = grid.count > 1;
   const layoutId = chartLayout ?? "s";

@@ -231,6 +231,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private replayBuffer: Bar[] | null = null;
   /** Resolution the replay buffer was built for — reject mismatches after TF changes. */
   private replayBufferResolution: string | null = null;
+  /**
+   * Other panes in the same replay. The driver buffer stays on
+   * `replayBuffer`; these let a 5m window move while the selected window is 1m.
+   */
+  private readonly replaySeries = new Map<string, Bar[]>();
   /** Bumps only when a buffer is installed, so a failed switch can still load. */
   private replayEpoch = 0;
   /** Released when a new replay buffer is installed, so a timeframe switch can wait. */
@@ -262,6 +267,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayClockSec = null;
     this.replayBuffer = null;
     this.replayBufferResolution = null;
+    this.replaySeries.clear();
     this.replayPushTicker = opts?.ticker ? normalizeTicker(stripExchange(opts.ticker)) : null;
     this.replayPushResolution = opts?.resolution
       ? normalizeReplayResolution(opts.resolution)
@@ -297,8 +303,26 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       bars.length > 0 && resolution != null && String(resolution).trim()
         ? String(resolution).trim()
         : this.replayBufferResolution;
+    if (this.replayBuffer && this.replayBufferResolution) {
+      this.replaySeries.set(normalizeReplayResolution(this.replayBufferResolution), this.replayBuffer);
+    }
     this.replayEpoch += 1;
     this.releaseReplayBufferWait();
+  }
+
+  /**
+   * History for a pane that is not the one being stepped. Does not replace the
+   * driver buffer, so a timeframe change on the selected window still waits
+   * for its own series.
+   */
+  setReplaySeries(resolution: string, bars: readonly Bar[]): void {
+    const key = normalizeReplayResolution(resolution);
+    if (!key) return;
+    if (bars.length === 0) {
+      this.replaySeries.delete(key);
+      return;
+    }
+    this.replaySeries.set(key, [...bars]);
   }
 
   /** Let a timeframe switch that is waiting on history continue. */
@@ -349,14 +373,21 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     return this.replayActive;
   }
 
-  /** Push one synthetic realtime bar while live feed is muted. */
-  pushReplayBar(bar: Bar): void {
+  /**
+   * Push one synthetic realtime bar while live feed is muted.
+   * Pass `resolution` to update another pane (its own timeframe) without
+   * letting that bar land on the window that is being stepped.
+   */
+  pushReplayBar(bar: Bar, resolution?: string): void {
     if (this.barSubs.size === 0) return;
-    const tvBar = toTvBar(bar, this.replayPushResolution ? barStep(this.replayPushResolution) : 300);
+    const pinned = resolution != null && String(resolution).trim() !== "";
+    const wantRes = pinned
+      ? normalizeReplayResolution(String(resolution))
+      : this.replayPushResolution
+        ? normalizeReplayResolution(this.replayPushResolution)
+        : null;
+    const tvBar = toTvBar(bar, wantRes ? barStep(wantRes) : 300);
     const wantTicker = this.replayPushTicker;
-    const wantRes = this.replayPushResolution
-      ? normalizeReplayResolution(this.replayPushResolution)
-      : null;
     let delivered = 0;
     for (const sub of this.barSubs.values()) {
       if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
@@ -370,7 +401,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     }
     // Resolution pin mismatch (e.g. "30S" vs "30s") used to drop every tick —
     // fall back to same-ticker subscribers so 30S forming bars are not cut off.
-    if (delivered === 0 && wantRes) {
+    // A bar aimed at another pane must not fall through onto the driver.
+    if (delivered === 0 && wantRes && !pinned) {
       for (const sub of this.barSubs.values()) {
         if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
         try {
@@ -388,6 +420,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayClockSec = null;
     this.replayBuffer = null;
     this.replayBufferResolution = null;
+    this.replaySeries.clear();
     this.replayPushTicker = null;
     this.replayPushResolution = null;
     this.releaseReplayBufferWait();
@@ -514,6 +547,62 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     setTimeout(() => onResolve(this.toLibrarySymbolInfo(symbol)), 0);
   }
 
+  /** Bars for a pane that is following the replay, not the one being stepped. */
+  private sideReplaySeries(resolution: string): Bar[] | null {
+    const key = normalizeReplayResolution(resolution);
+    if (
+      this.replayBufferResolution &&
+      normalizeReplayResolution(this.replayBufferResolution) === key
+    ) {
+      return null;
+    }
+    const bars = this.replaySeries.get(key);
+    return bars && bars.length > 0 ? bars : null;
+  }
+
+  /** @returns true when a reply was sent. Empty driver windows fall through. */
+  private replyFromReplayBars(
+    symbol: SymbolInfo,
+    resolution: string,
+    periodParams: PeriodParams,
+    bars: readonly Bar[],
+    onResult: HistoryCallback,
+  ): boolean {
+    const liveCutoff = this.replayCutoffSec;
+    const end = liveCutoff != null && Number.isFinite(liveCutoff) ? liveCutoff : Number.POSITIVE_INFINITY;
+    const countBack = Math.max(periodParams.countBack || 300, 1);
+    const upToCutoff = bars.filter((b) => Number(b.time) <= end);
+
+    let slice: Bar[];
+    if (periodParams.firstDataRequest || periodParams.from > end) {
+      slice = upToCutoff.slice(-countBack);
+    } else {
+      const right = Math.min(periodParams.to, end);
+      slice = upToCutoff.filter((b) => Number(b.time) >= periodParams.from && Number(b.time) <= right);
+      if (slice.length === 0) {
+        const older = upToCutoff.filter((b) => Number(b.time) < periodParams.from);
+        if (older.length === 0) {
+          onResult([], { noData: true });
+          return true;
+        }
+        slice = older.slice(-countBack);
+      }
+    }
+
+    if (slice.length === 0) return false;
+    if (periodParams.firstDataRequest) {
+      this.source.set({ ticker: symbol.ticker, providerId: "replay-buffer", isSynthetic: false });
+    }
+    const collapsed = this.closeBarHoles(symbol, resolution, slice);
+    const ready =
+      symbol.exchange.toUpperCase() === "TSE"
+        ? this.packTseBars(symbol, String(resolution), collapsed, periodParams)
+        : collapsed;
+    if (ready.length === 0) return false;
+    onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), { noData: false });
+    return true;
+  }
+
   async getBars(
     symbolInfo: LibrarySymbolInfo,
     resolution: ResolutionString,
@@ -536,48 +625,19 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.replayBufferResolution &&
         !this.replayBufferMatches(String(resolution))
       ) {
-        await this.waitForReplayBuffer(String(resolution));
-        // A newer switch owns the buffer. Loading this resolution's own
-        // history keeps the chart on candles. An empty reply is what draws
-        // "No data here".
-      }
-      if (this.replayActive && this.replayBufferMatches(String(resolution))) {
-        const liveCutoff = this.replayCutoffSec;
-        const end = liveCutoff != null && Number.isFinite(liveCutoff) ? liveCutoff : Number.POSITIVE_INFINITY;
-        const countBack = Math.max(periodParams.countBack || 300, 1);
-        const upToCutoff = this.replayBuffer.filter((b) => Number(b.time) <= end);
-
-        let slice: Bar[];
-        if (periodParams.firstDataRequest || periodParams.from > end) {
-          // First paint or live-window request: fill chart with bars ending at cutoff.
-          slice = upToCutoff.slice(-countBack);
+        const side = this.sideReplaySeries(String(resolution));
+        if (side) {
+          if (this.replyFromReplayBars(symbol, String(resolution), periodParams, side, onResult)) return;
         } else {
-          const right = Math.min(periodParams.to, end);
-          slice = upToCutoff.filter(
-            (b) => Number(b.time) >= periodParams.from && Number(b.time) <= right,
-          );
-          if (slice.length === 0) {
-            const older = upToCutoff.filter((b) => Number(b.time) < periodParams.from);
-            if (older.length === 0) {
-              onResult([], { noData: true });
-              return;
-            }
-            slice = older.slice(-countBack);
-          }
+          // A timeframe change calls getBars before the new buffer exists.
+          // Waiting here avoids a second history load that leaves the chart
+          // spinning or jumps the replay back to the start. Another pane's
+          // series is served above and must not wait on this switch.
+          await this.waitForReplayBuffer(String(resolution));
         }
-
-        if (periodParams.firstDataRequest) {
-          this.source.set({ ticker: symbol.ticker, providerId: "replay-buffer", isSynthetic: false });
-        }
-        if (slice.length > 0) {
-          const collapsed = this.closeBarHoles(symbol, resolution, slice);
-          const ready =
-            symbol.exchange.toUpperCase() === "TSE"
-              ? this.packTseBars(symbol, String(resolution), collapsed, periodParams)
-              : collapsed;
-          onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), {
-            noData: false,
-          });
+      }
+      if (this.replayActive && this.replayBufferMatches(String(resolution)) && this.replayBuffer) {
+        if (this.replyFromReplayBars(symbol, String(resolution), periodParams, this.replayBuffer, onResult)) {
           return;
         }
         // The cutoff window has no candles. History below still ends at the

@@ -168,6 +168,150 @@ describe("replay step back", () => {
     expect(resolutions.at(-1)).toBe("60");
     expect(reloads.length).toBe(reloadsAtSelection);
   });
+
+  it("puts a drawing back on its time after the replay timeframe changes", async () => {
+    vi.stubGlobal("window", {
+      setInterval: () => 1,
+      clearInterval() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+    });
+    const base = 1_700_000_000 - (1_700_000_000 % 900);
+    const five = [0, 1, 2, 3, 4].map((i) => candle(base + i * 300, 100 + i));
+    const hour = [0, 1, 2].map((i) => candle(base + i * 3600, 300 + i));
+    const drawn = [{ time: five[2]!.time, price: 111 }];
+    let points = drawn.map((point) => ({ ...point }));
+
+    const chart = {
+      resolution: () => "5",
+      symbol: () => "FOREXCOM:US30",
+      cancelSelectBar() {},
+      requestSelectBar: () => Promise.resolve(five[2]!.time),
+      exportData: async () => ({ data: [], schema: [] }),
+      resetData() {},
+      setVisibleRange() {},
+      createShape: async () => "marker",
+      removeEntity() {},
+      getAllShapes: () => [{ id: "user-line", name: "trend_line" }],
+      getShapeById: () => ({
+        getPoints: () => points,
+        setPoints(next: Array<{ time: number; price: number }>) {
+          points = next.map((point) => ({ ...point }));
+        },
+        getProperties: () => ({}),
+      }),
+    };
+    const widget = {
+      activeChart: () => chart,
+      resetCache() {},
+      applyOverrides() {},
+    };
+    const datafeed = {
+      beginReplay() {},
+      endReplay() {},
+      setReplayBuffer() {},
+      setReplayCutoff() {},
+      setReplayClock() {},
+      setReplayPushTarget() {},
+      pushReplayBar() {},
+      fetchReplayBuffer: async (_ticker: string, resolution: string) => {
+        if (resolution === "60") {
+          points = [{ time: 1, price: 1 }];
+          return hour;
+        }
+        return five;
+      },
+      fetchReplayBufferBefore: async () => [],
+    };
+
+    const controller = new BarReplayController();
+    controller.attach(widget as unknown as IChartingLibraryWidget, datafeed as unknown as TradingViewDatafeed);
+    await controller.enter();
+    await until(() => controller.state.get().cursorIndex >= 0);
+    points = drawn.map((point) => ({ ...point }));
+
+    await controller.onResolutionChanged("60");
+
+    expect(points).toEqual(drawn);
+  });
+
+  it("steps the other window when the selected window plays", async () => {
+    vi.stubGlobal("window", {
+      setInterval: () => 1,
+      clearInterval() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+    });
+    const base = 1_700_000_000 - (1_700_000_000 % 300);
+    const five = [0, 1, 2, 3, 4].map((i) => candle(base + i * 300, 100 + i));
+    const one = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((i) =>
+      candle(base + i * 60, 80 + i),
+    );
+    const pushed: Array<{ resolution?: string; time: number }> = [];
+    const followerResets: number[] = [];
+
+    const driver = {
+      resolution: () => "5",
+      symbol: () => "FOREXCOM:US30",
+      cancelSelectBar() {},
+      requestSelectBar: () => Promise.resolve(five[1]!.time),
+      exportData: async () => ({ data: [], schema: [] }),
+      resetData() {},
+      setVisibleRange() {},
+      createShape: async () => "marker",
+      removeEntity() {},
+    };
+    const follower = {
+      resolution: () => "1",
+      symbol: () => "FOREXCOM:US30",
+      resetData() {
+        followerResets.push(1);
+      },
+      cancelSelectBar() {},
+      exportData: async () => ({ data: [], schema: [] }),
+      createShape: async () => "marker-2",
+      removeEntity() {},
+    };
+    const driverWidget = {
+      activeChart: () => driver,
+      resetCache() {},
+      applyOverrides() {},
+    };
+    const followerWidget = {
+      activeChart: () => follower,
+      resetCache() {
+        followerResets.push(1);
+      },
+    };
+    const datafeed = {
+      beginReplay() {},
+      endReplay() {},
+      setReplayBuffer() {},
+      setReplaySeries() {},
+      setReplayCutoff() {},
+      setReplayClock() {},
+      setReplayPushTarget() {},
+      pushReplayBar(bar: Bar, resolution?: string) {
+        pushed.push({ resolution, time: bar.time });
+      },
+      fetchReplayBuffer: async (_ticker: string, resolution: string) => (resolution === "1" ? one : five),
+      fetchReplayBufferBefore: async () => [],
+    };
+
+    const controller = new BarReplayController();
+    controller.registerPane(0, driverWidget as unknown as IChartingLibraryWidget);
+    controller.registerPane(1, followerWidget as unknown as IChartingLibraryWidget);
+    controller.attach(driverWidget as unknown as IChartingLibraryWidget, datafeed as unknown as TradingViewDatafeed);
+    await controller.enter();
+    await until(() => controller.state.get().cursorIndex >= 0);
+    expect(followerResets.length).toBeGreaterThan(0);
+
+    pushed.length = 0;
+    await controller.stepForward();
+
+    expect(pushed.some((bar) => bar.resolution === "1")).toBe(true);
+    expect(pushed.some((bar) => bar.resolution == null)).toBe(true);
+  });
 });
 
 async function until(ready: () => boolean): Promise<void> {

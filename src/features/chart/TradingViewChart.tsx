@@ -135,6 +135,9 @@ export function TradingViewChart({
         layoutSyncBus.recordPaneInterval(paneIndex, interval);
         // Only mirrors when Interval sync is ON (default OFF).
         layoutSyncBus.notifyInterval(paneIndex, interval);
+        if (barReplay.state.get().active && layoutSyncBus.getActivePane() === paneIndex) {
+          void barReplay.onResolutionChanged(String(interval));
+        }
       },
       onVisibleRangeChanged: (from, to) => layoutSyncBus.notifyVisibleRange(paneIndex, from, to),
       onCrosshairMoved: (time, price) => layoutSyncBus.notifyCrosshair(paneIndex, time, price),
@@ -142,6 +145,7 @@ export function TradingViewChart({
     return () => {
       unregister();
       controller.setSyncHooks({});
+      barReplay.unregisterPane(paneIndex);
     };
   }, [controller, paneIndex, settings, barReplay]);
 
@@ -284,6 +288,7 @@ export function TradingViewChart({
       api.updateProfile(activeProfile(settings.settings.get()));
     },
     onWidgetReady: (widget) => {
+      barReplay.registerPane(paneIndex, widget);
       if (isPrimary) {
         barReplay.attach(widget, datafeed);
       }
