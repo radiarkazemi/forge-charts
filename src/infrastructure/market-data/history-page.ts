@@ -12,8 +12,21 @@ import { parseInterval, type Interval } from "@/domain";
 export const FIRST_HISTORY_PAGE = 240;
 /** Extra bars when the user scrolls left. */
 export const SCROLL_HISTORY_PAGE = 2_400;
-/** 3M / 6M / 12M. A short page is what the chart can open. */
-export const MULTI_MONTH_BARS = 12;
+/**
+ * Native monthly bars in one request. 2,000 months is 166 years, which is
+ * the whole listing of every symbol these brokers carry. 3M, 6M, and 12M
+ * are rolled from that series, so the chart does not rebuild them from a
+ * short run of daily candles.
+ */
+export const MONTH_SERIES_BARS = 2_000;
+const MONTH_SEC = 30 * 86_400;
+
+/** Bars of this step that cover {@link MONTH_SERIES_BARS} months. 0 below 1M. */
+export function monthSeriesBars(stepSec: number): number {
+  if (!(stepSec >= MONTH_SEC)) return 0;
+  const span = Math.max(1, Math.round(stepSec / MONTH_SEC));
+  return Math.max(1, Math.ceil(MONTH_SERIES_BARS / span));
+}
 
 /** Nominal length of a 3M / 6M / 12M candle, or null for every other resolution. */
 export function multiMonthStep(interval: string): number | null {
@@ -22,51 +35,43 @@ export function multiMonthStep(interval: string): number | null {
   return parsed.seconds;
 }
 
-/** Viewport the chart may show for a multi-month resolution. */
-export function multiMonthViewport(
-  interval: string,
-  nowSec = Math.floor(Date.now() / 1000),
-): { from: number; to: number } | null {
-  const step = multiMonthStep(interval);
-  if (step == null) return null;
-  return { from: nowSec - step * MULTI_MONTH_BARS, to: nowSec + 86_400 };
-}
-
 /**
- * A multi-month view wider than {@link MULTI_MONTH_BARS} is what froze the chart.
- * Returns the capped viewport, or null when the current one can stay.
+ * The chart shows whatever monthly history the broker returned.
+ * Forcing a 12-bar window is what hid everything before 2024.
  */
-export function cappedMultiMonthRange(
-  interval: string,
-  from: number,
-  to: number,
-  nowSec = Math.floor(Date.now() / 1000),
+export function multiMonthViewport(
+  _interval: string,
+  _nowSec = Math.floor(Date.now() / 1000),
 ): { from: number; to: number } | null {
-  const view = multiMonthViewport(interval, nowSec);
-  if (!view) return null;
-  if (!Number.isFinite(from) || !Number.isFinite(to) || to - from > (view.to - view.from) * 1.25) return view;
   return null;
 }
 
-/** One history request may not span more than one multi-month page. */
+/** A monthly chart keeps the range the user is looking at. */
+export function cappedMultiMonthRange(
+  _interval: string,
+  _from: number,
+  _to: number,
+  _nowSec = Math.floor(Date.now() / 1000),
+): { from: number; to: number } | null {
+  return null;
+}
+
+/** Monthly and higher ask for the whole series. Every other resolution stays as requested. */
 export function clampMultiMonthRequest(
   stepSec: number,
   from: number,
   to: number,
   countBack: number,
 ): { from: number; to: number; countBack: number } {
-  if (!(stepSec >= 60 * 86_400)) return { from, to, countBack };
-  const count = Math.min(MULTI_MONTH_BARS, Math.max(1, Math.floor(countBack) || MULTI_MONTH_BARS));
-  const span = count * stepSec;
-  const nextFrom = to > from && to - from > span ? to - span : from;
-  return { from: nextFrom, to, countBack: count };
+  const full = monthSeriesBars(stepSec);
+  if (full <= 0) return { from, to, countBack };
+  return { from, to, countBack: full };
 }
 
 /** How many bars the first page loads before the chart can paint. */
 export function firstHistoryPage(stepSec: number): number {
-  // 3M / 6M / 12M. 600 of those bars is more than a century, and the library
-  // tries to build every one before the chart can appear.
-  if (stepSec >= 60 * 86_400) return MULTI_MONTH_BARS;
+  const months = monthSeriesBars(stepSec);
+  if (months > 0) return months;
   if (stepSec >= 86_400) return 600;
   // ~6 months of a 4h session (about six bars a day).
   if (stepSec >= 14_400) return 800;
@@ -79,6 +84,8 @@ export function firstHistoryPage(stepSec: number): number {
 }
 
 export function historyFetchLimit(countBack: number | undefined, stepSec = 60): number {
+  const months = monthSeriesBars(stepSec);
+  if (months > 0) return months;
   const asked = Math.max(1, Math.floor(Number(countBack) || 300));
   if (asked <= 24) return asked;
   const first = firstHistoryPage(stepSec);

@@ -164,21 +164,22 @@ describe("history page size", () => {
     expect(firstHistoryPage(1_800)).toBe(400);
     expect(firstHistoryPage(14_400)).toBe(800);
     expect(firstHistoryPage(86_400)).toBe(600);
-    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(12);
+    expect(firstHistoryPage(30 * 86_400)).toBe(2_000);
+    expect(firstHistoryPage(3 * 30 * 86_400)).toBe(667);
+    expect(firstHistoryPage(6 * 30 * 86_400)).toBe(334);
+    expect(firstHistoryPage(12 * 30 * 86_400)).toBe(167);
     expect(historyFetchLimit(300, 14_400)).toBe(800);
+    expect(historyFetchLimit(12, 3 * 30 * 86_400)).toBe(667);
   });
 
-  it("refuses a century-wide 3M request and leaves a normal chart alone", () => {
+  it("asks a monthly chart for the whole broker series", () => {
     const now = 1_800_000_000;
-    const view = multiMonthViewport("3M", now);
-    expect(view).not.toBeNull();
-    expect((view!.to - view!.from) / (3 * 30 * 86_400)).toBeCloseTo(12, 0);
+    expect(multiMonthViewport("3M", now)).toBeNull();
     expect(multiMonthViewport("15", now)).toBeNull();
-    expect(cappedMultiMonthRange("3M", now - 86_400, now, now)).toBeNull();
-    expect(cappedMultiMonthRange("3M", 0, now, now)).toEqual(view);
-    const century = clampMultiMonthRequest(3 * 30 * 86_400, 0, now, 5_000);
-    expect(century.countBack).toBe(12);
-    expect(century.from).toBeGreaterThan(now - 13 * 3 * 30 * 86_400);
+    expect(cappedMultiMonthRange("3M", 0, now, now)).toBeNull();
+    const series = clampMultiMonthRequest(3 * 30 * 86_400, 0, now, 5_000);
+    expect(series.countBack).toBe(667);
+    expect(series.from).toBe(0);
     const page = clampMultiMonthRequest(300, now - 86_400, now, 300);
     expect(page).toEqual({ from: now - 86_400, to: now, countBack: 300 });
   });

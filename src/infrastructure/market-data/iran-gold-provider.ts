@@ -11,7 +11,8 @@ import {
 import type { MarketDataProvider, Unsubscribe } from "@/application";
 import { buildUrl, fetchJson } from "../http/fetch-json";
 import { targetHistoryDepth } from "./cp-chart-history";
-import { FIRST_HISTORY_PAGE, historyFetchLimit, historyTimeoutMs } from "./history-page";
+import { FIRST_HISTORY_PAGE, historyFetchLimit, historyTimeoutMs, MONTH_SERIES_BARS } from "./history-page";
+import { aggregateMonthBars } from "./calendar-bars";
 import { allowPrint, emptyShadowGuard } from "./tick-shadow";
 
 /**
@@ -371,10 +372,20 @@ export class IranGoldProvider implements MarketDataProvider {
   async fetchBars(symbol: SymbolInfo, interval: Interval, range: BarRange): Promise<Bar[]> {
     const route = routeFor(symbol);
     if (!route) throw new Error(`iran-gold: unsupported ${symbol.ticker}`);
+    const parsed = parseInterval(interval);
+    if (parsed.unit === "months" && parsed.count > 1) {
+      const parents = await this.fetchBars(symbol, "1M", {
+        from: 0,
+        to: range.to,
+        countBack: MONTH_SERIES_BARS,
+      });
+      const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
+      return aggregateMonthBars(parents, parsed.count).filter((bar) => bar.time < before);
+    }
     const step = intervalSeconds(interval);
     // Same depth targets as cp_fetcher chart history (1m=20k, 5m=10k, else 5k).
     const target = targetHistoryDepth(interval);
-    const limit = Math.min(target, historyFetchLimit(range.countBack));
+    const limit = Math.min(target, historyFetchLimit(range.countBack, step));
     const json = await fetchJson<HistoryResponse>(
       buildUrl(HISTORY_BASE, {
         symbol: route.ticker,

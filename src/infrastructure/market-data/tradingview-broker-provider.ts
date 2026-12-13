@@ -17,7 +17,7 @@ import { aggregateSessionBars, alignSessionBarTime, intradaySessionOpenHour } fr
 import { isTvBrokerSymbol, marketTicksChannelFor, tradingViewSymbolFor } from "./tv-broker-symbols";
 import { fetchCpChartHistory, mongoHistoryPlan } from "./cp-chart-history";
 import { sessionDailyOpen } from "./session-bars";
-import { historyFetchLimit, historyTimeoutMs, isLiveHistoryPage } from "./history-page";
+import { historyFetchLimit, historyTimeoutMs, isLiveHistoryPage, MONTH_SERIES_BARS } from "./history-page";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 const HISTORY_BASE = "/tv-history";
@@ -205,8 +205,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
     }
 
     const { request, group } = this.tvHistoryPlan(interval);
-    const page = historyFetchLimit(range.countBack);
-    const count = Math.min(2_000, Math.max(page, 1) * Math.max(group, 1));
+    const page = historyFetchLimit(range.countBack, intervalSeconds(interval));
+    const count =
+      unit === "months" ? MONTH_SERIES_BARS : Math.min(2_000, Math.max(page, 1) * Math.max(group, 1));
     const deep = count > 800 || (range.to > 0 && range.to < Math.floor(Date.now() / 1000) - 3_600);
     const url = buildUrl(HISTORY_BASE, {
       symbol: tvSymbol,
@@ -237,7 +238,10 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
           }
           const before = range.to > 0 ? range.to : Number.POSITIVE_INFINITY;
           const filtered = bars.filter((b) => b.time < before).sort((a, b) => a.time - b.time);
-          if (filtered.length) return filtered.slice(-Math.max(range.countBack, 1));
+          if (filtered.length) {
+            if (unit === "months") return filtered;
+            return filtered.slice(-Math.max(range.countBack, 1));
+          }
           break;
         } catch (error) {
           lastError = error;
@@ -264,7 +268,8 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
       return bars;
     };
     // TF switch / first paint: Mongo only. Starting /tv-history here is a 3s stall.
-    if (isLiveHistoryPage(range)) {
+    // Monthly history in that store is a short daily rollup. The broker book has the rest.
+    if (unit !== "months" && isLiveHistoryPage(range)) {
       const mongo = await this.fetchMongoFallback(symbol, interval, range);
       if (mongo.length) return mongo;
     }

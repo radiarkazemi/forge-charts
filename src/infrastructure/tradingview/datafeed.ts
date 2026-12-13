@@ -2,7 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
-import { clampMultiMonthRequest, firstHistoryPage, markTfSwitch } from "@/infrastructure/market-data/history-page";
+import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
 import { adoptBrokerCandle, candleDrifted, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
@@ -536,7 +536,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       let to = asUnixSec(periodParams.to, nowSec + 60);
       let countBack = periodParams.countBack;
       const stepNow = barStep(String(resolution));
-      const multiMonth = stepNow >= 60 * 86_400;
+      const monthBars = monthSeriesBars(stepNow);
+      const multiMonth = monthBars > 0;
       const monthKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
       if (multiMonth) {
         markTfSwitch(8_000);
@@ -551,10 +552,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         countBack = firstHistoryPage(stepNow);
       }
       if (multiMonth) {
-        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
-        from = clamped.from;
-        to = clamped.to;
-        countBack = clamped.countBack;
+        from = 0;
+        countBack = monthBars;
       }
       if (cutoffOn) {
         if (from > cutoff!) {
@@ -566,10 +565,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         }
       }
       if (multiMonth) {
-        const clamped = clampMultiMonthRequest(stepNow, from, to, countBack || 40);
-        from = clamped.from;
-        to = clamped.to;
-        countBack = clamped.countBack;
+        from = 0;
+        countBack = monthBars;
       }
 
       const loadMonth = (): Promise<{ bars: Bar[]; providerId: string; isSynthetic: boolean }> => {
@@ -757,7 +754,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
     const step = barStep(resolution);
     const daily = step >= 86_400;
-    const multiMonth = step >= 60 * 86_400;
+    const multiMonth = monthSeriesBars(step) > 0;
     const tailKey = `${symbol.exchange}:${symbol.ticker}|${resKey}`;
     let chartTime = this.seriesTail.get(tailKey) ?? 0;
     let lastSent = 0;
