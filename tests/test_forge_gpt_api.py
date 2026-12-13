@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "vps"))
 
-from forge_gpt_api import brief_for, normalize_interval, parse_book, rows_to_bars  # noqa: E402
+from forge_gpt_api import brief_for, history_query, normalize_interval, parse_book, rows_to_bars  # noqa: E402
 
 
 class ForgeGptApiTest(unittest.TestCase):
@@ -15,6 +15,11 @@ class ForgeGptApiTest(unittest.TestCase):
         self.assertEqual(parse_book("فولاد")[0], "tse")
         self.assertEqual(parse_book("TSE:فملی")[2], "فملی")
         self.assertEqual(parse_book("BTCUSDT")[2], "BINANCE:BTCUSDT")
+
+    def test_history_matches_the_chart_store(self) -> None:
+        self.assertEqual(history_query("5"), ("1m", 5))
+        self.assertEqual(history_query("240"), ("1h", 4))
+        self.assertEqual(history_query("1D"), ("1d", 1))
 
     def test_intervals(self) -> None:
         self.assertEqual(normalize_interval("5m"), "5")
