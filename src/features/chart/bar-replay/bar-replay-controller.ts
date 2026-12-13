@@ -6,8 +6,10 @@ import {
   isValidBar,
   type Bar,
 } from "@/domain";
+import { aggregateSessionBars, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
 import type { TradingViewDatafeed } from "@/infrastructure/tradingview/datafeed";
 import type { EntityId, IChartingLibraryWidget } from "@/infrastructure/tradingview";
+import { isForgeOverlayDrawing } from "../drawing-oneshot-guard";
 
 /**
  * Bar (checkbox / 1-bar step): ×2 / ×3 / ×4 / ×5.
@@ -122,11 +124,23 @@ export class BarReplayController {
 
   private widget: IChartingLibraryWidget | null = null;
   private datafeed: TradingViewDatafeed | null = null;
+  /** Every layout window. The selected one is the replay driver. */
+  private readonly panes = new Map<number, IChartingLibraryWidget>();
+  private activePane = 0;
+  private driverPane = 0;
+  /** Resolution of the lower-timeframe path used to build other windows. */
+  private microResolution: string | null = null;
+  /** Last bar time already pushed to each follower, so a step does not replay history. */
+  private readonly followerTail = new Map<string, number>();
+  /** True after other windows were cut to the replay cursor, so leaving replay reloads them. */
+  private followersArmed = false;
   private buffer: Bar[] = [];
   /** Lower-TF bars for true intra-candle paths (optional). */
   private microBuffer: Bar[] = [];
   private playTimer = 0;
   private markerId: EntityId | null = null;
+  /** Replay cursor line on each window, so a line left on another pane can be removed. */
+  private readonly markerByPane = new Map<number, EntityId>();
   private selectToken = 0;
   /** Drops a timeframe rebuild that finished after a newer switch. */
   private resolutionGen = 0;
@@ -147,8 +161,59 @@ export class BarReplayController {
   private candleStepsSinceReload = 0;
 
   attach(widget: IChartingLibraryWidget, datafeed: TradingViewDatafeed): void {
-    this.widget = widget;
     this.datafeed = datafeed;
+    const selected = this.state.get().active ? null : this.panes.get(this.activePane);
+    this.widget = selected ?? widget;
+    if (selected) this.driverPane = this.activePane;
+  }
+
+  /** Remember a layout window so replay can step it when it is selected. */
+  registerPane(index: number, widget: IChartingLibraryWidget): void {
+    this.panes.set(index, widget);
+    if (this.state.get().active) return;
+    if (index === this.activePane) {
+      this.widget = widget;
+      this.driverPane = index;
+    }
+  }
+
+  unregisterPane(index: number): void {
+    const widget = this.panes.get(index);
+    this.panes.delete(index);
+    if (widget && this.widget === widget && !this.state.get().active) {
+      this.widget = this.panes.get(this.activePane) ?? this.panes.get(0) ?? null;
+    }
+  }
+
+  /**
+   * The highlighted window is the one whose candles advance the replay.
+   * The other windows move with it, in their own timeframe.
+   */
+  setActivePane(index: number): void {
+    if (index < 0 || index === this.activePane) return;
+    this.activePane = index;
+    const widget = this.panes.get(index);
+    if (!this.state.get().active) {
+      if (widget) {
+        this.widget = widget;
+        this.driverPane = index;
+      }
+      return;
+    }
+    if (!widget) return;
+    if (this.state.get().cursorIndex < 0 || this.state.get().phase === "selecting" || this.state.get().selecting) {
+      const previous = this.widget;
+      try {
+        previous?.activeChart().cancelSelectBar();
+      } catch {
+        /* ignore */
+      }
+      this.widget = widget;
+      this.driverPane = index;
+      void this.selectBar();
+      return;
+    }
+    void this.adoptDriver(index, widget);
   }
 
   detach(): void {
@@ -156,11 +221,16 @@ export class BarReplayController {
     this.selectToken += 1;
     this.widget = null;
     this.datafeed = null;
+    this.panes.clear();
     this.buffer = [];
     this.microBuffer = [];
+    this.microResolution = null;
+    this.followerTail.clear();
+    this.followersArmed = false;
     this.formingTarget = null;
     this.formingSubs = [];
     this.markerId = null;
+    this.markerByPane.clear();
     this.state.set(INITIAL);
   }
 
@@ -170,12 +240,15 @@ export class BarReplayController {
 
   /** Open the bottom replay bar and enter Select bar mode. */
   async enter(): Promise<void> {
-    const widget = this.widget;
     const datafeed = this.datafeed;
+    const widget = this.panes.get(this.activePane) ?? this.widget;
     if (!widget || !datafeed) return;
+    this.widget = widget;
+    this.driverPane = this.panes.has(this.activePane) ? this.activePane : this.driverPane;
 
     this.stopPlayTimer();
     this.formingTarget = null;
+    this.followerTail.clear();
     try {
       widget.activeChart().cancelSelectBar();
     } catch {
@@ -366,18 +439,32 @@ export class BarReplayController {
     this.stopPlayTimer();
     this.formingTarget = null;
     this.formingSubs = [];
+    (this.datafeed as { expectReplayResolution?: (resolution: string | null) => void } | null)?.expectReplayResolution?.(
+      next,
+    );
+    const savedDrawings = this.captureDrawings(this.widget);
 
     const gen = ++this.resolutionGen;
     const cursorTime = this.buffer[this.state.get().cursorIndex]?.time;
     // The library already reloads the series for the new timeframe. A second
     // reset while that load is in flight is what stuck the chart or sent the
     // replay back to the start. getBars waits for this buffer instead.
-    const ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+    let ok = false;
+    try {
+      ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+    } finally {
+      if (gen === this.resolutionGen) {
+        (this.datafeed as { expectReplayResolution?: (resolution: string | null) => void } | null)?.expectReplayResolution?.(
+          null,
+        );
+      }
+    }
     if (gen !== this.resolutionGen) return;
     if (!ok) {
       (this.datafeed as { releaseReplayWait?: () => void } | null)?.releaseReplayWait?.();
       return;
     }
+    this.holdDrawings(this.widget, savedDrawings);
     if (wasPlaying && this.state.get().cursorIndex >= 0) {
       this.patch({ phase: "playing" });
       if (!this.state.get().candleByCandle) {
@@ -392,6 +479,15 @@ export class BarReplayController {
     if (this.isPlayClockActive()) {
       this.pause();
       return;
+    }
+    // The other windows have to be on the cursor before the first tick.
+    // Catching up after a click leaves a hole in their candles.
+    if (!this.followersArmed) {
+      await this.prepareFollowers();
+      const shots = this.captureFollowerDrawings();
+      this.reloadFollowerCharts();
+      this.followerTail.clear();
+      this.holdFollowerDrawings(shots);
     }
     this.patch({ phase: "playing" });
     if (this.state.get().candleByCandle) {
@@ -454,7 +550,7 @@ export class BarReplayController {
     const index = forming ? cursorIndex : cursorIndex - 1;
     if (index < 0 || index >= this.buffer.length) return;
     this.candleStepsSinceReload = 0;
-    await this.seekToIndex(index, { pushTick: false, reload: true });
+    await this.seekToIndex(index, { pushTick: false, reload: true, reloadFollowers: true });
     this.pinCursorInView(index);
   }
 
@@ -465,7 +561,7 @@ export class BarReplayController {
     this.formingTarget = null;
     this.formingSubs = [];
     this.patch({ formProgress: 0 });
-    await this.seekToIndex(startIndex, { pushTick: false, reload: true });
+    await this.seekToIndex(startIndex, { pushTick: false, reload: true, reloadFollowers: true });
   }
 
   async jumpToRealtime(): Promise<void> {
@@ -488,8 +584,12 @@ export class BarReplayController {
     const datafeed = this.datafeed;
     const widget = this.widget;
     datafeed?.endReplay();
+    if (this.followersArmed) this.reloadFollowerCharts();
+    this.followersArmed = false;
     this.buffer = [];
     this.microBuffer = [];
+    this.microResolution = null;
+    this.followerTail.clear();
     const { speed, candleByCandle } = this.state.get();
     this.state.set({ ...INITIAL, speed, candleByCandle });
 
@@ -579,8 +679,10 @@ export class BarReplayController {
         micro = [];
       }
     }
+    const openHour = replayOpenHour(symbol, stepSec);
+    this.microResolution = micro.length > 0 ? microRes : null;
 
-    buffer = densifyReplayBuffer(buffer, micro, stepSec);
+    buffer = densifyReplayBuffer(buffer, micro, stepSec, openHour);
 
     if (opts.applyGen != null && opts.applyGen !== this.resolutionGen) return false;
     if (buffer.length === 0) return false;
@@ -604,7 +706,7 @@ export class BarReplayController {
           anchor + stepSec,
         );
         if (older.length > 0) {
-          buffer = densifyReplayBuffer(mergeBarsPreferPrimary(older, buffer), micro, stepSec);
+          buffer = densifyReplayBuffer(mergeBarsPreferPrimary(older, buffer), micro, stepSec, openHour);
         }
       } catch {
         /* keep current buffer */
@@ -654,12 +756,16 @@ export class BarReplayController {
     }
     // Install the buffer last so a waiting getBars reads the cutoff above.
     datafeed.setReplayBuffer(buffer, resolution);
-    await this.removeMarker();
     await this.drawMarker(buffer[index]!.time);
     // Selecting a start point has to reload the live series. A timeframe
     // change already did that, and doing it again resets the replay.
     if (opts.reload !== false) {
+      const followerDrawings = this.captureFollowerDrawings();
+      await this.prepareFollowers();
       this.reloadSeries();
+      this.reloadFollowerCharts();
+      this.followerTail.clear();
+      this.holdFollowerDrawings(followerDrawings);
       try {
         const end = Number(buffer[index]!.time) + stepSec;
         const visible = Math.max(80, Math.min(400, index + 1));
@@ -668,6 +774,8 @@ export class BarReplayController {
       } catch {
         /* ignore */
       }
+    } else {
+      void this.prepareFollowers();
     }
     return true;
   }
@@ -704,6 +812,7 @@ export class BarReplayController {
     const clockSec = target.time + Math.min(barSec - 1, Math.floor(progress * barSec));
     datafeed.setReplayClock(Math.max(target.time + 1, clockSec));
     datafeed.pushReplayBar(forming);
+    this.publishFollowers(clockSec, forming);
   }
 
   private async commitFormingBar(): Promise<void> {
@@ -715,6 +824,7 @@ export class BarReplayController {
     datafeed.setReplayCutoff(target.time);
     datafeed.setReplayClock(target.time + barSec);
     datafeed.pushReplayBar({ ...target });
+    this.publishFollowers(target.time + barSec, null);
     this.formingTarget = null;
     this.formingSubs = [];
     this.patch({
@@ -722,7 +832,6 @@ export class BarReplayController {
       formProgress: 0,
       phase: this.isPlayClockActive() ? "playing" : "ready",
     });
-    await this.removeMarker();
     await this.drawMarker(target.time);
   }
 
@@ -741,13 +850,13 @@ export class BarReplayController {
     const reloadEvery = speed >= 20 ? 40 : speed >= 10 ? 60 : 120;
     const reload = this.candleStepsSinceReload >= reloadEvery;
     if (reload) this.candleStepsSinceReload = 0;
-    await this.seekToIndex(next, { pushTick: !reload, reload });
+    await this.seekToIndex(next, { pushTick: !reload, reload, reloadFollowers: false });
     return true;
   }
 
   private async seekToIndex(
     index: number,
-    opts: { pushTick: boolean; reload: boolean },
+    opts: { pushTick: boolean; reload: boolean; reloadFollowers?: boolean },
   ): Promise<void> {
     const datafeed = this.datafeed;
     const bar = this.buffer[index];
@@ -763,16 +872,23 @@ export class BarReplayController {
       phase: keepPlaying ? "playing" : "ready",
       formProgress: 0,
     });
-    await this.removeMarker();
     await this.drawMarker(bar.time);
 
     if (opts.reload) {
       this.reloadSeries();
+      if (opts.reloadFollowers) {
+        const followerDrawings = this.captureFollowerDrawings();
+        this.reloadFollowerCharts();
+        this.followerTail.clear();
+        this.holdFollowerDrawings(followerDrawings);
+      }
       return;
     }
     if (opts.pushTick) {
       datafeed.pushReplayBar(bar);
     }
+    const step = resolutionToSec(this.state.get().resolution);
+    this.publishFollowers(bar.time + step, null);
   }
 
   private onFormTick(): void {
@@ -869,11 +985,21 @@ export class BarReplayController {
   }
 
   private async drawMarker(timeSec: number): Promise<void> {
+    await this.removeMarkersExcept(this.driverPane);
     const chart = this.widget?.activeChart();
     if (!chart) return;
+    const existing = this.markerByPane.get(this.driverPane);
+    if (existing) {
+      try {
+        chart.getShapeById(existing).setPoints([{ time: timeSec }]);
+        this.markerId = existing;
+        return;
+      } catch {
+        this.markerByPane.delete(this.driverPane);
+      }
+    }
     try {
-      await this.removeMarker();
-      this.markerId = await chart.createShape(
+      const id = await chart.createShape(
         { time: timeSec },
         {
           shape: "vertical_line",
@@ -889,18 +1015,43 @@ export class BarReplayController {
           },
         },
       );
+      this.markerId = id;
+      if (id) this.markerByPane.set(this.driverPane, id);
     } catch {
       this.markerId = null;
     }
   }
 
+  private async removeMarkersExcept(keepPane: number): Promise<void> {
+    for (const [pane, id] of [...this.markerByPane]) {
+      if (pane === keepPane) continue;
+      const widget = this.panes.get(pane);
+      this.markerByPane.delete(pane);
+      if (!widget) continue;
+      try {
+        widget.activeChart().removeEntity(id);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   private async removeMarker(): Promise<void> {
-    const chart = this.widget?.activeChart();
     const id = this.markerId;
     this.markerId = null;
-    if (!chart || !id) return;
+    for (const [pane, marker] of [...this.markerByPane]) {
+      const widget = this.panes.get(pane) ?? this.widget;
+      this.markerByPane.delete(pane);
+      if (!widget) continue;
+      try {
+        widget.activeChart().removeEntity(marker);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!id) return;
     try {
-      chart.removeEntity(id);
+      this.widget?.activeChart().removeEntity(id);
     } catch {
       /* ignore */
     }
@@ -965,6 +1116,370 @@ export class BarReplayController {
   private patch(partial: Partial<BarReplayState>): void {
     this.state.update((s) => ({ ...s, ...partial }));
   }
+
+  /** Move the stepping clock onto the window the user just selected. */
+  private async adoptDriver(index: number, widget: IChartingLibraryWidget): Promise<void> {
+    const wasPlaying = this.isPlayClockActive();
+    this.stopPlayTimer();
+    this.formingTarget = null;
+    this.formingSubs = [];
+    this.resolutionGen += 1;
+    const clock = this.buffer[this.state.get().cursorIndex]?.time;
+    const saved = this.captureDrawings(widget);
+    this.widget = widget;
+    this.driverPane = index;
+    let resolution = this.state.get().resolution;
+    try {
+      resolution = String(widget.activeChart().resolution());
+    } catch {
+      /* keep the previous resolution */
+    }
+    const ok = await this.rebuildBufferAt(resolution, clock, { reload: false });
+    if (this.driverPane !== index) return;
+    if (!ok) return;
+    this.holdDrawings(widget, saved);
+    if (wasPlaying && this.state.get().cursorIndex >= 0) {
+      this.patch({ phase: "playing" });
+      if (!this.state.get().candleByCandle) this.beginFormingNext();
+      this.startPlayTimer();
+    }
+  }
+
+  private chartSymbol(widget: IChartingLibraryWidget | null): string {
+    try {
+      return String(widget?.activeChart().symbol() || "");
+    } catch {
+      return "";
+    }
+  }
+
+  private bareSymbol(symbol: string): string {
+    const cut = symbol.lastIndexOf(":");
+    return (cut >= 0 ? symbol.slice(cut + 1) : symbol).trim().toUpperCase();
+  }
+
+  /** "US 30" and "US30" are the same market. A different ticker is not. */
+  private sameMarket(a: string, b: string): boolean {
+    const norm = (symbol: string) => this.bareSymbol(symbol).replace(/[^A-Z0-9]/g, "");
+    const left = norm(a);
+    const right = norm(b);
+    return left.length > 0 && left === right;
+  }
+
+  /** End of the candle the replay cursor is on, so other windows do not draw past it. */
+  private cursorEndSec(): number {
+    const cursor = this.formingTarget ?? this.buffer[this.state.get().cursorIndex];
+    const step = resolutionToSec(this.state.get().resolution);
+    if (!cursor) return Math.floor(Date.now() / 1000);
+    return Number(cursor.time) + Math.max(step, 1);
+  }
+
+  private sameResolution(a: string, b: string): boolean {
+    return a.trim().toUpperCase() === b.trim().toUpperCase();
+  }
+
+  private barsForPane(stepSec: number): readonly Bar[] {
+    const microStep = this.microResolution ? resolutionToSec(this.microResolution) : 0;
+    if (this.microBuffer.length > 0 && microStep > 0 && microStep <= stepSec) return this.microBuffer;
+    return this.buffer;
+  }
+
+  private async followerBars(symbol: string, resolution: string): Promise<Bar[]> {
+    const step = resolutionToSec(resolution);
+    const hour = replayOpenHour(symbol, step);
+    const clock = this.cursorEndSec();
+    const built = projectBars(this.barsForPane(step), step, hour, clock, null);
+    if (built.length >= 10) return built;
+    const datafeed = this.datafeed;
+    if (!datafeed) return built;
+    try {
+      const fetched = await datafeed.fetchReplayBuffer(symbol, resolution, step < 60 ? 12_000 : 5_000);
+      const cut = fetched.filter((bar) => Number(bar.time) < clock);
+      if (cut.length === 0) return built;
+      return densifyReplayBuffer([...cut], this.microBuffer, step, hour).filter((bar) => Number(bar.time) < clock);
+    } catch {
+      return built;
+    }
+  }
+
+  private async prepareFollowers(): Promise<void> {
+    const datafeed = this.datafeed as (TradingViewDatafeed & {
+      setReplaySeries?: (resolution: string, bars: readonly Bar[]) => void;
+    }) | null;
+    if (!datafeed?.setReplaySeries) return;
+    const driverSymbol = this.chartSymbol(this.widget);
+    if (!driverSymbol) return;
+    const driverRes = String(this.state.get().resolution);
+    for (const [index, widget] of this.panes) {
+      if (index === this.driverPane || widget === this.widget) continue;
+      const symbol = this.chartSymbol(widget);
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
+      let resolution = driverRes;
+      try {
+        resolution = String(widget.activeChart().resolution());
+      } catch {
+        continue;
+      }
+      if (this.sameResolution(resolution, driverRes)) continue;
+      const bars = await this.followerBars(symbol, resolution);
+      datafeed.setReplaySeries(resolution, bars);
+    }
+  }
+
+  private reloadFollowerCharts(): void {
+    const driverSymbol = this.chartSymbol(this.widget);
+    if (!driverSymbol) return;
+    const cursor = this.buffer[this.state.get().cursorIndex];
+    let reset = 0;
+    for (const [index, widget] of this.panes) {
+      if (index === this.driverPane || widget === this.widget) continue;
+      const symbol = this.chartSymbol(widget);
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
+      let resolution = this.state.get().resolution;
+      try {
+        resolution = String(widget.activeChart().resolution());
+        widget.resetCache();
+        widget.activeChart().resetData();
+        reset += 1;
+        if (cursor) {
+          const step = resolutionToSec(resolution);
+          const end = Number(cursor.time) + step;
+          const start = end - step * 80;
+          void widget.activeChart().setVisibleRange({ from: start, to: end });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (reset > 0) this.followersArmed = true;
+  }
+
+  private publishFollowers(clockSec: number, forming: Bar | null): void {
+    const datafeed = this.datafeed;
+    if (!datafeed || !Number.isFinite(clockSec)) return;
+    const driverSymbol = this.chartSymbol(this.widget);
+    const driverRes = String(this.state.get().resolution);
+    if (!driverSymbol) return;
+    for (const [index, widget] of this.panes) {
+      if (index === this.driverPane || widget === this.widget) continue;
+      const symbol = this.chartSymbol(widget);
+      if (!symbol || !this.sameMarket(symbol, driverSymbol)) continue;
+      let resolution = "";
+      try {
+        resolution = String(widget.activeChart().resolution());
+      } catch {
+        continue;
+      }
+      if (!resolution || this.sameResolution(resolution, driverRes)) continue;
+      const step = resolutionToSec(resolution);
+      const projected = projectBars(
+        this.barsForPane(step),
+        step,
+        replayOpenHour(symbol, step),
+        clockSec,
+        forming,
+      );
+      if (projected.length === 0) continue;
+      const key = `${this.bareSymbol(symbol)}|${resolution.trim().toUpperCase()}`;
+      const tail = this.followerTail.get(key);
+      const fresh = tail == null ? projected.slice(-1) : projected.filter((bar) => bar.time >= tail);
+      // A bar that skips ahead of the candle already on screen opens a hole.
+      const stepLimited =
+        tail == null ? fresh : fresh.filter((bar) => bar.time <= tail + step * 2);
+      for (const bar of stepLimited) datafeed.pushReplayBar(bar, resolution);
+      const last = stepLimited[stepLimited.length - 1];
+      if (last) this.followerTail.set(key, last.time);
+    }
+  }
+
+  private captureDrawings(widget: IChartingLibraryWidget | null): SavedDrawing[] {
+    const chart = widget?.activeChart() as DrawingChart | undefined;
+    if (!chart?.getAllShapes || !chart.getShapeById) return [];
+    const out: SavedDrawing[] = [];
+    try {
+      for (const info of chart.getAllShapes()) {
+        if (
+          widget === this.widget &&
+          this.markerId != null &&
+          String(info.id) === String(this.markerId)
+        ) {
+          continue;
+        }
+        if (isForgeOverlayDrawing(chart as never, info.id)) continue;
+        const points = sanitizeDrawingPoints(chart.getShapeById(info.id).getPoints?.() ?? []);
+        if (points.length === 0) continue;
+        out.push({ id: info.id, points });
+      }
+    } catch {
+      return out;
+    }
+    return out;
+  }
+
+  private captureFollowerDrawings(): Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> {
+    const driverBare = this.bareSymbol(this.chartSymbol(this.widget));
+    const out: Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> = [];
+    for (const [index, widget] of this.panes) {
+      if (index === this.driverPane || widget === this.widget) continue;
+      if (!this.sameMarket(this.chartSymbol(widget), this.chartSymbol(this.widget))) continue;
+      const drawings = this.captureDrawings(widget);
+      if (drawings.length > 0) out.push({ widget, drawings });
+    }
+    return out;
+  }
+
+  private holdDrawings(widget: IChartingLibraryWidget | null, saved: readonly SavedDrawing[]): void {
+    if (!widget || saved.length === 0) return;
+    const apply = () => this.restoreDrawings(widget, saved);
+    apply();
+    try {
+      const chart = widget.activeChart() as {
+        dataReady?: (cb: () => void) => void;
+        onDataLoaded?: () => {
+          subscribe: (scope: null, cb: () => void) => void;
+          unsubscribe: (scope: null, cb: () => void) => void;
+        };
+      };
+      chart.dataReady?.(apply);
+      const loaded = chart.onDataLoaded?.();
+      if (loaded) {
+        const once = () => {
+          apply();
+          try {
+            loaded.unsubscribe(null, once);
+          } catch {
+            /* ignore */
+          }
+        };
+        loaded.subscribe(null, once);
+      }
+    } catch {
+      /* ignore */
+    }
+    // The library moves points when the new bars arrive, which is after this returns.
+    window.setTimeout(apply, 0);
+    window.setTimeout(apply, 160);
+    window.setTimeout(apply, 480);
+  }
+
+  private holdFollowerDrawings(
+    shots: readonly { widget: IChartingLibraryWidget; drawings: SavedDrawing[] }[],
+  ): void {
+    for (const shot of shots) this.holdDrawings(shot.widget, shot.drawings);
+  }
+
+  private restoreDrawings(widget: IChartingLibraryWidget, saved: readonly SavedDrawing[]): void {
+    const chart = widget.activeChart() as DrawingChart;
+    if (!chart.getShapeById) return;
+    for (const item of saved) {
+      try {
+        const api = chart.getShapeById(item.id);
+        const current = sanitizeDrawingPoints(api.getPoints?.() ?? []);
+        if (sameDrawingPoints(current, item.points)) continue;
+        api.setPoints?.([...item.points]);
+      } catch {
+        /* the shape was removed with the series reload */
+      }
+    }
+  }
+}
+
+interface SavedDrawing {
+  readonly id: EntityId;
+  readonly points: readonly { time: number; price: number }[];
+}
+
+interface DrawingChart {
+  getAllShapes?: () => ReadonlyArray<{ id: EntityId }>;
+  getShapeById: (id: EntityId) => {
+    getPoints?: () => ReadonlyArray<{ time?: number; price?: number }>;
+    setPoints?: (points: ReadonlyArray<{ time: number; price: number }>) => void;
+  };
+}
+
+function replayOpenHour(symbolName: string, stepSec: number): number | null {
+  if (!(stepSec > 0) || stepSec % 60 !== 0) return null;
+  const colon = symbolName.lastIndexOf(":");
+  const exchange = colon >= 0 ? symbolName.slice(0, colon) : "";
+  const ticker = colon >= 0 ? symbolName.slice(colon + 1) : symbolName;
+  return intradaySessionOpenHour(exchange, ticker, String(Math.round(stepSec / 60)));
+}
+
+function seriesStep(bars: readonly Bar[]): number {
+  let step = 0;
+  const n = Math.min(bars.length - 1, 8);
+  for (let i = 0; i < n; i += 1) {
+    const gap = Number(bars[i + 1]!.time) - Number(bars[i]!.time);
+    if (gap > 0 && (step === 0 || gap < step)) step = gap;
+  }
+  return step;
+}
+
+/** Bars of `stepSec` that exist at `clockSec`, built only from prices already reached. */
+function projectBars(
+  source: readonly Bar[],
+  stepSec: number,
+  openHour: number | null,
+  clockSec: number,
+  forming: Bar | null,
+): Bar[] {
+  if (source.length === 0 && !forming) return [];
+  if (!(stepSec > 0) || !Number.isFinite(clockSec)) return [];
+  const step = seriesStep(source);
+  const closed: Bar[] = [];
+  let partial: Bar | null = null;
+  const price = forming?.close;
+  for (const bar of source) {
+    if (bar.time >= clockSec) break;
+    if (step > 0 && bar.time + step > clockSec) {
+      partial =
+        price == null
+          ? bar
+          : {
+              time: bar.time,
+              open: bar.open,
+              high: Math.max(bar.open, price),
+              low: Math.min(bar.open, price),
+              close: price,
+              volume: bar.volume,
+            };
+      break;
+    }
+    closed.push(bar);
+  }
+  if (forming && forming.time <= clockSec) {
+    const covered =
+      closed.some((bar) => bar.time >= forming.time) || (partial != null && partial.time >= forming.time);
+    if (!covered) partial = forming;
+  }
+  const rows = partial ? [...closed, partial] : closed;
+  if (rows.length === 0) return [];
+  const aggregated =
+    openHour == null ? aggregateBars(rows, stepSec) : aggregateSessionBars(rows, stepSec, openHour);
+  return aggregated.filter((bar) => bar.time <= clockSec);
+}
+
+function sanitizeDrawingPoints(
+  points: ReadonlyArray<{ time?: number; price?: number }>,
+): Array<{ time: number; price: number }> {
+  const out: Array<{ time: number; price: number }> = [];
+  for (const point of points) {
+    const price = Number(point.price);
+    let time = Number(point.time);
+    if (!Number.isFinite(price) || !Number.isFinite(time) || time <= 0) continue;
+    if (time > 1e12) time = Math.floor(time / 1000);
+    else time = Math.floor(time);
+    out.push({ time, price });
+  }
+  return out;
+}
+
+function sameDrawingPoints(
+  left: readonly { time: number; price: number }[],
+  right: readonly { time: number; price: number }[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((point, index) => point.time === right[index]!.time && point.price === right[index]!.price);
 }
 
 function nearestBarIndex(bars: readonly Bar[], timeSec: number): number {
@@ -1089,10 +1604,17 @@ function isDrawableBar(bar: Bar): boolean {
 }
 
 /** Densify sparse replay series from real micro bars; only then bridge leftovers. */
-function densifyReplayBuffer(buffer: readonly Bar[], micro: readonly Bar[], stepSec: number): Bar[] {
+function densifyReplayBuffer(
+  buffer: readonly Bar[],
+  micro: readonly Bar[],
+  stepSec: number,
+  openHour: number | null = null,
+): Bar[] {
   let next = buffer.filter(isDrawableBar);
   if (micro.length > 0 && (next.length < 10 || hasReplayHoles(next, stepSec) || stepSec < 60)) {
-    const fromMicro = aggregateBars(micro, stepSec).filter(isDrawableBar);
+    const fromMicro = (
+      openHour == null ? aggregateBars(micro, stepSec) : aggregateSessionBars(micro, stepSec, openHour)
+    ).filter(isDrawableBar);
     if (fromMicro.length > 0) {
       next = next.length === 0 ? fromMicro : mergeBarsPreferPrimary(next, fromMicro);
     }
