@@ -4,8 +4,10 @@ import { adoptBrokerCandle } from "./session-bars";
 /**
  * One quote in a fast market can sit far from the price that is actually
  * trading. The candle used to keep that print as a wick. A print inside the
- * range already on the candle is the oscillation and is drawn. A print beyond
- * that range has to show up again before it can move the wick.
+ * high and low already on the candle is the oscillation and is drawn. A print
+ * may step a short way past that wick. Anything further has to show up again
+ * before it can move the candle. The step does not grow with the range, so a
+ * wide oscillation cannot ratchet a shadow out on one quote.
  */
 export interface ShadowGuard {
   pendingPrice: number;
@@ -23,15 +25,20 @@ function scaleFloor(price: number): number {
   return Math.max(scale * 0.00045, scale * 0.0001);
 }
 
-/** How far one new print may sit from the close before it is held back. */
-export function shadowLimit(bar: Pick<Bar, "high" | "low" | "close">): number {
-  const span = Math.max(bar.high - bar.low, 0);
-  return Math.max(span, scaleFloor(bar.close) * 4);
+/** How far one new print may step past the wick before it is held back. */
+export function shadowLimit(bar: Pick<Bar, "close">): number {
+  return scaleFloor(bar.close) * 2;
+}
+
+function pastWick(bar: Pick<Bar, "high" | "low">, price: number): number {
+  if (price > bar.high) return price - bar.high;
+  if (price < bar.low) return bar.low - price;
+  return 0;
 }
 
 export function allowPrint(guard: ShadowGuard, bar: Pick<Bar, "high" | "low" | "close">, price: number, ts: number): boolean {
   if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(bar.close)) return false;
-  if (Math.abs(price - bar.close) <= shadowLimit(bar)) {
+  if (pastWick(bar, price) <= shadowLimit(bar)) {
     guard.pendingCount = 0;
     guard.pendingPrice = Number.NaN;
     guard.pendingTs = 0;
