@@ -1,7 +1,5 @@
 node_modules/
 dist/
-!android/dist/
-!android/dist/Forge.apk
 .DS_Store
 *.local
 .vscode/
@@ -14,7 +12,4 @@ indicators/.trh-alert-state.json
 indicators/.trh-secrets.json
 
 public/charting_library/
-android/.gradle/
-android/**/build/
-android/local.properties
 deploy/vps/__pycache__/
