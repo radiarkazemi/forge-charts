@@ -420,9 +420,23 @@ function localDayStartUtc(utcSec: number, offsetSec: number): number {
   return utcSec - daySec;
 }
 
+/** Typical bar spacing, so a short history is not treated as starting at midnight. */
+function recentBarStep(bars: readonly SessionBar[]): number {
+  const samples: number[] = [];
+  for (let i = Math.max(1, bars.length - 8); i < bars.length; i += 1) {
+    const dt = bars[i]!.time - bars[i - 1]!.time;
+    if (dt > 0) samples.push(dt);
+  }
+  if (samples.length === 0) return 60;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)]!;
+}
+
 /**
  * Current local day’s Midnight line: horizontal at the 00:00 candle open,
  * from that candle to (last bar − 5 minutes). Resets when the local day rolls.
+ * A 1m chart that has not loaded back to 00:00 must not pin the line to the
+ * oldest bar it does have — that draws “00:00” through the live candles.
  */
 function pushMidnightLine(
   cmds: DrawCmd[],
@@ -444,6 +458,8 @@ function pushMidnightLine(
     break;
   }
   if (!midnight || !Number.isFinite(midnight.open)) return;
+  // The candle that opens the local day, not the first bar a short load happened to keep.
+  if (midnight.time - dayStart > recentBarStep(bars)) return;
 
   const endTime = last.time - MIDNIGHT_LAG_SEC;
   if (endTime <= midnight.time) return;
