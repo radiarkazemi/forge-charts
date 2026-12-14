@@ -1343,20 +1343,42 @@ export class GermanyMarketProvider implements MarketDataProvider {
           const seed = await this.fetchBars(symbol, interval, {
             from: Math.floor(Date.now() / 1000) - step * 3,
             to: Math.floor(Date.now() / 1000) + 1,
-            countBack: 2,
+            countBack: 3,
           });
-          const last = seed[seed.length - 1];
+          const ordered = [...seed].sort((a, b) => a.time - b.time);
+          const last = ordered[ordered.length - 1];
           if (!last) return;
           const aligned = { ...last, time: alignOpen(last.time) };
+          const prev = ordered.length >= 2 ? ordered[ordered.length - 2] : null;
           // Without live ticks, never roll into a new candle from history reconcile.
           const quietMs = Math.min(8_000, Math.max(5_000, step * 1_000));
           const quiet = lastTickMs === 0 || Date.now() - lastTickMs > quietMs;
           if (quiet) return;
+          // The candle that just closed. A tick held back on the 5m chart
+          // must not leave its shadow only on the 1h candle. Paint that
+          // broker wick while the candle is still the last bar, then open
+          // the next one.
+          const closedBroker = (includeCurrent: boolean) => {
+            if (!current || !prev) return;
+            const alignedPrev = { ...prev, time: alignOpen(prev.time) };
+            if (includeCurrent && alignedPrev.time === current.time) {
+              emit(alignedPrev);
+              return;
+            }
+            const age = current.time - alignedPrev.time;
+            if (age > 0 && age <= step) emit(alignedPrev);
+          };
           if (!current || aligned.time > current.time) {
+            closedBroker(true);
             if (!current || aligned.time - current.time <= step) emit(aligned);
             return;
           }
+          if (aligned.time < current.time && current.time - aligned.time <= step) {
+            emit(aligned);
+            return;
+          }
           if (aligned.time === current.time) {
+            closedBroker(false);
             emit(clipFreshBrokerWick(current, { ...aligned, close: current.close }));
           }
         } catch {

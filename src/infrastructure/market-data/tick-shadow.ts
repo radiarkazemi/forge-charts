@@ -66,12 +66,14 @@ export function allowPrint(guard: ShadowGuard, bar: Pick<Bar, "high" | "low" | "
 /**
  * How far a broker wick may sit from the price that is trading.
  * One live quote uses {@link shadowLimit}. The broker candle is the whole
- * minute, so it keeps a wick inside this room — the same room that rejects
- * another market's print. A wider wick is still cut.
+ * bar, so it keeps a sweep inside this room. Gold's hourly shadow is that
+ * sweep on the 5-minute candle that printed it; a tighter room cut the
+ * shadow off the lower timeframe and left it on the hour. A print from
+ * another market still sits further out and is cut.
  */
 export function brokerWickRoom(price: number): number {
   const scale = Math.max(Math.abs(price), 1);
-  return Math.max(30, scale * 0.008);
+  return Math.max(30, scale * 0.02);
 }
 
 /**
@@ -83,8 +85,11 @@ export function brokerWickRoom(price: number): number {
 export function clipFreshBrokerWick(live: Bar, broker: Bar): Bar {
   const adopted = adoptBrokerCandle(live, broker);
   const limit = brokerWickRoom(adopted.close);
-  const highCap = Math.max(live.high, adopted.close, adopted.open) + limit;
-  const lowCap = Math.min(live.low, adopted.close, adopted.open) - limit;
+  // The live 5m candle can still be inside the body when the broker already
+  // printed the sweep. Measure the room from that body as well as the live
+  // wick, so the shadow is on this timeframe and on the hour that contains it.
+  const highCap = Math.max(live.high, adopted.open, adopted.close) + limit;
+  const lowCap = Math.min(live.low, adopted.open, adopted.close) - limit;
   let high = Math.min(adopted.high, highCap);
   let low = Math.max(adopted.low, lowCap);
   high = Math.max(high, adopted.open, adopted.close);

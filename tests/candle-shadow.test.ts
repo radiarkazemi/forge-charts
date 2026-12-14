@@ -38,6 +38,15 @@ describe("live candle shadow", () => {
     expect(next.close).toBe(3764);
   });
 
+  it("keeps a broker sweep the live 5m candle missed", () => {
+    const live = candle(3700, 3708, 3696, 3704);
+    const broker = candle(3700, 3752, 3690, 3704);
+    const next = clipFreshBrokerWick(live, broker);
+    expect(next.high).toBe(3752);
+    expect(next.low).toBe(3690);
+    expect(next.close).toBe(3704);
+  });
+
   it("keeps the broker wick that joins the 1m candles", () => {
     const live = candle(4204, 4208, 4200, 4202);
     const broker = candle(4204, 4206, 4188, 4194);
