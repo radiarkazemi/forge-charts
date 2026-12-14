@@ -527,6 +527,29 @@ describe("chart history and the live candle", () => {
     resetBrokerClock();
     vi.restoreAllMocks();
   });
+
+  it("reloads 15m history when an older candle is missing the broker high", async () => {
+    const at = Date.parse("2026-12-09T21:16:00Z");
+    vi.spyOn(Date, "now").mockReturnValue(at);
+    setBrokerOffset(0);
+    const now = Math.floor(at / 1000);
+    const wall = now - (now % 900);
+    const spike = wall - 4 * 3_600;
+    const live = { push: (_bar: Bar) => undefined };
+    const datafeed = feed(
+      [bar(spike, 3785.84, 3800, 3770, 3790), bar(wall, 3790, 3794, 3788, 3792)],
+      live,
+    );
+    await load(datafeed, "15", wall + 120);
+    datafeed.subscribeBars(librarySymbol, "15" as never, () => undefined, "spike15");
+    const reloaded = new Promise<string>((resolve) => {
+      datafeed.onHistoryGap((gap) => resolve(gap.resolution));
+    });
+    live.push(bar(spike, 3785.84, 3854.33, 3770, 3790));
+    expect(await reloaded).toBe("15");
+    resetBrokerClock();
+    vi.restoreAllMocks();
+  });
 });
 
 describe("FOREXCOM gold history on the dev host", () => {

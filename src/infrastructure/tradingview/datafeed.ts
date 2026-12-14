@@ -6,7 +6,7 @@ import { chartPeriodOpen } from "@/infrastructure/market-data/calendar-bars";
 import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
-import { adoptBrokerCandle, candleDrifted, canonicalizeBar } from "@/infrastructure/market-data/session-bars";
+import { adoptBrokerCandle, candleDrifted, canonicalizeBar, closedBookDrifted } from "@/infrastructure/market-data/session-bars";
 import { candlesLeavePriceGap } from "@/infrastructure/market-data/tick-shadow";
 import {
   appendLive,
@@ -284,6 +284,12 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private readonly tsePacks = new Map<string, TsePackedSeries>();
   private readonly gapListeners = new Set<(gap: HistoryGap) => void>();
   private readonly gapReloadAt = new Map<string, number>();
+  /**
+   * Candles already handed to the library, by symbol and resolution.
+   * A live quote can close a 15m bar without the broker's wick. The next
+   * broker page is compared to this book, and a mismatch reloads history.
+   */
+  private readonly brokerBooks = new Map<string, Map<number, Bar>>();
 
   constructor(
     private readonly marketData: MarketDataService,
@@ -804,6 +810,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           this.seriesHead.set(tailKey, tail);
         }
       }
+      this.noteBrokerBook(`${symbol.exchange}:${symbol.ticker}|${resolution}`, painted);
       const tvBars = toTvBars(painted, step);
       if (multiMonth) {
         this.monthPage.set(monthKey, painted);
@@ -956,6 +963,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         chartTime = safe.time;
         lastSent = safe.time;
         paintedByTime.set(safe.time, safe);
+        this.noteBrokerBar(tailKey, safe);
         this.seriesTail.set(tailKey, safe.time);
         this.seriesHead.set(tailKey, safe);
       } catch {
@@ -972,19 +980,15 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // A broker bar for a candle we already closed. If that candle does not
       // match, reload history. Do not paint its close onto the candle that is
       // forming now — that pinned the live price back to the old wick.
-      if (
-        !daily &&
-        chartTime > 0 &&
-        bar.time > 0 &&
-        bar.time < chartTime &&
-        chartTime - bar.time <= step * 2 &&
-        bar.high > bar.low
-      ) {
-        const painted = paintedByTime.get(bar.time);
-        if (painted) {
-          if (candleDrifted(painted, bar)) this.requestResync(symbol, resKey, onResetCacheNeeded);
+      // The 15m spike is hours behind the candle that is forming. The last
+      // two bars are not enough: the book from history is what we compare.
+      if (!daily && chartTime > 0 && bar.time > 0 && bar.time < chartTime && bar.high > bar.low) {
+        const booked = this.brokerBooks.get(tailKey)?.get(bar.time) ?? paintedByTime.get(bar.time);
+        if (booked && candleDrifted(booked, bar)) {
+          this.requestResync(symbol, resKey, onResetCacheNeeded);
           return;
         }
+        if (chartTime - bar.time <= step * 2 && paintedByTime.has(bar.time)) return;
       }
       const known = this.seriesTail.get(tailKey) ?? 0;
       // History can arrive after the first tick. Follow it only when it is
@@ -1081,10 +1085,67 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       pushBar(forming);
     });
 
+    let auditStopped = false;
+    let auditTimer = 0;
+    const scheduleAudit = (delay: number) => {
+      auditTimer = globalThis.setTimeout(() => {
+        if (auditStopped || this.replayActive) return;
+        void this.auditBrokerBook(symbol, resKey, step, onResetCacheNeeded);
+        scheduleAudit(90_000);
+      }, delay);
+    };
+    // 1m through 12h. Daily already uses the session open. A chart left open
+    // through a spike keeps the live wick until this reload.
+    if (typeof globalThis.window !== "undefined" && step >= 60 && step < 86_400 && !multiMonth) {
+      scheduleAudit(25_000);
+    }
+
     this.subscriptions.set(listenerGuid, () => {
+      auditStopped = true;
+      globalThis.clearTimeout(auditTimer);
       unsubscribe();
       this.barSubs.delete(listenerGuid);
     });
+  }
+
+  /** Closed candles on screen versus the broker page. One mismatch reloads the pane. */
+  private async auditBrokerBook(
+    symbol: SymbolInfo,
+    resolution: string,
+    step: number,
+    resetCache: (() => void) | undefined,
+  ): Promise<void> {
+    if (this.replayActive) return;
+    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
+    const book = this.brokerBooks.get(key);
+    if (!book || book.size < 8) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    let fresh: Bar[] = [];
+    try {
+      const result = await this.marketData.fetchHistory(symbol, resolution, {
+        from: 0,
+        to: nowSec + 60,
+        countBack: Math.min(500, Math.max(book.size, 80)),
+      });
+      fresh = this.closeBarHoles(symbol, resolution, result.bars);
+    } catch {
+      return;
+    }
+    const wall = liveBarOpen(symbol, resolution, brokerNowSec(), step);
+    if (!closedBookDrifted(book, fresh, wall)) return;
+    this.requestResync(symbol, resolution, resetCache);
+  }
+
+  private noteBrokerBook(key: string, bars: readonly Bar[]): void {
+    const book = this.brokerBooks.get(key) ?? new Map<number, Bar>();
+    for (const bar of bars) book.set(bar.time, bar);
+    this.brokerBooks.set(key, book);
+  }
+
+  private noteBrokerBar(key: string, bar: Bar): void {
+    const book = this.brokerBooks.get(key) ?? new Map<number, Bar>();
+    book.set(bar.time, bar);
+    this.brokerBooks.set(key, book);
   }
 
   unsubscribeBars(listenerGuid: string): void {

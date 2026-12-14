@@ -30,8 +30,13 @@ def history_page_done(gained: int, have: int, want: int, page: int) -> bool:
     A monthly book is a few hundred bars. Asking for 2,000 and then paging
     until the count is filled is what held a timeframe switch for a minute.
     A page that comes back shorter than it was asked for is the start of the book.
+
+    `have` counts bars older than `before`. A full page that is entirely
+    newer than that cutoff still has older candles behind it, so paging
+    continues. Stopping there made a history request fall through to a
+    stale store and the 15m chart lost the broker's spike.
     """
-    if have <= 0 or have >= want:
+    if have >= want:
         return True
     return gained < page
 

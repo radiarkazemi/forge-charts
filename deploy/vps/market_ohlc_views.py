@@ -552,9 +552,15 @@ class OhlcView(APIView):
                         bars = [b for b in bars if int(b.get("time") or 0) < end]
                     as_of = int(end) if end else int(time.time())
                     stale = not bars or gold_series_stale(int(bars[-1]["time"]), as_of)
+                    # A dead Iran page is not this week's candles. Returning it
+                    # drew last week's high where the broker spike belongs.
+                    # An empty page lets the chart read the broker book.
+                    if stale:
+                        bars = []
+                        source = "offline"
                     # Hole repair reads the same Iran host. Skip it when that host
                     # is already down, so a timeframe switch is not stuck behind it.
-                    if not stale and interval not in ("1d", "1w", "1M") and time.time() >= _IRAN_DOWN_UNTIL:
+                    elif interval not in ("1d", "1w", "1M") and time.time() >= _IRAN_DOWN_UNTIL:
                         step = 3600 if interval in ("1h", "4h") else 60 * {"1m": 1, "5m": 5, "15m": 15, "30m": 30}.get(interval, 1)
                         bars = patch_store_holes(bars, step, end)
             elif sym_key in FX_BOOKS:
