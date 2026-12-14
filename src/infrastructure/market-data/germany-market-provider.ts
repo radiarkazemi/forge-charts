@@ -824,11 +824,12 @@ async function fetchOhlc(
   timeoutMs = REQUEST_TIMEOUT_MS,
   endSec?: number,
   maxLimit = MAX_BARS,
+  retries = 1,
 ): Promise<Bar[]> {
   try {
     return await fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec, maxLimit);
   } catch (error) {
-    if (!transientFeedError(error)) throw error;
+    if (retries <= 0 || !transientFeedError(error)) throw error;
     await new Promise((resolve) => setTimeout(resolve, 400));
     return fetchOhlcOnce(apiSymbol, exchange, interval, limit, timeoutMs, endSec, maxLimit);
   }
@@ -1678,14 +1679,17 @@ export class GermanyMarketProvider implements MarketDataProvider {
    * A page of daily bars only reaches about 2024.
    */
   private async fetchMonthHistory(route: Route, count: number, range: BarRange): Promise<Bar[]> {
+    // One short read. The broker's monthly book is a few hundred bars, and a
+    // second 20s try was what left the chart spinning past a minute.
     let parents = await fetchOhlc(
       route.apiSymbol,
       route.exchange,
       "1M",
       MONTH_SERIES_BARS,
-      20_000,
+      8_000,
       undefined,
       MONTH_SERIES_BARS,
+      0,
     ).catch(() => [] as Bar[]);
     if (!parents.length) {
       const book = `${route.exchange}:${route.kind === "metal" ? "XAUUSD" : route.apiSymbol}`;

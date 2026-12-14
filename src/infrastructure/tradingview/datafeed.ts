@@ -727,7 +727,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       }
 
       let filtered = cutoffOn ? bars.filter((b) => Number(b.time) <= cutoff!) : bars;
-      if (filtered.length === 0 && periodParams.firstDataRequest && !cutoffOn) {
+      if (filtered.length === 0 && periodParams.firstDataRequest && !cutoffOn && !multiMonth) {
         // The library often asks for "now" while the book is closed. An empty
         // reply with noData stops the chart. One older page still has Friday.
         const olderTo = Math.min(to, nowSec) - 3 * 86_400;

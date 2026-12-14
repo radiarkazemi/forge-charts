@@ -3436,10 +3436,9 @@ async def fetch_tv_history_bars(
 
         by_t: dict[float, list[float]] = {}
         pending_more = False
-        stagnant = 0
-        oldest_seen: float | None = None
+        filled = 0
         # Deep replay windows need more wall time than a live quote pull.
-        deadline = time.monotonic() + (90.0 if before_t is not None or want > 1_000 else 35.0)
+        deadline = time.monotonic() + (25.0 if before_t is not None else 12.0)
 
         def merge_candles(candles: list) -> None:
             for c in candles:
@@ -3490,23 +3489,19 @@ async def fetch_tv_history_bars(
                 if kind == "series_completed" and params and params[0] == chart:
                     if not by_t:
                         return []
-                    cur_oldest = min(by_t)
-                    if oldest_seen is not None and cur_oldest >= oldest_seen - 1e-9:
-                        stagnant += 1
-                    else:
-                        stagnant = 0
-                    oldest_seen = cur_oldest if oldest_seen is None else min(oldest_seen, cur_oldest)
-
-                    if need_more() and stagnant < 3:
-                        pending_more = True
-                        await send(ws, "request_more_data", [chart, "s1", page_n])
-                        continue
-                    # Done paging.
-                    pending_more = False
-                    out = [by_t[t] for t in sorted(by_t)]
-                    if before_t is not None:
-                        out = [b for b in out if b[0] < before_t]
-                    return out[-want:]
+                    gained = len(by_t) - filled
+                    filled = len(by_t)
+                    # A short page is the whole listing. Paging until `count`
+                    # is filled held monthly gold for about a minute.
+                    if not need_more() or gained < page_n:
+                        pending_more = False
+                        out = [by_t[t] for t in sorted(by_t)]
+                        if before_t is not None:
+                            out = [b for b in out if b[0] < before_t]
+                        return out[-want:]
+                    pending_more = True
+                    await send(ws, "request_more_data", [chart, "s1", page_n])
+                    continue
             if pending_more:
                 continue
         out = [by_t[t] for t in sorted(by_t)]
