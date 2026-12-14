@@ -83,6 +83,8 @@ class LayoutSyncBus {
   /** Last intentionally-applied interval per pane (for header routing). */
   private readonly paneIntervals = new Map<number, Interval>();
   private readonly paneSymbols = new Map<number, string>();
+  /** Last ticker this pane actually changed to. A repeated event is not a new symbol. */
+  private readonly broadcastSymbol = new Map<number, string>();
   /** Pane focused before the latest focusPane (header clicks often re-focus 0). */
   private priorChartPane = 0;
   private lastFocusAtMs = 0;
@@ -176,7 +178,7 @@ class LayoutSyncBus {
         this.panes.get(this.activePane)?.controller.state.get().symbol ||
         this.paneSymbols.get(0) ||
         "";
-      if (ticker) this.notifySymbol(this.activePane, ticker);
+      if (ticker) this.notifySymbol(this.activePane, ticker, true);
     }
     // Scroll / date-range just turned ON — mirror the active pane’s visible range now
     // (without waiting for a refresh or the next pan gesture).
@@ -422,6 +424,7 @@ class LayoutSyncBus {
       const st = entry.controller.state.get();
       this.paneIntervals.set(paneIndex, st.interval);
       this.paneSymbols.set(paneIndex, st.symbol);
+      this.broadcastSymbol.set(paneIndex, this.normalizeSymbol(st.symbol));
     }
     if (this.activeCount > 1 && this.flags.drawings) {
       this.scheduleSeedFromPrimary();
@@ -840,20 +843,27 @@ class LayoutSyncBus {
     this.paneSymbols.set(paneIndex, ticker);
   }
 
-  notifySymbol(sourceIndex: number, ticker: string): void {
-    const previous = this.normalizeSymbol(this.paneSymbols.get(sourceIndex) ?? "");
+  notifySymbol(sourceIndex: number, ticker: string, force = false): void {
+    const next = this.normalizeSymbol(ticker);
+    const previous = this.broadcastSymbol.get(sourceIndex) ?? "";
     this.paneSymbols.set(sourceIndex, ticker);
+    this.broadcastSymbol.set(sourceIndex, next);
     // A symbol change can leave a cross on a pane that no longer matches.
-    if (!this.locked && this.flags.crosshair && previous !== this.normalizeSymbol(ticker)) {
+    if (!this.locked && this.flags.crosshair && previous !== next) {
       this.clearCrosshairMarkers();
     }
     // Symbol OFF: each pane keeps the ticker it was given.
+    // A history reload reports the same ticker again. That is not a change,
+    // and it must not pull the other windows onto this symbol.
     if (!this.flags.symbol || this.locked) return;
+    if (!force && (previous === "" || previous === next)) return;
     this.withLock(() => {
       for (const { index, controller } of this.panes.values()) {
         if (index === sourceIndex || index >= this.activeCount) continue;
+        if (this.normalizeSymbol(this.symbolOf(index)) === next) continue;
         controller.setSymbol(ticker);
         this.paneSymbols.set(index, ticker);
+        this.broadcastSymbol.set(index, next);
       }
     });
   }

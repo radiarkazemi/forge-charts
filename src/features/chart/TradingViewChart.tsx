@@ -102,6 +102,11 @@ export function TradingViewChart({
     const unregister = layoutSyncBus.register(paneIndex, controller);
     controller.setSyncHooks({
       onSymbolChanged: (ticker, previous) => {
+        const bare = (value: string) =>
+          (value.includes(":") ? value.slice(value.lastIndexOf(":") + 1) : value).trim().toUpperCase();
+        // The library reports the current symbol again when candles reload.
+        // That report is not a request to switch the other windows.
+        if (previous && bare(ticker) === bare(previous)) return;
         if (paneIndex === 0) {
           const active = layoutSyncBus.getActivePane();
           layoutSyncBus.handlePrimarySymbolChanged(ticker, previous);

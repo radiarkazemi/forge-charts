@@ -307,7 +307,10 @@ export function mergeAccountLayout(
   const merged = sanitizeSettings({
     ...base,
     chartLayout: savedLayers?.chartLayout ?? layoutSide.chartLayout,
-    paneSymbols: savedLayers?.paneSymbols ?? layoutSide.paneSymbols,
+    // The chart file keeps the symbols from the last explicit save. The live
+    // settings are what the user is looking at. Restoring the file on every
+    // sync made the open chart jump to those other symbols.
+    paneSymbols: layoutSide.paneSymbols,
     layoutSync: savedLayers?.layoutSync ?? layoutSide.layoutSync,
     watchlist: unionWatchlist(localSettings.watchlist, remoteSettings.watchlist),
   });

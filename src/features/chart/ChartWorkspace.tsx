@@ -152,8 +152,8 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
     });
   }, [layoutSync]);
 
-  // Symbol sync ON + multipane: push primary ticker to every pane so a stale
-  // NAS100 header / XAUUSD left pane cannot diverge after layout reload.
+  // A real change of the primary symbol is mirrored when symbol sync is on.
+  // The panes keep the symbols they already have.
   useEffect(() => {
     if (!multi || layoutSync?.symbol === false) return;
     const timers = [400, 1200].map((ms) =>
@@ -164,10 +164,9 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
           settings.settings.get().lastSymbol ||
           "XAUUSD";
         if (!ticker) return;
+        // Only a real symbol change is mirrored. Writing the primary ticker
+        // onto every pane here pulled the other windows off their own symbols.
         layoutSyncBus.notifySymbol(0, ticker);
-        for (let i = 0; i < grid.count; i += 1) {
-          settings.setPaneSymbol(i, ticker);
-        }
       }, ms),
     );
     return () => {
