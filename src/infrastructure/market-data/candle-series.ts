@@ -3,6 +3,7 @@ import { alignSessionBarTime, intradaySessionOpenHour } from "./broker-session";
 import { fillSingleHourGaps } from "./hour-gaps";
 import { collapseDailyBars } from "./session-bars";
 import { repairRevertedCloses } from "./candle-repair";
+import { closePriceGaps } from "./tick-shadow";
 import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
 
 /**
@@ -76,5 +77,7 @@ export function presentCandleSeries(
   // Gold's fallback feed prints a close the next session rejects. Drop that
   // print before the chart draws it. Real wicks and real moves stay.
   const repaired = fxBook ? repairRevertedCloses(openSession) : openSession;
-  return dropCopiedFlats(repaired);
+  // Every broker, every symbol. A hole between two session candles is a
+  // missed print, not a different market.
+  return dropCopiedFlats(closePriceGaps(repaired, stepSec));
 }

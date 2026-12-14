@@ -141,6 +141,23 @@ describe("closed market does not grow candles", () => {
     expect(isMarketSessionOpen(crypto, sundayNoonTehran * 1000)).toBe(true);
   });
 
+  it("closes a one-minute hole with the previous close and leaves the weekend open", () => {
+    const minute = at("2026-12-14T10:17:00Z");
+    const shown = presentCandleSeries(
+      gold,
+      "1",
+      [
+        bar(minute, 3688.295, 3688.37, 3687.395, 3687.45),
+        bar(minute + 60, 3685.36, 3685.46, 3685.25, 3685.32),
+        bar(minute + 50 * 3600, 3680, 3682, 3678, 3681),
+      ],
+      60,
+    );
+    expect(shown[1]).toMatchObject({ open: 3687.45, high: 3687.45, low: 3685.25, close: 3685.32 });
+    expect(shown[2]).toMatchObject({ open: 3680, high: 3682, low: 3678, close: 3681 });
+    expect(shown).toHaveLength(3);
+  });
+
   it("does not draw the last gold price across a missing afternoon", () => {
     const before = at("2026-11-26T19:25:00Z");
     const after = at("2026-11-26T23:00:00Z");

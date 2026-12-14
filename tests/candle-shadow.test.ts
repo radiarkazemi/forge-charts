@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bar } from "@/domain";
-import { allowPrint, brokerWickRoom, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
+import { allowPrint, brokerWickRoom, candlesLeavePriceGap, closePriceGaps, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
 
 function candle(open: number, high: number, low: number, close: number): Bar {
   return { time: 1_700_000_000, open, high, low, close, volume: 1 };
@@ -81,5 +81,19 @@ describe("live candle shadow", () => {
     expect(candlesLeavePriceGap(prev, gapped, 60)).toBe(true);
     expect(candlesLeavePriceGap(prev, joined, 60)).toBe(false);
     expect(candlesLeavePriceGap(prev, afterBreak, 60)).toBe(false);
+  });
+
+  it("opens the next session candle where the previous one closed", () => {
+    const prev = candle(3688.295, 3688.37, 3687.395, 3687.45);
+    prev.time = 1_700_000_000;
+    const next = candle(3685.36, 3685.46, 3685.25, 3685.32);
+    next.time = prev.time + 60;
+    const weekend = candle(3680, 3682, 3678, 3681);
+    weekend.time = prev.time + 50 * 3600;
+    const [kept, closed, later] = closePriceGaps([prev, next, weekend], 60);
+    expect(kept).toMatchObject({ open: 3688.295, high: 3688.37, low: 3687.395, close: 3687.45 });
+    expect(closed).toMatchObject({ open: 3687.45, high: 3687.45, low: 3685.25, close: 3685.32 });
+    expect(later).toMatchObject({ open: 3680, high: 3682, low: 3678, close: 3681 });
+    expect(candlesLeavePriceGap(kept!, closed!, 60)).toBe(false);
   });
 });
