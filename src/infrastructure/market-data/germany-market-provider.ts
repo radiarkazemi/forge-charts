@@ -15,7 +15,7 @@ import { adoptBrokerCandle } from "./session-bars";
 import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
-import { isLiveHistoryPage, MONTH_SERIES_BARS } from "./history-page";
+import { historyPageReaches, isLiveHistoryPage, MONTH_SERIES_BARS } from "./history-page";
 import { volumeDelta, type VolumeCursor } from "./volume-delta";
 
 /**
@@ -934,11 +934,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
     if (unit === "months") {
       return this.fetchMonthHistory(route, count, range);
     }
-    const germanyLimit = Math.min(MAX_BARS, Math.max(50, range.countBack + 20));
-
     let bars: Bar[] = [];
     const nowSec = Math.floor(Date.now() / 1000);
     const end = range.to > 0 && range.to < nowSec - 30 ? Math.floor(range.to) : undefined;
+    // A short page whose newest print is still after `end` makes the relay
+    // stop, and the chart then draws an older week with a hole before tonight.
+    const olderMinute = end != null && unit === "minutes";
+    const germanyLimit = Math.min(MAX_BARS, Math.max(olderMinute ? 1_000 : 50, range.countBack + 20));
     // The first paint already waited on history. A dead price API must not add
     // another long blank stretch on a VPN.
     const historyWait = isLiveHistoryPage(range) ? 8_000 : 12_000;
@@ -1001,7 +1003,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
         const fill = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
         // A stale stand-in (the Iran store stuck on an older week) must not
         // become the 15m series. The broker book below still has the spike.
-        if (fill.length && !barsAreStale(fill, symbol)) bars = fill;
+        if (
+          fill.length &&
+          !barsAreStale(fill, symbol) &&
+          historyPageReaches(fill[fill.length - 1]!.time, end ?? fill[fill.length - 1]!.time)
+        ) {
+          bars = fill;
+        }
       } else if (!bars.length) {
         bars = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
       }
@@ -1024,6 +1032,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
       if (rescued.length && session != null) bars = aggregateSessionBars(rescued, step, session);
       else if (rescued.length && plan.aggregateStep > 0) bars = aggregateBars(rescued, plan.aggregateStep);
       else if (rescued.length) bars = rescued;
+      if (end && unit === "minutes" && bars.length && !historyPageReaches(bars[bars.length - 1]!.time, end)) {
+        bars = [];
+      }
     }
 
     if (!bars.length) {
@@ -1045,6 +1056,13 @@ export class GermanyMarketProvider implements MarketDataProvider {
       filtered = alignFxDailyBars(filtered, hour).filter((b) => b.time < before);
     }
     if (!filtered.length) return [];
+    if (
+      end &&
+      unit === "minutes" &&
+      !historyPageReaches(filtered[filtered.length - 1]!.time, end)
+    ) {
+      return [];
+    }
     return filtered.slice(-Math.max(range.countBack, 1));
   }
 

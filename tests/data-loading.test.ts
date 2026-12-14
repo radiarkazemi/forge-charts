@@ -12,6 +12,7 @@ import {
   clampMultiMonthRequest,
   firstHistoryPage,
   historyFetchLimit,
+  historyPageReaches,
   multiMonthViewport,
 } from "@/infrastructure/market-data/history-page";
 import {
@@ -170,6 +171,15 @@ describe("history page size", () => {
     expect(firstHistoryPage(12 * 30 * 86_400)).toBe(167);
     expect(historyFetchLimit(300, 14_400)).toBe(800);
     expect(historyFetchLimit(12, 3 * 30 * 86_400)).toBe(667);
+  });
+
+  it("drops an older page that stops a week before the candles already on the chart", () => {
+    const end = Date.parse("2026-12-13T21:23:00-05:00") / 1000;
+    const lastWeek = Date.parse("2026-12-04T16:59:00-05:00") / 1000;
+    const fridayClose = Date.parse("2026-12-11T16:59:00-05:00") / 1000;
+    expect(historyPageReaches(lastWeek, end)).toBe(false);
+    expect(historyPageReaches(fridayClose, end)).toBe(true);
+    expect(historyPageReaches(end - 60, end)).toBe(true);
   });
 
   it("asks a monthly chart for the whole broker series", () => {
