@@ -853,32 +853,15 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (traded >= GAP_RELOAD_SLOTS) break;
     }
     if (traded < GAP_RELOAD_SLOTS) return;
-    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-    const now = Date.now();
-    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
-    this.gapReloadAt.set(key, now);
-    globalThis.setTimeout(() => {
-      if (this.replayActive) return;
-      try {
-        resetCache?.();
-      } catch {
-        /* ignore */
-      }
-      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
-      for (const listener of this.gapListeners) {
-        try {
-          listener(gap);
-        } catch {
-          /* ignore */
-        }
-      }
-    }, GAP_RELOAD_DELAY_MS);
+    // Reloading the pane here refreshed the page and dropped the drawings.
+    void resolution;
+    void resetCache;
   }
 
   /**
    * A candle we already handed the library does not match the broker bar.
-   * The library cannot repaint anything behind the last candle, so the pane
-   * reloads history — the same correction a manual refresh does.
+   * The next live tick replaces it. Reloading the pane looked like a refresh
+   * and saved the chart before the drawings were back.
    */
   private requestResync(
     symbol: SymbolInfo,
@@ -886,26 +869,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     resetCache: (() => void) | undefined,
   ): void {
     if (this.replayActive || this.gapListeners.size === 0) return;
-    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-    const now = Date.now();
-    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
-    this.gapReloadAt.set(key, now);
-    globalThis.setTimeout(() => {
-      if (this.replayActive) return;
-      try {
-        resetCache?.();
-      } catch {
-        /* ignore */
-      }
-      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
-      for (const listener of this.gapListeners) {
-        try {
-          listener(gap);
-        } catch {
-          /* ignore */
-        }
-      }
-    }, GAP_RELOAD_DELAY_MS);
+    // The broker candle is already applied on the next tick. Reloading the
+    // whole chart made a glitch look like a page refresh.
+    void symbol;
+    void resolution;
+    void resetCache;
   }
 
   subscribeBars(

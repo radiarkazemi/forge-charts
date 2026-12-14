@@ -27,4 +27,26 @@ describe("pinSavedChartSymbol", () => {
     expect(sources[0]!.state.shortName).toBe("XAUUSD");
     expect(sources[1]!.state.symbol).toBe("FOREXCOM:US30");
   });
+
+  it("leaves a gold chart alone so its drawings stay attached", () => {
+    const pinned = pinSavedChartSymbol(
+      {
+        charts: [
+          {
+            panes: [
+              {
+                sources: [
+                  { type: "MainSeries", state: { symbol: "FOREXCOM:XAUUSD", shortName: "XAUUSD", interval: "15" } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      "XAUUSD",
+    ) as {
+      charts: Array<{ panes: Array<{ sources: Array<{ state: { symbol: string } }> }> }>;
+    };
+    expect(pinned.charts[0]!.panes[0]!.sources[0]!.state.symbol).toBe("FOREXCOM:XAUUSD");
+  });
 });

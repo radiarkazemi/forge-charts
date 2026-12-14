@@ -1,25 +1,10 @@
-import type { HistoryGap, IBasicDataFeed, IChartingLibraryWidget } from "@/infrastructure/tradingview";
+import type { IBasicDataFeed, IChartingLibraryWidget } from "@/infrastructure/tradingview";
 
-type GapSource = { onHistoryGap(listener: (gap: HistoryGap) => void): () => void };
-
-function hasGapSource(feed: IBasicDataFeed): feed is IBasicDataFeed & GapSource {
-  return typeof (feed as Partial<GapSource>).onHistoryGap === "function";
-}
-
-function sameTicker(a: string, b: string): boolean {
-  return a.trim().toUpperCase() === b.trim().toUpperCase();
-}
-
-/** Reload this pane's candles when its live stream skipped traded bars. */
-export function watchHistoryGaps(datafeed: IBasicDataFeed, widget: IChartingLibraryWidget): () => void {
-  if (!hasGapSource(datafeed)) return () => {};
-  return datafeed.onHistoryGap((gap) => {
-    try {
-      const chart = widget.activeChart();
-      if (!sameTicker(chart.symbol(), gap.ticker) || String(chart.resolution()) !== gap.resolution) return;
-      chart.resetData();
-    } catch {
-      /* widget torn down */
-    }
-  });
+/**
+ * A skipped candle used to reload the whole pane. That reload looked like a
+ * page refresh and ran while the drawings were not on the chart yet, so the
+ * next save stored the chart without them.
+ */
+export function watchHistoryGaps(_datafeed: IBasicDataFeed, _widget: IChartingLibraryWidget): () => void {
+  return () => {};
 }

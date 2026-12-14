@@ -333,16 +333,6 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         window.clearTimeout(readyTimer);
         controller.attach(widget);
         controller.restoreAutoScale();
-        try {
-          const openedSymbol = widget.activeChart().symbol();
-          const bare = (value: string) =>
-            (value.includes(":") ? value.slice(value.lastIndexOf(":") + 1) : value).trim().toUpperCase();
-          if (initial.symbol && bare(openedSymbol) !== bare(initial.symbol)) {
-            void widget.activeChart().setSymbol(initial.symbol);
-          }
-        } catch {
-          /* chart is still attaching */
-        }
         if (!savedState) {
           try {
             widget.applyOverrides(chartOverrides(initial.theme) ?? {});
