@@ -2,6 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
+import { chartPeriodOpen } from "@/infrastructure/market-data/calendar-bars";
 import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
@@ -132,7 +133,11 @@ export interface DataSourceInfo {
 
 function toTvBar(bar: Bar, stepSec = 300) {
   // Library crashes with RangeError: Invalid time value if `time` is NaN/non-finite.
-  const timeSec = Number(bar.time);
+  // Daily, weekly, and monthly broker bars are stamped at the New York session
+  // open (the evening before the trading day). The library reads that UTC date,
+  // so July's candle landed in June and every daily candle sat on the previous
+  // weekday. It wants 00:00 UTC of the trading day instead.
+  const timeSec = chartPeriodOpen(Number(bar.time), stepSec);
   if (!Number.isFinite(timeSec) || timeSec <= 0) {
     throw new Error(`Invalid bar time: ${String(bar.time)}`);
   }
@@ -158,6 +163,29 @@ function toTvBar(bar: Bar, stepSec = 300) {
     close: bar.close,
     volume,
   };
+}
+
+/** One library candle per trading day, week, or month. Intraday bars pass through. */
+function toTvBars(bars: readonly Bar[], stepSec: number) {
+  if (stepSec < 86_400) return bars.map((bar) => toTvBar(bar, stepSec));
+  const merged = new Map<number, Bar>();
+  for (const bar of bars) {
+    const time = chartPeriodOpen(bar.time, stepSec);
+    const prev = merged.get(time);
+    if (!prev) {
+      merged.set(time, { ...bar, time });
+      continue;
+    }
+    merged.set(time, {
+      time,
+      open: prev.open,
+      high: Math.max(prev.high, bar.high),
+      low: Math.min(prev.low, bar.low),
+      close: bar.close,
+      volume: prev.volume + bar.volume,
+    });
+  }
+  return [...merged.values()].sort((a, b) => a.time - b.time).map((bar) => toTvBar(bar, stepSec));
 }
 
 /** Charting Library timestamps are unix seconds; some builds send ms or 0. */
@@ -611,7 +639,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         ? this.packTseBars(symbol, String(resolution), collapsed, periodParams)
         : collapsed;
     if (ready.length === 0) return false;
-    onResult(ready.map((bar) => toTvBar(bar, barStep(resolution))), { noData: false });
+    onResult(toTvBars(ready, barStep(resolution)), { noData: false });
     return true;
   }
 
@@ -776,7 +804,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           this.seriesHead.set(tailKey, tail);
         }
       }
-      const tvBars = painted.map((bar) => toTvBar(bar, step));
+      const tvBars = toTvBars(painted, step);
       if (multiMonth) {
         this.monthPage.set(monthKey, painted);
         const tail = painted[painted.length - 1]!;
