@@ -23,6 +23,18 @@ SOCKET_URL = "wss://data.tradingview.com/socket.io/websocket?from=chart%2F&type=
 SOCKET_HEADERS = {"Origin": "https://www.tradingview.com", "User-Agent": "Mozilla/5.0"}
 PAGE = 5_000
 
+
+def history_page_done(gained: int, have: int, want: int, page: int) -> bool:
+    """True when another TradingView page will not add candles.
+
+    A monthly book is a few hundred bars. Asking for 2,000 and then paging
+    until the count is filled is what held a timeframe switch for a minute.
+    A page that comes back shorter than it was asked for is the start of the book.
+    """
+    if have <= 0 or have >= want:
+        return True
+    return gained < page
+
 # TradingView rejects these venues' CFD symbols. Same fallback the client uses.
 EXCHANGE_FALLBACK = {
     "FXCM": "FOREXCOM",
@@ -149,14 +161,15 @@ async def fetch_bars(
     before_t = float(before) if before else None
     cs = session_id("cs_")
     by_t: dict[float, list[float]] = {}
-    stagnant = 0
+    filled = 0
+    page = min(want, PAGE)
     async with session.ws_connect(SOCKET_URL, headers=SOCKET_HEADERS, timeout=10, heartbeat=None) as ws:
         await ws.send_str(frame("set_auth_token", ["unauthorized_user_token"]))
         await ws.send_str(frame("chart_create_session", [cs, ""]))
         await ws.send_str(
             frame("resolve_symbol", [cs, "sym", "=" + json.dumps({"symbol": symbol, "adjustment": "splits"})])
         )
-        await ws.send_str(frame("create_series", [cs, "s1", "s1", "sym", res, min(want, PAGE), ""]))
+        await ws.send_str(frame("create_series", [cs, "s1", "s1", "sym", res, page, ""]))
         end = time.monotonic() + deadline_sec
         while time.monotonic() < end:
             msg = await asyncio.wait_for(ws.receive(), timeout=max(1.0, end - time.monotonic()))
@@ -183,12 +196,13 @@ async def fetch_bars(
                             if len(v) >= 5:
                                 by_t[float(v[0])] = [float(x) for x in (v + [0.0])[:6]]
                 if kind == "series_completed":
+                    gained = len(by_t) - filled
+                    filled = len(by_t)
                     usable = [t for t in by_t if before_t is None or t < before_t]
-                    if len(usable) >= want or stagnant >= 2 or not by_t:
+                    if history_page_done(gained, len(usable), want, page):
                         return _finish(by_t, before_t, want)
-                    size = len(by_t)
-                    await ws.send_str(frame("request_more_data", [cs, "s1", PAGE]))
-                    stagnant = stagnant + 1 if len(by_t) == size else 0
+                    page = PAGE
+                    await ws.send_str(frame("request_more_data", [cs, "s1", page]))
     return _finish(by_t, before_t, want)
 
 

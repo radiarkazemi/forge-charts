@@ -208,7 +208,9 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
     const page = historyFetchLimit(range.countBack, intervalSeconds(interval));
     const count =
       unit === "months" ? MONTH_SERIES_BARS : Math.min(2_000, Math.max(page, 1) * Math.max(group, 1));
-    const deep = count > 800 || (range.to > 0 && range.to < Math.floor(Date.now() / 1000) - 3_600);
+    const deep =
+      unit !== "months" &&
+      (count > 800 || (range.to > 0 && range.to < Math.floor(Date.now() / 1000) - 3_600));
     const url = buildUrl(HISTORY_BASE, {
       symbol: tvSymbol,
       resolution: request,
@@ -221,9 +223,12 @@ export class TradingViewBrokerProvider implements MarketDataProvider {
       for (let attempt = 0; attempt <= TV_HISTORY_RETRIES; attempt += 1) {
         try {
           const json = await fetchJson<TvHistoryResponse>(url, {
-            timeoutMs: deep
-              ? DEEP_HISTORY_TIMEOUT_MS
-              : Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(page)),
+            timeoutMs:
+              unit === "months"
+                ? 8_000
+                : deep
+                  ? DEEP_HISTORY_TIMEOUT_MS
+                  : Math.min(REQUEST_TIMEOUT_MS, historyTimeoutMs(page)),
           });
           let bars = (json.bars ?? []).map(parseBar).filter((b): b is Bar => b !== null);
           if (group > 1) {
