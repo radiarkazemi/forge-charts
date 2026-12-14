@@ -7,7 +7,7 @@ import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructur
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
 import { adoptBrokerCandle, candleDrifted, canonicalizeBar, closedBookDrifted } from "@/infrastructure/market-data/session-bars";
-import { candlesLeavePriceGap } from "@/infrastructure/market-data/tick-shadow";
+import { candlesLeavePriceGap, closePriceGaps } from "@/infrastructure/market-data/tick-shadow";
 import {
   appendLive,
   emptyTseSeries,
@@ -937,8 +937,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const paintedByTime = new Map<number, Bar>();
     if (forming) paintedByTime.set(forming.time, forming);
     const wallBucket = () => liveBarOpen(symbol, resKey, brokerNowSec(), step);
-    const pushBar = (bar: Bar) => {
+    const pushBar = (raw: Bar) => {
       if (this.replayActive) return;
+      const prior = chartTime > 0 ? paintedByTime.get(chartTime) : undefined;
+      const bar =
+        prior && prior.time < raw.time ? (closePriceGaps([prior, raw], step)[1] ?? raw) : raw;
       // A 1m hole between wicks is not on the broker. Reload that page so the
       // broker candles replace the ones the live tape cut short.
       const seen = new Map(paintedByTime);

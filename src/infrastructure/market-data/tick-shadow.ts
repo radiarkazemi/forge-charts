@@ -111,3 +111,27 @@ export function candlesLeavePriceGap(prev: Pick<Bar, "time" | "high" | "low" | "
   const slack = Math.max(scale * 0.00005, 0.05);
   return next.low > prev.high + slack || prev.low > next.high + slack;
 }
+
+/**
+ * A session candle opens where the previous one closed. A broker minute that
+ * skipped that print draws a hole the other books do not have. The next
+ * candle takes the previous close as its open and keeps the prices it did
+ * print. The weekend and the New York break are more than three bars apart,
+ * so those stay empty. No candle is added.
+ */
+export function closePriceGaps(bars: readonly Bar[], stepSec: number): Bar[] {
+  if (bars.length < 2 || !(stepSec >= 60 && stepSec <= 3_600)) {
+    return bars.map((bar) => ({ ...bar }));
+  }
+  const out = bars.map((bar) => ({ ...bar }));
+  for (let i = 1; i < out.length; i += 1) {
+    const prev = out[i - 1]!;
+    const next = out[i]!;
+    if (!candlesLeavePriceGap(prev, next, stepSec)) continue;
+    const open = prev.close;
+    next.open = open;
+    next.high = Math.max(next.high, open);
+    next.low = Math.min(next.low, open);
+  }
+  return out;
+}
