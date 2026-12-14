@@ -17,6 +17,11 @@ class HistoryPageDoneTest(unittest.TestCase):
     def test_empty_page_stops(self) -> None:
         self.assertTrue(history_page_done(0, 0, 2_000, 2_000))
 
+    def test_full_page_newer_than_the_cutoff_keeps_reading(self) -> None:
+        # The latest 15m page can sit entirely after `before`. Older candles
+        # are on the next page. Stopping here returned an empty book.
+        self.assertFalse(history_page_done(5_000, 0, 420, 5_000))
+
 
 if __name__ == "__main__":
     unittest.main()

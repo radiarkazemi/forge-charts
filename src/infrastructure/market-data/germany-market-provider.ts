@@ -303,7 +303,10 @@ function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo): boolean {
 function priceMatchesBook(price: number, anchor: number): boolean {
   // No book yet: do not open the candle at whatever arrived first.
   if (!Number.isFinite(anchor) || anchor <= 0) return false;
-  return Math.abs(price - anchor) <= 30;
+  // Gold can move more than $30 between quotes on the way through a spike.
+  // A print from another market still sits further out and is dropped.
+  const room = Math.max(30, Math.abs(anchor) * 0.02);
+  return Math.abs(price - anchor) <= room;
 }
 
 function alignTime(tsSec: number, step: number): number {
@@ -996,7 +999,9 @@ export class GermanyMarketProvider implements MarketDataProvider {
         // Mongo keeps a full page of copied closes. The chart draws that as a
         // dashed line. The price API has the real candles, so use that page.
         const fill = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
-        if (fill.length) bars = fill;
+        // A stale stand-in (the Iran store stuck on an older week) must not
+        // become the 15m series. The broker book below still has the spike.
+        if (fill.length && !barsAreStale(fill, symbol)) bars = fill;
       } else if (!bars.length) {
         bars = await this.fetchOhlcBars(route, interval, germanyLimit, historyWait, end).catch(() => [] as Bar[]);
       }

@@ -140,6 +140,24 @@ export function adoptBrokerCandle(live: Bar, broker: Bar): Bar {
   };
 }
 
+/**
+ * A closed candle on the chart is missing the broker high or low.
+ * The live tape can clip a sweep; the history reload puts that wick back.
+ * The forming bar is `wall` and is left to the live quote.
+ */
+export function closedBookDrifted(
+  painted: ReadonlyMap<number, Bar>,
+  fresh: readonly Bar[],
+  wall: number,
+): boolean {
+  for (const bar of fresh) {
+    if (!(bar.time < wall) || !(bar.high > bar.low)) continue;
+    const prev = painted.get(bar.time);
+    if (prev && candleDrifted(prev, bar)) return true;
+  }
+  return false;
+}
+
 /** A closed candle we painted is not the broker candle. Gold tolerates about a dollar. */
 export function candleDrifted(painted: Bar, broker: Bar): boolean {
   const scale = Math.max(Math.abs(broker.close), Math.abs(painted.close), 1);
