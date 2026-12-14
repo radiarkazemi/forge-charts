@@ -303,15 +303,14 @@ export function mergeAccountLayout(
   const chosenChart = chosen
     ? charts.find((item) => String(item.id) === String(chosen.id) || item.name === chosen.name)
     : undefined;
-  const savedLayers = asRecord((chosenChart as { forgeLayout?: unknown } | undefined)?.forgeLayout);
   const merged = sanitizeSettings({
     ...base,
-    chartLayout: savedLayers?.chartLayout ?? layoutSide.chartLayout,
+    chartLayout: layoutSide.chartLayout,
     // The chart file keeps the symbols from the last explicit save. The live
     // settings are what the user is looking at. Restoring the file on every
     // sync made the open chart jump to those other symbols.
     paneSymbols: layoutSide.paneSymbols,
-    layoutSync: savedLayers?.layoutSync ?? layoutSide.layoutSync,
+    layoutSync: layoutSide.layoutSync,
     watchlist: unionWatchlist(localSettings.watchlist, remoteSettings.watchlist),
   });
   storage.set("forge.settings.v1", merged);
@@ -319,18 +318,19 @@ export function mergeAccountLayout(
   const localStamp = readLayoutStamp(storage.get(LAYOUT_STAMP_KEY, 0));
   if (remoteStamp > localStamp) storage.set(LAYOUT_STAMP_KEY, remoteStamp);
 
-  const remoteLayoutWins = layoutSide === remoteSettings && remoteSettings !== localSettings;
   for (const key of PANE_AUTOSAVE_KEYS) {
     const remotePane = remoteKeys[key];
     if (remotePane === undefined) continue;
-    if (!(remoteLayoutWins || storage.get(key, undefined) === undefined)) continue;
+    // A chart this browser already has stays. Copying the saved file over it
+    // put US30 back on a window that was showing gold.
+    if (storage.get(key, undefined) !== undefined) continue;
     const pane =
       remotePane && typeof remotePane === "object" ? (packSavedChartState(remotePane) ?? remotePane) : remotePane;
     storage.set(key, pane);
   }
 
   const currentChanged = !previous || !chosen || String(previous.id) !== String(chosen.id) || previous.name !== chosen.name;
-  if (currentChanged && chosen) {
+  if (currentChanged && chosen && storage.get("forge.tv.autosave.v3", undefined) === undefined) {
     const body = packSavedChartState(parseChartBody(chartContent(chosenChart)) ?? undefined);
     if (body) {
       storage.set("forge.tv.autosave.v3", body);

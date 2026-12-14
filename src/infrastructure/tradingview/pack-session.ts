@@ -110,6 +110,39 @@ export function packLibrarySessionJson(json: string): string {
   }
 }
 
+/**
+ * The library paints `saved_data` and ignores the symbol we pass in.
+ * A chart file saved on US30 was opening again after every reload, on top of gold.
+ * The main series follows the symbol this chart is actually on.
+ */
+export function pinSavedChartSymbol(saved: object, symbol: string): object {
+  const full = symbol.trim();
+  if (!full) return saved;
+  const bare = full.includes(":") ? full.slice(full.lastIndexOf(":") + 1) : full;
+  let copy: object;
+  try {
+    copy = JSON.parse(JSON.stringify(saved)) as object;
+  } catch {
+    return saved;
+  }
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    if (record.type === "MainSeries" && record.state && typeof record.state === "object") {
+      const state = record.state as Record<string, unknown>;
+      state.symbol = full;
+      if (typeof state.shortName === "string") state.shortName = bare;
+    }
+    for (const value of Object.values(record)) walk(value);
+  };
+  walk(copy);
+  return copy;
+}
+
 export function packSavedChartState(saved: object | undefined): object | undefined {
   if (!saved) return saved;
   try {

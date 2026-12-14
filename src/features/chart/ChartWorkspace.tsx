@@ -114,10 +114,14 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
   const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   useEffect(() => {
-    const onSettings = () => {
+    const onSettings = (event: Event) => {
+      const keep = (event as CustomEvent<{ keepChart?: boolean }>).detail?.keepChart === true;
+      // A background sync reloads the saved file. That file still has US30,
+      // and rebuilding the chart from it looked like a page refresh.
+      if (keep) settings.keepOpenChart();
       const before = settings.settings.get().chartLayout;
       settings.reload();
-      if (settings.settings.get().chartLayout !== before) setSettingsEpoch((epoch) => epoch + 1);
+      if (!keep && settings.settings.get().chartLayout !== before) setSettingsEpoch((epoch) => epoch + 1);
     };
     window.addEventListener(SETTINGS_UPDATED_EVENT, onSettings);
     return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, onSettings);
