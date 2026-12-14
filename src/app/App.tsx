@@ -185,7 +185,9 @@ export function App() {
         const result = await pullProfileIfNewer(current.storage, creds);
         if (!result.appliedRemote || servicesRef.current !== current) return;
         // Settings need a fresh chart. Drawings can be painted onto the one already open.
-        if (result.settingsChanged) window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT));
+        if (result.settingsChanged) {
+          window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: { keepChart: true } }));
+        }
         else if (result.drawingsChanged) window.dispatchEvent(new CustomEvent(DRAWINGS_UPDATED_EVENT));
       } catch {
         /* offline */

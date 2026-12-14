@@ -110,6 +110,51 @@ export function packLibrarySessionJson(json: string): string {
   }
 }
 
+/**
+ * The library paints `saved_data` and ignores the symbol we pass in.
+ * A chart file saved on US30 was opening again after every reload, on top of gold.
+ * The main series follows the symbol this chart is actually on.
+ */
+function bareTicker(symbol: string): string {
+  const full = symbol.trim().toUpperCase();
+  const bare = full.includes(":") ? full.slice(full.lastIndexOf(":") + 1) : full;
+  return bare.replace(/[^A-Z0-9!]/g, "");
+}
+
+export function pinSavedChartSymbol(saved: object, symbol: string): object {
+  const wanted = symbol.trim();
+  const wantedBare = bareTicker(wanted);
+  if (!wantedBare) return saved;
+  let copy: object;
+  try {
+    copy = JSON.parse(JSON.stringify(saved)) as object;
+  } catch {
+    return saved;
+  }
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    if (record.type === "MainSeries" && record.state && typeof record.state === "object") {
+      const state = record.state as Record<string, unknown>;
+      const current = typeof state.symbol === "string" ? state.symbol : "";
+      // Same market: leave the saved symbol alone. Rewriting FOREXCOM:XAUUSD
+      // to XAUUSD made the chart load without the drawings stored for it.
+      if (current && bareTicker(current) === wantedBare) return;
+      const exchange = current.includes(":") ? current.slice(0, current.indexOf(":")) : "";
+      const next = wanted.includes(":") ? wanted : exchange ? `${exchange}:${wantedBare}` : wantedBare;
+      state.symbol = next;
+      if (typeof state.shortName === "string") state.shortName = wantedBare;
+    }
+    for (const value of Object.values(record)) walk(value);
+  };
+  walk(copy);
+  return copy;
+}
+
 export function packSavedChartState(saved: object | undefined): object | undefined {
   if (!saved) return saved;
   try {

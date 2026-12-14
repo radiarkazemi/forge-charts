@@ -114,10 +114,14 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
   const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   useEffect(() => {
-    const onSettings = () => {
+    const onSettings = (event: Event) => {
+      const keep = (event as CustomEvent<{ keepChart?: boolean }>).detail?.keepChart === true;
+      // A background sync reloads the saved file. That file still has US30,
+      // and rebuilding the chart from it looked like a page refresh.
+      if (keep) settings.keepOpenChart();
       const before = settings.settings.get().chartLayout;
       settings.reload();
-      if (settings.settings.get().chartLayout !== before) setSettingsEpoch((epoch) => epoch + 1);
+      if (!keep && settings.settings.get().chartLayout !== before) setSettingsEpoch((epoch) => epoch + 1);
     };
     window.addEventListener(SETTINGS_UPDATED_EVENT, onSettings);
     return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, onSettings);
@@ -152,8 +156,8 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
     });
   }, [layoutSync]);
 
-  // Symbol sync ON + multipane: push primary ticker to every pane so a stale
-  // NAS100 header / XAUUSD left pane cannot diverge after layout reload.
+  // A real change of the primary symbol is mirrored when symbol sync is on.
+  // The panes keep the symbols they already have.
   useEffect(() => {
     if (!multi || layoutSync?.symbol === false) return;
     const timers = [400, 1200].map((ms) =>
@@ -164,10 +168,9 @@ export function ChartWorkspace({ onCreateAlert, onOpenProfile }: ChartWorkspaceP
           settings.settings.get().lastSymbol ||
           "XAUUSD";
         if (!ticker) return;
+        // Only a real symbol change is mirrored. Writing the primary ticker
+        // onto every pane here pulled the other windows off their own symbols.
         layoutSyncBus.notifySymbol(0, ticker);
-        for (let i = 0; i < grid.count; i += 1) {
-          settings.setPaneSymbol(i, ticker);
-        }
       }, ms),
     );
     return () => {

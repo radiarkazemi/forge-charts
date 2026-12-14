@@ -11,7 +11,7 @@ import {
 import { mergeSessionBars } from "./session-fill";
 import { aggregateMonthBars } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
-import { adoptBrokerCandle } from "./session-bars";
+import { adoptBrokerCandle, markBrokerClose } from "./session-bars";
 import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
 import { brokerClockReady, brokerNowSec, noteBrokerTime } from "./broker-clock";
 import { aggregateSessionBars, alignSessionBarTime, brokerIntradayOpenHour, intradaySessionOpenHour } from "./broker-session";
@@ -1271,7 +1271,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         // A just-closed bar still has to be delivered. Dropping it left the
         // tick-built candle on screen until a refresh.
         if (aligned.time < wallBucket) {
-          if (wallBucket - aligned.time <= step && aligned.high > aligned.low) emit(aligned);
+          if (wallBucket - aligned.time <= step && aligned.high > aligned.low) emit(markBrokerClose(aligned));
           return;
         }
         const sharedTick = marketTickLatest.get(channel);

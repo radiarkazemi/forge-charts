@@ -15,5 +15,5 @@ export {
   stylesEqual,
   writeDrawingStyle,
 } from "./drawing-styles";
-export { packLibrarySessionJson, packSavedChartState } from "./pack-session";
+export { packLibrarySessionJson, packSavedChartState, pinSavedChartSymbol } from "./pack-session";
 export type { WidgetConstructor } from "./library-loader";

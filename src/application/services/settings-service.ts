@@ -301,6 +301,8 @@ export function activeProfile(settings: Settings): UserProfile {
 /** User preferences persisted across sessions. */
 export class SettingsService {
   readonly settings: Store<Settings>;
+  /** One-shot: the next reload keeps the symbol and layout already on screen. */
+  private retainOpenChart = false;
 
   constructor(private readonly storage: KeyValueStorage) {
     const persisted = storage.get<unknown>(STORAGE_KEY, DEFAULT_SETTINGS);
@@ -309,10 +311,39 @@ export class SettingsService {
     this.settings.set(sanitized);
   }
 
+  /**
+   * The next reload is a background account sync.
+   * It must not replace the symbol on the open chart (gold was jumping back to US30).
+   */
+  keepOpenChart(): void {
+    this.retainOpenChart = true;
+  }
+
   /** Read the account copy after another computer's layout arrived. */
   reload(): void {
-    const next = sanitizeSettings(this.storage.get<unknown>(STORAGE_KEY, DEFAULT_SETTINGS));
-    if (JSON.stringify(this.settings.get()) === JSON.stringify(next)) return;
+    const retain = this.retainOpenChart;
+    this.retainOpenChart = false;
+    const stored = sanitizeSettings(this.storage.get<unknown>(STORAGE_KEY, DEFAULT_SETTINGS));
+    const current = this.settings.get();
+    const next = retain
+      ? {
+          ...stored,
+          chartLayout: current.chartLayout,
+          paneSymbols: current.paneSymbols,
+          lastSymbol: current.lastSymbol,
+          lastInterval: current.lastInterval,
+        }
+      : stored;
+    if (
+      retain &&
+      (stored.chartLayout !== current.chartLayout ||
+        stored.lastSymbol !== current.lastSymbol ||
+        stored.lastInterval !== current.lastInterval ||
+        JSON.stringify(stored.paneSymbols) !== JSON.stringify(current.paneSymbols))
+    ) {
+      this.storage.set(STORAGE_KEY, next);
+    }
+    if (JSON.stringify(current) === JSON.stringify(next)) return;
     this.settings.set(next);
   }
 

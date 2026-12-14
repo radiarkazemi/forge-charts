@@ -660,8 +660,6 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     const touched = new Set<string>(bySymbol.keys());
     const currentSymbol = drawingSymbolKey(state.symbol);
     if (currentSymbol) touched.add(currentSymbol);
-    const removedSources: Array<[string, null]> = [];
-    const removedGroups: Array<[string, null]> = [];
     for (const symbol of touched) {
       const key = symbolBucket(symbol);
       const existing = all[key];
@@ -674,7 +672,6 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       // already goes through forgetLineTool.
       if (incomingLive === 0 && storedLive > 0) continue;
       const sourceIds = new Set((incoming.sources ?? []).map(([id]) => id));
-      const groupIds = new Set((incoming.groups ?? []).map(([id]) => id));
       const kept = new Map(existing?.sources ?? []);
       const sources: Array<[string, unknown]> = [];
       for (const [id, value] of incoming.sources ?? []) {
@@ -684,27 +681,24 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
         }
         sources.push([id, value ?? null]);
       }
+      // A history reload and a symbol restore both read the chart before every
+      // line is back. Anything missing from that read is still on the symbol.
+      // A real delete is recorded by forgetLineTool.
       for (const [id, value] of existing?.sources ?? []) {
         if (sourceIds.has(id)) continue;
-        const toolSymbol =
-          value && typeof value === "object" && "symbol" in value
-            ? drawingSymbolKey((value as { symbol?: string }).symbol)
-            : "";
-        if (toolSymbol && !drawingSymbolsMatch(toolSymbol, symbol)) continue;
-        sources.push([id, null]);
-        removedSources.push([id, null]);
+        sources.push([id, value]);
       }
+      const groupIds = new Set((incoming.groups ?? []).map(([id]) => id));
       const groups = [...(incoming.groups ?? [])];
-      for (const [id] of existing?.groups ?? []) {
+      for (const [id, value] of existing?.groups ?? []) {
         if (groupIds.has(id)) continue;
-        groups.push([id, null]);
-        removedGroups.push([id, null]);
+        groups.push([id, value]);
       }
       all[key] = { sources, groups, symbol: incoming.symbol || existing?.symbol || symbol };
     }
     const delta: SerializedLineTools = {
-      sources: [...(serialized.sources ?? []), ...removedSources],
-      groups: [...(serialized.groups ?? []), ...removedGroups],
+      sources: serialized.sources ?? [],
+      groups: serialized.groups ?? [],
       symbol: state.symbol,
     };
     this.storage.set(KEYS.lineTools, refreshLayoutSnapshots(all, delta));

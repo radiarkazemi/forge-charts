@@ -14,6 +14,7 @@ import {
   libraryChartState,
   LocalSaveLoadAdapter,
   packSavedChartState,
+  pinSavedChartSymbol,
   type ISettingsAdapter,
   type WidgetConstructor,
 } from "@/infrastructure/tradingview";
@@ -288,6 +289,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       if (isPrimary) {
         (saveLoadAdapter as LocalSaveLoadAdapter).setDefaultLayoutName(getProfile().displayName?.trim() || "Layout");
       }
+      const opened = isPrimary && savedState && initial.symbol
+        ? pinSavedChartSymbol(packSavedChartState(savedState) ?? savedState, initial.symbol)
+        : savedState;
       widget = new Widget(
         buildWidgetOptions({
           container,
@@ -297,7 +301,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           symbol: initial.symbol,
           interval: initial.interval,
           theme: initial.theme,
-          savedState: isPrimary ? savedState : undefined,
+          savedState: isPrimary ? opened : undefined,
           isMobile,
           secondaryPane: !isPrimary,
           hideHeader,

@@ -6,7 +6,14 @@ import { chartPeriodOpen } from "@/infrastructure/market-data/calendar-bars";
 import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
 import { alignSessionBarTime, intradaySessionOpenHour } from "@/infrastructure/market-data/broker-session";
-import { adoptBrokerCandle, candleDrifted, canonicalizeBar, closedBookDrifted } from "@/infrastructure/market-data/session-bars";
+import {
+  adoptBrokerCandle,
+  candleDrifted,
+  canonicalizeBar,
+  closedBookDrifted,
+  isBrokerClose,
+  releaseAfterClose,
+} from "@/infrastructure/market-data/session-bars";
 import { candlesLeavePriceGap, closePriceGaps } from "@/infrastructure/market-data/tick-shadow";
 import {
   appendLive,
@@ -853,32 +860,15 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (traded >= GAP_RELOAD_SLOTS) break;
     }
     if (traded < GAP_RELOAD_SLOTS) return;
-    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-    const now = Date.now();
-    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
-    this.gapReloadAt.set(key, now);
-    globalThis.setTimeout(() => {
-      if (this.replayActive) return;
-      try {
-        resetCache?.();
-      } catch {
-        /* ignore */
-      }
-      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
-      for (const listener of this.gapListeners) {
-        try {
-          listener(gap);
-        } catch {
-          /* ignore */
-        }
-      }
-    }, GAP_RELOAD_DELAY_MS);
+    // Reloading the pane here refreshed the page and dropped the drawings.
+    void resolution;
+    void resetCache;
   }
 
   /**
    * A candle we already handed the library does not match the broker bar.
-   * The library cannot repaint anything behind the last candle, so the pane
-   * reloads history — the same correction a manual refresh does.
+   * The next live tick replaces it. Reloading the pane looked like a refresh
+   * and saved the chart before the drawings were back.
    */
   private requestResync(
     symbol: SymbolInfo,
@@ -886,26 +876,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     resetCache: (() => void) | undefined,
   ): void {
     if (this.replayActive || this.gapListeners.size === 0) return;
-    const key = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-    const now = Date.now();
-    if (now - (this.gapReloadAt.get(key) ?? 0) < GAP_RELOAD_COOLDOWN_MS) return;
-    this.gapReloadAt.set(key, now);
-    globalThis.setTimeout(() => {
-      if (this.replayActive) return;
-      try {
-        resetCache?.();
-      } catch {
-        /* ignore */
-      }
-      const gap: HistoryGap = { ticker: `${symbol.exchange}:${symbol.ticker}`, resolution };
-      for (const listener of this.gapListeners) {
-        try {
-          listener(gap);
-        } catch {
-          /* ignore */
-        }
-      }
-    }, GAP_RELOAD_DELAY_MS);
+    // The broker candle is already applied on the next tick. Reloading the
+    // whole chart made a glitch look like a page refresh.
+    void symbol;
+    void resolution;
+    void resetCache;
   }
 
   subscribeBars(
@@ -937,6 +912,38 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const paintedByTime = new Map<number, Bar>();
     if (forming) paintedByTime.set(forming.time, forming);
     const wallBucket = () => liveBarOpen(symbol, resKey, brokerNowSec(), step);
+    // The next candle waits here until the broker bar for the one that just
+    // closed has updated the right edge. Sending the new time first freezes
+    // the wrong wick on the closed candle.
+    let pendingNext: Bar | null = null;
+    let sealTimer = 0;
+    const clearSeal = () => {
+      if (sealTimer) {
+        globalThis.clearTimeout(sealTimer);
+        sealTimer = 0;
+      }
+    };
+    const holdNext = (next: Bar) => {
+      if (pendingNext && pendingNext.time === next.time) {
+        pendingNext = {
+          time: next.time,
+          open: pendingNext.open,
+          high: Math.max(pendingNext.high, next.high),
+          low: Math.min(pendingNext.low, next.low),
+          close: next.close,
+          volume: Math.max(pendingNext.volume, next.volume),
+        };
+      } else {
+        pendingNext = next;
+      }
+      if (sealTimer) return;
+      sealTimer = globalThis.setTimeout(() => {
+        sealTimer = 0;
+        const held = pendingNext;
+        pendingNext = null;
+        if (held) pushBar(held);
+      }, 1_200);
+    };
     const pushBar = (raw: Bar) => {
       if (this.replayActive) return;
       const prior = chartTime > 0 ? paintedByTime.get(chartTime) : undefined;
@@ -953,9 +960,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           break;
         }
       }
-      // The library drops a bar older than the one it already cached, then
-      // keeps that close forever. Never hand it an earlier timestamp.
-      const safe = lastSent > 0 && bar.time < lastSent ? { ...bar, time: lastSent } : bar;
+      // The library drops a bar older than the one it already cached.
+      // Moving that candle onto the live timestamp painted the closed wick
+      // on the candle that is still forming.
+      if (lastSent > 0 && bar.time < lastSent) return;
+      const safe = bar;
       try {
         const canonical = canonicalizeBar(symbol, resolution, safe);
         const packed =
@@ -980,6 +989,24 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (multiMonth && (this.seriesTail.get(tailKey) ?? 0) <= 0) return;
       const price = bar.close;
       if (!Number.isFinite(price)) return;
+      // The candle on the right edge is still the one that just closed.
+      // Write the broker OHLC onto it, then let the next candle start.
+      if (
+        !daily &&
+        isBrokerClose(bar) &&
+        bar.high > bar.low &&
+        chartTime > 0 &&
+        bar.time === chartTime
+      ) {
+        const painted = paintedByTime.get(chartTime);
+        const sealed = painted ? adoptBrokerCandle({ ...painted, close: bar.close }, bar) : bar;
+        for (const piece of releaseAfterClose(chartTime, { ...sealed, time: chartTime }, pendingNext)) {
+          pushBar(piece);
+        }
+        pendingNext = null;
+        clearSeal();
+        return;
+      }
       // A broker bar for a candle we already closed. If that candle does not
       // match, reload history. Do not paint its close onto the candle that is
       // forming now — that pinned the live price back to the old wick.
@@ -1085,6 +1112,17 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           guard += 1;
         }
       }
+      if (
+        !daily &&
+        !multiMonth &&
+        step >= 60 &&
+        chartTime > 0 &&
+        forming.time > chartTime &&
+        forming.time - chartTime <= step * 2
+      ) {
+        holdNext(forming);
+        return;
+      }
       pushBar(forming);
     });
 
@@ -1106,6 +1144,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.subscriptions.set(listenerGuid, () => {
       auditStopped = true;
       globalThis.clearTimeout(auditTimer);
+      clearSeal();
+      pendingNext = null;
       unsubscribe();
       this.barSubs.delete(listenerGuid);
     });

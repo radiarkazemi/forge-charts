@@ -432,7 +432,7 @@ export function createProfileSyncPusher(storage: KeyValueStorage): {
         if (packed === lastSent && !remote) return;
         if (absorbed.settingsChanged) {
           holdProfilePersist();
-          window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT));
+          window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: { keepChart: true } }));
         } else if (absorbed.drawingsChanged) {
           window.dispatchEvent(new CustomEvent(DRAWINGS_UPDATED_EVENT));
         }
@@ -447,7 +447,9 @@ export function createProfileSyncPusher(storage: KeyValueStorage): {
           touchLocalStamp(storage, again.ok ? again.updatedAt : result.conflict.updatedAt);
           const after = JSON.stringify(storage.get("forge.tv.lineTools", null));
           const settingsChanged = beforeSettings !== stableSettings(readUserSettings(storage));
-          if (settingsChanged) window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT));
+          if (settingsChanged) {
+            window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: { keepChart: true } }));
+          }
           else if (before !== after) window.dispatchEvent(new CustomEvent(DRAWINGS_UPDATED_EVENT));
         } else if (result.ok) {
           touchLocalStamp(storage, result.updatedAt);
