@@ -11,6 +11,7 @@ import {
   mergeLineToolStores,
 } from "@/infrastructure/tradingview/local-save-load-adapter";
 import { mergeDrawingStyles } from "@/infrastructure/tradingview/drawing-styles";
+import { mergeToolStyles } from "@/infrastructure/tradingview/tool-styles";
 import { packSavedChartState } from "@/infrastructure/tradingview/pack-session";
 import {
   USER_SETTINGS_KEY,
@@ -42,6 +43,7 @@ export const PROFILE_BLOB_KEYS = [
   "forge.tv.chartTemplates",
   "forge.tv.lineTools",
   "forge.tv.drawingStyles.v1",
+  "forge.tv.toolStyles.v1",
   USER_SETTINGS_KEY,
   USER_SETTINGS_META_KEY,
   // Own-account safety PII only — scoped storage + syncKey gate keep it private.
@@ -375,6 +377,10 @@ export function applyProfilePayload(
       }
       if (key === "forge.tv.drawingStyles.v1") {
         storage.set(key, mergeDrawingStyles(storage.get(key, {}), value));
+        continue;
+      }
+      if (key === "forge.tv.toolStyles.v1") {
+        storage.set(key, mergeToolStyles(storage.get(key, {}), value));
         continue;
       }
       storage.set(key, value);
