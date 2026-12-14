@@ -94,6 +94,16 @@ export function historyFetchLimit(countBack: number | undefined, stepSec = 60): 
   return Math.min(want, SCROLL_HISTORY_PAGE);
 }
 
+/**
+ * An older page has to end at the cutoff the chart already has.
+ * Friday's close before Sunday's open is about two days. A page that
+ * stops a week earlier is another book, and drawing it leaves a hole.
+ */
+export function historyPageReaches(lastBarSec: number, endSec: number): boolean {
+  if (!Number.isFinite(lastBarSec) || !Number.isFinite(endSec) || endSec <= 0) return true;
+  return endSec - lastBarSec <= 4 * 24 * 3_600;
+}
+
 export function historyTimeoutMs(limit: number): number {
   // The product history route is down, so the first paint waits on `/ohlc/`.
   // A 2.5s cutoff returned an empty chart before Yahoo or Binance answered.
