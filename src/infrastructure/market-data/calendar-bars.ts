@@ -1,5 +1,62 @@
 import type { Bar } from "@/domain";
 
+const DAY = 86_400;
+const WEEK = 604_800;
+const MONTH = 2_592_000;
+
+/**
+ * New York calendar date of a session stamp.
+ * A bar at or after 17:00 New York belongs to the next date: Sunday 18:00
+ * is Monday's gold session, and Sunday 17:00 is Monday's FX session.
+ * A bar already at 00:00 UTC stays on that UTC date, because midnight UTC
+ * is the previous evening in New York and the next date is the same day.
+ */
+function tradingDayStart(timeSec: number): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(timeSec * 1000));
+  const pick = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  let hour = pick("hour");
+  if (hour === 24) hour = 0;
+  let year = pick("year");
+  let month = pick("month");
+  let day = pick("day");
+  if (hour >= 17) {
+    const next = new Date(Date.UTC(year, month - 1, day) + DAY * 1000);
+    year = next.getUTCFullYear();
+    month = next.getUTCMonth() + 1;
+    day = next.getUTCDate();
+  }
+  return Math.floor(Date.UTC(year, month - 1, day) / 1000);
+}
+
+/**
+ * Time the charting library expects for a daily, weekly, or monthly bar:
+ * 00:00 UTC of the trading day, the Monday of that week, or the first of
+ * that month. Intraday stamps are unchanged. Session-open stamps (17:00 or
+ * 18:00 New York) move onto the trading day they open, so a July candle
+ * stamped June 30 does not leave July empty.
+ */
+export function chartPeriodOpen(timeSec: number, stepSec: number): number {
+  if (!Number.isFinite(timeSec) || !(stepSec >= DAY)) return timeSec;
+  const day = tradingDayStart(timeSec);
+  if (stepSec < WEEK) return day;
+  if (stepSec < MONTH) {
+    const weekday = new Date(day * 1000).getUTCDay();
+    const back = (weekday + 6) % 7;
+    return day - back * DAY;
+  }
+  const span = Math.max(1, Math.round(stepSec / MONTH));
+  const date = new Date(day * 1000);
+  const startMonth = Math.floor(date.getUTCMonth() / span) * span;
+  return Math.floor(Date.UTC(date.getUTCFullYear(), startMonth, 1) / 1000);
+}
+
 /**
  * First UTC instant of the calendar bucket that contains `timeSec`.
  * 3 months → Jan/Apr/Jul/Oct. 6 months → Jan/Jul. 12 months → 1 January.
@@ -20,7 +77,7 @@ export function aggregateMonthBars(bars: readonly Bar[], months: number): Bar[] 
   let bucket = -1;
   for (const bar of sorted) {
     if (!Number.isFinite(bar.time)) continue;
-    const start = alignMonthBar(bar.time, months);
+    const start = alignMonthBar(chartPeriodOpen(bar.time, MONTH), months);
     if (!cur || start !== bucket) {
       if (cur) out.push(cur);
       bucket = start;
