@@ -102,6 +102,31 @@ export function keepSessionOpen(currentOpen: number, incomingOpen: number, high:
   return Number.isFinite(currentOpen) && currentOpen > 0 ? currentOpen : incomingOpen;
 }
 
+const brokerCloses = new WeakSet<Bar>();
+
+/** The server candle for a period that just ended. The live tick is not this. */
+export function markBrokerClose(bar: Bar): Bar {
+  brokerCloses.add(bar);
+  return bar;
+}
+
+export function isBrokerClose(bar: Bar): boolean {
+  return brokerCloses.has(bar);
+}
+
+/**
+ * The library only rewrites the candle on the right edge. Send the broker
+ * close at that candle's own time, then the new candle. An older time is
+ * never moved onto the live candle.
+ */
+export function releaseAfterClose(lastTime: number, sealed: Bar, next: Bar | null): Bar[] {
+  const out: Bar[] = [];
+  if (sealed.high > sealed.low && (lastTime === 0 || sealed.time === lastTime)) out.push(sealed);
+  const floor = out[out.length - 1]?.time ?? lastTime;
+  if (next && next.time >= floor && next.time !== sealed.time) out.push(next);
+  return out;
+}
+
 /**
  * A fast swing can print a tick the broker never kept. That wick used to stay
  * until a refresh reloaded history. The broker candle replaces it, and the

@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
+import { isBrokerClose, markBrokerClose, releaseAfterClose } from "../src/infrastructure/market-data/session-bars";
 import { pinSavedChartSymbol } from "../src/infrastructure/tradingview/pack-session";
+
+describe("releaseAfterClose", () => {
+  it("updates the closed candle before the next one starts", () => {
+    const closed = markBrokerClose({
+      time: 100,
+      open: 10,
+      high: 14,
+      low: 9,
+      close: 11,
+      volume: 3,
+    });
+    expect(isBrokerClose(closed)).toBe(true);
+    const next = { time: 160, open: 11, high: 12, low: 10, close: 12, volume: 1 };
+    expect(releaseAfterClose(100, closed, next).map((bar) => bar.time)).toEqual([100, 160]);
+  });
+
+  it("does not move a closed candle onto the live one", () => {
+    const closed = { time: 100, open: 10, high: 14, low: 9, close: 11, volume: 1 };
+    const next = { time: 160, open: 11, high: 12, low: 10, close: 12, volume: 1 };
+    expect(releaseAfterClose(160, closed, next).map((bar) => bar.time)).toEqual([160]);
+  });
+});
 
 describe("pinSavedChartSymbol", () => {
   it("keeps the open symbol when a saved chart still says US30", () => {
