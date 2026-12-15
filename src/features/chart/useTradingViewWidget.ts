@@ -125,6 +125,8 @@ export interface TradingViewWidgetDeps {
 
 /** Bump when autosave recovery needs a clean slate for all browsers. */
 const AUTOSAVE_KEY = "forge.tv.autosave.v3";
+/** Save, and turning Autosave on, asks every layer to write the drawings it has. */
+const FLUSH_LAYER_DRAWINGS_EVENT = "forge:flush-layer-drawings";
 const LEGACY_AUTOSAVE_KEYS = [
   "forge.tv.autosave.v2",
   "forge.tv.autosave",
@@ -686,7 +688,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const drawn = widget.activeChart().getLineToolsState();
               if (!drawn?.sources) return;
               stampLineToolStyles(drawn, readDrawingStyles(storage));
-              void (saveLoadAdapter as LocalSaveLoadAdapter).saveFullLineToolsState(drawn);
+              const layouts = saveLoadAdapter as LocalSaveLoadAdapter;
+              void layouts.saveFullLineToolsState(drawn);
+              let symbol = drawn.symbol || "";
+              try {
+                const ext = widget.activeChart().symbolExt();
+                symbol = ext?.ticker || widget.activeChart().symbol() || symbol;
+              } catch {
+                /* the drawing already carries its symbol */
+              }
+              layouts.saveDrawingsOntoLayout(symbol);
             } catch {
               /* separate drawing storage is not available on this library build */
             }
@@ -828,10 +839,78 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               /* separate drawing storage is not available on this library build */
             }
           }, 2_000);
+          const onFlushDrawings = () => syncDrawingsNow();
+          window.addEventListener(FLUSH_LAYER_DRAWINGS_EVENT, onFlushDrawings);
           const prevLeave = (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave;
           (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave = () => {
+            window.removeEventListener(FLUSH_LAYER_DRAWINGS_EVENT, onFlushDrawings);
             window.clearTimeout(migrateTimer);
             prevLeave?.();
+          };
+        }
+        if (!isPrimary) {
+          let layerTimer = 0;
+          const layouts = saveLoadAdapter as LocalSaveLoadAdapter;
+          const flushLayerDrawings = (force = false) => {
+            if (cancelled || !widget) return;
+            if (!force && !layouts.isAutosaveEnabled()) return;
+            try {
+              const chart = widget.activeChart();
+              const drawn = chart.getLineToolsState();
+              if (!drawn?.sources) return;
+              stampLineToolStyles(drawn, readDrawingStyles(storage));
+              void layouts.saveFullLineToolsState(drawn);
+              let symbol = drawn.symbol || "";
+              try {
+                const ext = chart.symbolExt();
+                symbol = ext?.ticker || chart.symbol() || symbol;
+              } catch {
+                /* the drawing already carries its symbol */
+              }
+              layouts.saveDrawingsOntoLayout(symbol, force);
+            } catch {
+              /* this layer has no drawing storage */
+            }
+          };
+          const loadLayerDrawings = () => {
+            if (cancelled || !widget) return;
+            const chart = widget.activeChart();
+            let symbol = "";
+            try {
+              const ext = chart.symbolExt();
+              symbol = ext?.ticker || chart.symbol();
+            } catch {
+              symbol = "";
+            }
+            void layouts
+              .loadLineToolsAndGroups(undefined, "1", "mainSeriesLineTools", { symbol })
+              .then((state) => {
+                if (cancelled || !widget || !state?.sources) return;
+                chart.applyLineToolsState(state as never);
+              })
+              .catch(() => {
+                /* the layer keeps the lines it already has */
+              });
+          };
+          try {
+            widget.subscribe("drawing_event", ((sourceId: string, eventType: string) => {
+              if (!layouts.isAutosaveEnabled()) return;
+              if (eventType === "remove") layouts.forgetLineTool(String(sourceId));
+              window.clearTimeout(layerTimer);
+              layerTimer = window.setTimeout(flushLayerDrawings, 400);
+            }) as never);
+          } catch {
+            /* older CL builds */
+          }
+          const loadLayerSoon = window.setTimeout(loadLayerDrawings, 900);
+          const onFlushLayer = () => flushLayerDrawings(true);
+          window.addEventListener(FLUSH_LAYER_DRAWINGS_EVENT, onFlushLayer);
+          const prevLayerLeave = (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave;
+          (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave = () => {
+            window.clearTimeout(layerTimer);
+            window.clearTimeout(loadLayerSoon);
+            window.removeEventListener(FLUSH_LAYER_DRAWINGS_EVENT, onFlushLayer);
+            prevLayerLeave?.();
           };
         }
         try {
@@ -891,6 +970,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 ? realProfile || requested || "Layout"
                 : requested;
               const layoutId = layouts.rememberLayout(chosen);
+              window.dispatchEvent(new CustomEvent(FLUSH_LAYER_DRAWINGS_EVENT));
               layouts.markExplicitSave();
               chartWidget.save((state) => {
                 const symbolInterval = chartWidget.symbolInterval();
@@ -990,7 +1070,10 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             },
             getSavedLayouts: () => layouts.getAllCharts(),
             isAutosaveOn: () => layouts.isAutosaveEnabled(),
-            setAutosaveOn: (on) => layouts.setAutosaveEnabled(on),
+            setAutosaveOn: (on) => {
+              layouts.setAutosaveEnabled(on);
+              if (on) window.dispatchEvent(new CustomEvent(FLUSH_LAYER_DRAWINGS_EVENT));
+            },
             getFavoriteIndicators: () => {
               const map = storage.get<Record<string, string> | null>(USER_SETTINGS_KEY, null);
               const raw = map?.["chart.favoriteIndicators"];

@@ -854,6 +854,17 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     return this.storage.get<ChartTemplates>(KEYS.chartTemplates, {});
   }
 
+  /**
+   * Autosave is on: the drawing just made on this layer belongs to the open
+   * layout. Other symbols already on that layout stay.
+   */
+  saveDrawingsOntoLayout(symbol: string, force = false): void {
+    if (!force && !this.isAutosaveEnabled()) return;
+    const id = this.readCurrent()?.id;
+    if (id == null || !symbol.trim()) return;
+    this.rememberLayoutDrawings(id, symbol);
+  }
+
   /** Keep the drawings that belonged to this named layout, as well as the symbol copy. */
   private rememberLayoutDrawings(chartId: string | number, symbol: string): void {
     const all = this.lineToolStore();
@@ -863,7 +874,8 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       (acc, bucket) => mergeLineToolBuckets(acc, bucket),
       { sources: [], groups: [], symbol },
     );
-    all[`layoutsave::${chartId}`] = merged;
+    const key = `layoutsave::${chartId}`;
+    all[key] = mergeLineToolBuckets(all[key], merged);
     this.storage.set(KEYS.lineTools, all);
   }
 
