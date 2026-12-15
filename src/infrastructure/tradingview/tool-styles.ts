@@ -216,6 +216,9 @@ export function overridesFromStyles(saved: ToolStyleMap, at = 0): Record<string,
   const out: Record<string, string | number | boolean> = {};
   const names = new Set<string>([...FILLED_TOOLS, ...Object.keys(saved)]);
   for (const name of names) {
+    // Fib Retracement and Dealing Range share this template. Pushing a fib
+    // color here also restyles every Dealing Range.
+    if (toolKey(name) === "fibretracement") continue;
     const style = toolStyleFor(saved, name, at);
     if (style) Object.assign(out, overridesFor(name, style));
   }

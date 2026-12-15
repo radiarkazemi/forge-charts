@@ -85,17 +85,478 @@ export function seedDealingRangeTemplate(storage: KeyValueStorage): void {
   }
 }
 
-/** Activate Dealing Range draw mode on the active chart. */
-export async function activateDealingRange(widget: IChartingLibraryWidget): Promise<void> {
-  try {
-    widget.applyOverrides(DEALING_RANGE_OVERRIDES);
-  } catch {
-    /* ignore */
+/**
+ * Fib Retracement and Dealing Range are the same charting-library tool, so they
+ * used to share one template: a fib edit rewrote the dealing range. Each one
+ * keeps its own override map. The live template is put back to Fib after a
+ * Dealing Range is drawn.
+ */
+export const DEALING_RANGE_STYLE_KEY = "forge.dealingRange.style.v1";
+export const FIB_RETRACEMENT_STYLE_KEY = "forge.tv.fibRetracementStyle.v1";
+export const DEALING_RANGE_IDS_KEY = "forge.dealingRange.ids.v1";
+export const DEALING_RANGE_FAVORITE_KEY = "forge.dealingRange.favorite.v1";
+
+/** Fib template restored when nobody has saved a fib of their own yet. */
+export const FIB_TEMPLATE_AFTER_DEALING_RANGE: Record<string, string | number | boolean> = {
+  "linetoolfibretracement.coeffsAsPercents": false,
+  "linetoolfibretracement.extendLines": false,
+  "linetoolfibretracement.extendLinesLeft": false,
+  "linetoolfibretracement.fillBackground": true,
+  "linetoolfibretracement.showCoeffs": true,
+  "linetoolfibretracement.showPrices": true,
+  "linetoolfibretracement.transparency": 85,
+  "linetoolfibretracement.level1.coeff": 0,
+  "linetoolfibretracement.level1.color": "#787B86",
+  "linetoolfibretracement.level1.text": "",
+  "linetoolfibretracement.level1.visible": true,
+  "linetoolfibretracement.level2.coeff": 0.236,
+  "linetoolfibretracement.level2.text": "",
+  "linetoolfibretracement.level2.visible": true,
+  "linetoolfibretracement.level3.coeff": 0.382,
+  "linetoolfibretracement.level3.text": "",
+  "linetoolfibretracement.level3.visible": true,
+  "linetoolfibretracement.level4.coeff": 0.5,
+  "linetoolfibretracement.level4.color": "#4CAF50",
+  "linetoolfibretracement.level4.text": "",
+  "linetoolfibretracement.level4.visible": true,
+  "linetoolfibretracement.level5.coeff": 0.618,
+  "linetoolfibretracement.level5.text": "",
+  "linetoolfibretracement.level5.visible": true,
+  "linetoolfibretracement.level6.coeff": 0.786,
+  "linetoolfibretracement.level6.text": "",
+  "linetoolfibretracement.level6.visible": true,
+  "linetoolfibretracement.level7.coeff": 1,
+  "linetoolfibretracement.level7.color": "#787B86",
+  "linetoolfibretracement.level7.text": "",
+  "linetoolfibretracement.level7.visible": true,
+  "linetoolfibretracement.level8.coeff": 1.618,
+  "linetoolfibretracement.level8.text": "",
+  "linetoolfibretracement.level8.visible": true,
+  "linetoolfibretracement.level9.coeff": 2.618,
+  "linetoolfibretracement.level9.visible": true,
+  "linetoolfibretracement.level10.coeff": 3.618,
+  "linetoolfibretracement.level10.visible": true,
+  "linetoolfibretracement.level11.coeff": 4.236,
+  "linetoolfibretracement.level11.visible": true,
+};
+
+export type FibOverrideMap = Record<string, string | number | boolean>;
+
+interface StoredOverrides {
+  readonly overrides: FibOverrideMap;
+  readonly at: number;
+}
+
+interface StoredFavorite {
+  readonly on: boolean;
+  readonly at: number;
+}
+
+const SKIP_PROP_KEYS = new Set([
+  "points",
+  "intervalsVisibilities",
+  "ownerSource",
+  "frozen",
+  "title",
+  "symbol",
+  "interval",
+]);
+
+let dealingRangeArmed = false;
+let writingShapes = false;
+let echoUntil = 0;
+
+export function isDealingRangeArmed(): boolean {
+  return dealingRangeArmed;
+}
+
+export function isDealingRangeProperties(props: Record<string, unknown> | null | undefined): boolean {
+  if (!props) return false;
+  const texts = new Set(levelTexts(props));
+  return texts.has("Discount") && texts.has("Premium");
+}
+
+function levelTexts(props: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const visit = (node: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(node)) {
+      if (SKIP_PROP_KEYS.has(key) || value == null) continue;
+      if (typeof value === "string" && key === "text" && value.trim()) out.push(value.trim());
+      else if (typeof value === "object" && !Array.isArray(value)) visit(value as Record<string, unknown>);
+    }
+  };
+  visit(props);
+  return out;
+}
+
+/** Flat `linetoolfibretracement.*` keys from a shape's properties. */
+export function flattenFibOverrides(props: Record<string, unknown>): FibOverrideMap {
+  const out: FibOverrideMap = {};
+  const walk = (node: Record<string, unknown>, prefix: string) => {
+    for (const [key, value] of Object.entries(node)) {
+      if (SKIP_PROP_KEYS.has(key) || value == null) continue;
+      if (!prefix && (key === "visible" || key === "id" || key === "zOrder")) continue;
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        out[`linetoolfibretracement.${path}`] = value;
+      } else if (typeof value === "object" && !Array.isArray(value)) {
+        walk(value as Record<string, unknown>, path);
+      }
+    }
+  };
+  walk(props, "");
+  return out;
+}
+
+export function nestedPropertiesFromOverrides(overrides: FibOverrideMap): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    const parts = key.replace(/^linetoolfibretracement\./, "").split(".").filter(Boolean);
+    if (parts.length === 0) continue;
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const part = parts[i] ?? "";
+      const next = node[part];
+      if (!next || typeof next !== "object" || Array.isArray(next)) node[part] = {};
+      node = node[part] as Record<string, unknown>;
+    }
+    const leaf = parts[parts.length - 1] ?? "";
+    node[leaf] = value;
   }
+  return root;
+}
+
+function asOverrideMap(value: unknown): FibOverrideMap | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const source =
+    record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)
+      ? (record.overrides as Record<string, unknown>)
+      : record;
+  const out: FibOverrideMap = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (!key.startsWith("linetoolfibretracement.")) continue;
+    if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") out[key] = entry;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function stampOf(value: unknown): number {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return 0;
+  const at = (value as { at?: unknown }).at;
+  return typeof at === "number" && Number.isFinite(at) ? at : 0;
+}
+
+export function readDealingRangeOverrides(storage: KeyValueStorage): FibOverrideMap {
+  const saved = asOverrideMap(storage.get(DEALING_RANGE_STYLE_KEY, null));
+  return saved ? { ...DEALING_RANGE_OVERRIDES, ...saved } : { ...DEALING_RANGE_OVERRIDES };
+}
+
+export function readFibRetracementOverrides(storage: KeyValueStorage): FibOverrideMap | null {
+  return asOverrideMap(storage.get(FIB_RETRACEMENT_STYLE_KEY, null));
+}
+
+export function writeDealingRangeOverrides(
+  storage: KeyValueStorage,
+  props: Record<string, unknown>,
+  at = Date.now(),
+): FibOverrideMap {
+  const overrides = { ...readDealingRangeOverrides(storage), ...flattenFibOverrides(props) };
+  storage.set(DEALING_RANGE_STYLE_KEY, { overrides, at } satisfies StoredOverrides);
+  return overrides;
+}
+
+export function writeFibRetracementOverrides(
+  storage: KeyValueStorage,
+  props: Record<string, unknown>,
+  at = Date.now(),
+): FibOverrideMap {
+  const overrides = { ...(readFibRetracementOverrides(storage) ?? {}), ...flattenFibOverrides(props) };
+  storage.set(FIB_RETRACEMENT_STYLE_KEY, { overrides, at } satisfies StoredOverrides);
+  return overrides;
+}
+
+export function fibTemplateOverrides(storage: KeyValueStorage): FibOverrideMap {
+  return readFibRetracementOverrides(storage) ?? { ...FIB_TEMPLATE_AFTER_DEALING_RANGE };
+}
+
+export function readDealingRangeIds(storage: KeyValueStorage): string[] {
+  const raw = storage.get<unknown>(DEALING_RANGE_IDS_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+export function rememberDealingRangeId(storage: KeyValueStorage, id: string): void {
+  if (!id) return;
+  const ids = readDealingRangeIds(storage);
+  if (ids.includes(id)) return;
+  storage.set(DEALING_RANGE_IDS_KEY, [...ids, id]);
+}
+
+export function forgetDealingRangeId(storage: KeyValueStorage, id: string): void {
+  const ids = readDealingRangeIds(storage).filter((item) => item !== id);
+  storage.set(DEALING_RANGE_IDS_KEY, ids);
+}
+
+export function isDealingRangeFavorite(storage: KeyValueStorage): boolean {
+  const raw = storage.get<unknown>(DEALING_RANGE_FAVORITE_KEY, null);
+  if (raw === true) return true;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  return (raw as { on?: unknown }).on === true;
+}
+
+export function setDealingRangeFavorite(storage: KeyValueStorage, on: boolean, at = Date.now()): boolean {
+  storage.set(DEALING_RANGE_FAVORITE_KEY, { on, at } satisfies StoredFavorite);
+  return on;
+}
+
+export function toggleDealingRangeFavorite(storage: KeyValueStorage, at = Date.now()): boolean {
+  return setDealingRangeFavorite(storage, !isDealingRangeFavorite(storage), at);
+}
+
+/** Newer edit wins. Shape ids from both devices stay. */
+export function mergeDealingRangeStyles(local: unknown, remote: unknown): StoredOverrides | null {
+  const left = asOverrideMap(local);
+  const right = asOverrideMap(remote);
+  if (!left && !right) return null;
+  if (!left) return { overrides: right as FibOverrideMap, at: stampOf(remote) };
+  if (!right) return { overrides: left, at: stampOf(local) };
+  const newerRemote = stampOf(remote) >= stampOf(local);
+  return {
+    overrides: newerRemote ? { ...left, ...right } : { ...right, ...left },
+    at: Math.max(stampOf(local), stampOf(remote)),
+  };
+}
+
+export function mergeDealingRangeIds(local: unknown, remote: unknown): string[] {
+  const ids = new Set<string>();
+  for (const list of [local, remote]) {
+    if (!Array.isArray(list)) continue;
+    for (const id of list) if (typeof id === "string" && id) ids.add(id);
+  }
+  return [...ids];
+}
+
+export function mergeDealingRangeFavorite(local: unknown, remote: unknown): StoredFavorite {
+  const leftOn = local === true || (local as { on?: unknown } | null)?.on === true;
+  const rightOn = remote === true || (remote as { on?: unknown } | null)?.on === true;
+  const leftAt = stampOf(local);
+  const rightAt = stampOf(remote);
+  const on = rightAt >= leftAt ? rightOn : leftOn;
+  return { on, at: Math.max(leftAt, rightAt) };
+}
+
+/**
+ * A selected fib edit is stored as the fib template and the dealing range is
+ * stamped back. A selected dealing-range edit never replaces the fib template.
+ * An edit that landed on a shape the user did not select is put back.
+ */
+export function assignFibFamilyEdit(
+  stores: { fib: FibOverrideMap | null; dealing: FibOverrideMap },
+  input: { dealingRange: boolean; selected: boolean; props: FibOverrideMap },
+): { fib: FibOverrideMap | null; dealing: FibOverrideMap; restampDealing: boolean; restampFib: boolean } {
+  if (input.dealingRange && input.selected) {
+    return { fib: stores.fib, dealing: { ...stores.dealing, ...input.props }, restampDealing: false, restampFib: true };
+  }
+  if (!input.dealingRange && input.selected) {
+    return {
+      fib: { ...(stores.fib ?? {}), ...input.props },
+      dealing: stores.dealing,
+      restampDealing: true,
+      restampFib: false,
+    };
+  }
+  return {
+    fib: stores.fib,
+    dealing: stores.dealing,
+    restampDealing: input.dealingRange,
+    restampFib: !input.dealingRange,
+  };
+}
+
+function shapeProps(widget: IChartingLibraryWidget, id: string): Record<string, unknown> | null {
+  try {
+    return (widget.activeChart().getShapeById(id as never).getProperties() ?? {}) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function selectedShapeIds(widget: IChartingLibraryWidget): string[] {
+  try {
+    const api = widget.activeChart() as {
+      selection?: () => { allSources?: () => readonly string[] };
+    };
+    return (api.selection?.().allSources?.() ?? []).map((id) => String(id));
+  } catch {
+    return [];
+  }
+}
+
+function armEcho(ms = 120): void {
+  echoUntil = Math.max(echoUntil, Date.now() + ms);
+}
+
+function applyTemplate(widget: IChartingLibraryWidget, overrides: FibOverrideMap): void {
+  writingShapes = true;
+  armEcho();
+  try {
+    widget.applyOverrides(overrides);
+  } catch {
+    /* this library build has no overrides */
+  } finally {
+    writingShapes = false;
+  }
+}
+
+function applyToShape(widget: IChartingLibraryWidget, id: string, overrides: FibOverrideMap, extendEcho = true): void {
+  writingShapes = true;
+  if (extendEcho) armEcho();
+  try {
+    widget.activeChart().getShapeById(id as never).setProperties(nestedPropertiesFromOverrides(overrides));
+  } catch {
+    /* the shape is not on this chart */
+  } finally {
+    writingShapes = false;
+  }
+}
+
+export function rememberDealingRangesOnChart(widget: IChartingLibraryWidget, storage: KeyValueStorage): void {
+  let chart: ReturnType<IChartingLibraryWidget["activeChart"]>;
+  try {
+    chart = widget.activeChart();
+  } catch {
+    return;
+  }
+  let shapes: { id?: unknown; name?: unknown }[] = [];
+  try {
+    shapes = chart.getAllShapes();
+  } catch {
+    return;
+  }
+  const haveStyle = asOverrideMap(storage.get(DEALING_RANGE_STYLE_KEY, null)) != null;
+  for (const info of shapes) {
+    const name = String(info.name ?? "");
+    if (!/fibretracement/i.test(name)) continue;
+    const id = String(info.id ?? "");
+    if (!id) continue;
+    const props = shapeProps(widget, id);
+    if (!props || !isDealingRangeProperties(props)) continue;
+    rememberDealingRangeId(storage, id);
+    if (!haveStyle) writeDealingRangeOverrides(storage, props);
+  }
+  if (!readFibRetracementOverrides(storage)) captureFibTemplateFromChart(widget, storage);
+}
+
+function captureFibTemplateFromChart(widget: IChartingLibraryWidget, storage: KeyValueStorage): void {
+  if (readFibRetracementOverrides(storage)) return;
+  let shapes: { id?: unknown; name?: unknown }[] = [];
+  try {
+    shapes = widget.activeChart().getAllShapes();
+  } catch {
+    return;
+  }
+  for (const info of shapes) {
+    if (!/fibretracement/i.test(String(info.name ?? ""))) continue;
+    const id = String(info.id ?? "");
+    if (!id || readDealingRangeIds(storage).includes(id)) continue;
+    const props = shapeProps(widget, id);
+    if (!props || isDealingRangeProperties(props)) continue;
+    writeFibRetracementOverrides(storage, props);
+    return;
+  }
+}
+
+function restampIds(widget: IChartingLibraryWidget, ids: string[], overrides: FibOverrideMap): void {
+  for (const id of ids) applyToShape(widget, id, overrides);
+}
+
+/** The next click draws a Dealing Range, then the fib template goes back. */
+export async function activateDealingRange(
+  widget: IChartingLibraryWidget,
+  storage: KeyValueStorage,
+): Promise<void> {
+  captureFibTemplateFromChart(widget, storage);
+  dealingRangeArmed = true;
+  applyTemplate(widget, readDealingRangeOverrides(storage));
   try {
     await widget.selectLineTool("fib_retracement");
   } catch {
     /* chart not ready */
+  }
+}
+
+/** The native Fib Retracement tool gets its own template back. */
+export function disarmDealingRange(widget: IChartingLibraryWidget, storage: KeyValueStorage): void {
+  if (!dealingRangeArmed) return;
+  dealingRangeArmed = false;
+  applyTemplate(widget, fibTemplateOverrides(storage));
+  restampIds(widget, readDealingRangeIds(storage), readDealingRangeOverrides(storage));
+}
+
+/**
+ * A new shape drawn while Dealing Range is armed belongs to Dealing Range.
+ * Returns true when the generic fib color path must leave this shape alone.
+ */
+export function claimDealingRangeShape(
+  widget: IChartingLibraryWidget,
+  storage: KeyValueStorage,
+  id: string,
+): boolean {
+  if (readDealingRangeIds(storage).includes(id)) return true;
+  const props = shapeProps(widget, id);
+  if (dealingRangeArmed || (props && isDealingRangeProperties(props))) {
+    rememberDealingRangeId(storage, id);
+    dealingRangeArmed = false;
+    const style = readDealingRangeOverrides(storage);
+    applyTemplate(widget, fibTemplateOverrides(storage));
+    const putBack = () => applyToShape(widget, id, style);
+    putBack();
+    for (const delay of [120, 400, 900]) window.setTimeout(putBack, delay);
+    return true;
+  }
+  return false;
+}
+
+export function isDealingRangeShape(widget: IChartingLibraryWidget, storage: KeyValueStorage, id: string): boolean {
+  if (readDealingRangeIds(storage).includes(id)) return true;
+  const props = shapeProps(widget, id);
+  return props != null && isDealingRangeProperties(props);
+}
+
+export function settleFibFamilyEdit(
+  widget: IChartingLibraryWidget,
+  storage: KeyValueStorage,
+  id: string,
+): void {
+  if (writingShapes) return;
+  const props = shapeProps(widget, id);
+  if (!props) return;
+  const known = readDealingRangeIds(storage).includes(id);
+  if (Date.now() < echoUntil) {
+    if (known && !isDealingRangeProperties(props)) {
+      applyToShape(widget, id, readDealingRangeOverrides(storage), false);
+    }
+    return;
+  }
+  const dealingRange = known || isDealingRangeProperties(props);
+  if (dealingRange) rememberDealingRangeId(storage, id);
+  const selected = selectedShapeIds(widget).includes(id);
+  const next = assignFibFamilyEdit(
+    { fib: readFibRetracementOverrides(storage), dealing: readDealingRangeOverrides(storage) },
+    { dealingRange, selected, props: flattenFibOverrides(props) },
+  );
+  if (dealingRange && selected) writeDealingRangeOverrides(storage, props);
+  if (!dealingRange && selected) writeFibRetracementOverrides(storage, props);
+  // The library writes one template. Put Fib back on that template, then put
+  // each Dealing Range shape back onto its own settings.
+  if (selected) applyTemplate(widget, readFibRetracementOverrides(storage) ?? fibTemplateOverrides(storage));
+  if (next.restampDealing || (dealingRange && selected)) {
+    restampIds(widget, readDealingRangeIds(storage), readDealingRangeOverrides(storage));
+  }
+  if (!selected && !dealingRange) {
+    const fib = next.fib ?? readFibRetracementOverrides(storage);
+    if (fib) restampIds(widget, [id], fib);
   }
 }
 
@@ -106,20 +567,114 @@ export async function activateDealingRange(widget: IChartingLibraryWidget): Prom
 const DEALING_RANGE_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28"><g fill="currentColor" fill-rule="nonzero"><path d="M3 6h22v-1H3z"/><path d="M3 14h22v-1H3z"/><path d="M3 22h22v-1H3z"/><path d="M3 6v15h1V6z"/><path d="M3.5 23a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm0 1a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/><path d="M24.5 7a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm0 1a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/><path d="M24.5 15a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm0 1a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/></g></svg>';
 
+function paintDealingRangeStar(star: HTMLElement, on: boolean): void {
+  star.textContent = on ? "★" : "☆";
+  star.style.color = on ? "#2962ff" : "#787b86";
+  star.setAttribute("aria-pressed", on ? "true" : "false");
+  star.title = on ? "Remove from favorites" : "Add to favorites";
+}
+
+function dealingRangeFavoriteHost(doc: Document): HTMLElement {
+  const named = [...doc.querySelectorAll<HTMLElement>('[data-name="favorite-drawings-toolbar"]')];
+  const library = named.find((bar) => bar.dataset.forgeDealingRangeBar !== "1");
+  const floating = doc
+    .querySelector<HTMLElement>("[data-name^='FavoriteToolbar']")
+    ?.closest<HTMLElement>(".tv-floating-toolbar");
+  const host =
+    library ??
+    (floating && floating.dataset.forgeDealingRangeBar !== "1" ? floating : null) ??
+    named[0] ??
+    null;
+  if (host) return host;
+  const bar = doc.createElement("div");
+  bar.setAttribute("data-name", "favorite-drawings-toolbar");
+  bar.setAttribute("data-forge-dealing-range-bar", "1");
+  bar.style.cssText =
+    "position:fixed;left:64px;top:48px;z-index:100;display:flex;align-items:center;gap:2px;padding:2px;border-radius:6px;";
+  doc.body.appendChild(bar);
+  return bar;
+}
+
+/** A favorite Dealing Range gets its own button on the favorite-tools bar. */
+export function syncDealingRangeFavorite(
+  doc: Document,
+  storage: KeyValueStorage,
+  onActivate: () => void,
+): void {
+  const on = isDealingRangeFavorite(storage);
+  const existing = doc.querySelector<HTMLElement>("[data-forge-dealing-range-fav]");
+  const ownBar = doc.querySelector<HTMLElement>("[data-forge-dealing-range-bar='1']");
+  if (!on) {
+    existing?.remove();
+    ownBar?.remove();
+    return;
+  }
+  const host = dealingRangeFavoriteHost(doc);
+  if (ownBar && ownBar !== host && ownBar.childElementCount === 0) ownBar.remove();
+  if (existing?.parentElement === host) return;
+  const sample = host.querySelector<HTMLElement>("[data-name^='LineTool']");
+  const button = existing ?? ((sample?.cloneNode(true) as HTMLElement | undefined) ?? doc.createElement("div"));
+  if (!sample && !existing) {
+    button.style.cssText =
+      "width:28px;height:28px;display:flex;align-items:center;justify-content:center;cursor:pointer;";
+  }
+  button.setAttribute("data-forge-dealing-range-fav", "1");
+  button.setAttribute("data-name", "ForgeDealingRangeFavorite");
+  button.setAttribute("title", "Dealing Range");
+  button.setAttribute("aria-label", "Dealing Range");
+  if (!button.querySelector("svg")) {
+    const svg = sample?.querySelector("svg");
+    if (svg) button.appendChild(svg.cloneNode(true));
+  }
+  const icon = button.querySelector("svg");
+  if (icon) icon.outerHTML = DEALING_RANGE_ICON;
+  else button.innerHTML = DEALING_RANGE_ICON;
+  if (!button.dataset.forgeDealingRangeBound) {
+    button.dataset.forgeDealingRangeBound = "1";
+    button.addEventListener("pointerdown", (ev) => ev.stopPropagation(), true);
+    button.addEventListener(
+      "click",
+      (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onActivate();
+      },
+      true,
+    );
+  }
+  host.appendChild(button);
+  const display = doc.defaultView?.getComputedStyle(host).display;
+  if (display === "none") host.style.setProperty("display", "flex", "important");
+  host.style.removeProperty("visibility");
+}
+
 /**
  * Inject "Dealing Range" under Pitchfan in the Fibonacci flyout (CL has no API for this).
  * Best-effort DOM patch inside the chart iframe — clones a native row so icon/theme match.
  */
 export function mountDealingRangeFlyoutInjector(
   container: HTMLElement,
+  storage: KeyValueStorage,
   onActivate: () => void,
+  onDisarm: () => void,
 ): () => void {
   let observer: MutationObserver | null = null;
   let iframeObserver: MutationObserver | null = null;
   let cancelled = false;
+  let listened: Document | null = null;
+
+  const onDocClick = (ev: Event) => {
+    const target = ev.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest("[data-forge-dealing-range], [data-forge-dealing-range-fav]")) return;
+    const row = target.closest("[data-name^='LineTool']");
+    if (!row) return;
+    onDisarm();
+  };
 
   const inject = (doc: Document) => {
     if (cancelled) return;
+    syncDealingRangeFavorite(doc, storage, onActivate);
     // Already injected?
     if (doc.querySelector("[data-forge-dealing-range]")) return;
 
@@ -176,17 +731,46 @@ export function mountDealingRangeFlyoutInjector(
       item.appendChild(doc.createTextNode("Dealing Range"));
     }
 
+    for (const node of item.querySelectorAll("button, [role='button']")) {
+      if (!(node instanceof HTMLElement) || node === item) continue;
+      const label = `${node.getAttribute("data-name") ?? ""} ${node.getAttribute("aria-label") ?? ""} ${node.className}`;
+      if (/favorite|star/i.test(label)) node.style.display = "none";
+    }
+    const star = doc.createElement("button");
+    star.type = "button";
+    star.setAttribute("data-forge-dealing-range-star", "1");
+    star.title = "Add to favorites";
+    star.setAttribute("aria-label", "Add Dealing Range to favorites");
+    star.style.cssText =
+      "margin-inline-start:auto;background:none;border:0;cursor:pointer;font-size:16px;line-height:1;padding:0 6px;flex:0 0 auto;";
+    paintDealingRangeStar(star, isDealingRangeFavorite(storage));
+    item.appendChild(star);
+
+    const onRowPointer = (ev: Event) => {
+      const target = ev.target;
+      if (target instanceof Element && target.closest("[data-forge-dealing-range-star]")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const on = toggleDealingRangeFavorite(storage);
+        paintDealingRangeStar(star, on);
+        syncDealingRangeFavorite(doc, storage, onActivate);
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      onActivate();
+      try {
+        doc.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      } catch {
+        /* ignore */
+      }
+    };
+    item.addEventListener("pointerdown", onRowPointer, true);
     item.addEventListener(
       "click",
       (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        onActivate();
-        try {
-          doc.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        } catch {
-          /* ignore */
-        }
       },
       true,
     );
@@ -197,6 +781,11 @@ export function mountDealingRangeFlyoutInjector(
 
   const watchDoc = (doc: Document) => {
     inject(doc);
+    if (listened !== doc) {
+      listened = doc;
+      doc.addEventListener("pointerdown", onDocClick, true);
+      doc.addEventListener("click", onDocClick, true);
+    }
     observer?.disconnect();
     observer = new MutationObserver(() => inject(doc));
     observer.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true });

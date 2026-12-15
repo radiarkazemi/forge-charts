@@ -21,8 +21,14 @@ import {
 import type { ChartController } from "./chart-controller";
 import {
   activateDealingRange,
+  claimDealingRangeShape,
+  disarmDealingRange,
+  forgetDealingRangeId,
+  isDealingRangeShape,
   mountDealingRangeFlyoutInjector,
+  rememberDealingRangesOnChart,
   seedDealingRangeTemplate,
+  settleFibFamilyEdit,
 } from "./dealing-range";
 import { mountPositionToolIconPatcher } from "./position-tool-icons";
 import { mountHeaderToolbar, type HeaderToolbarApi } from "./header-toolbar";
@@ -49,6 +55,7 @@ import {
   sameToolStyle,
   shapeProperties,
   styleFromProperties,
+  toolKey,
   toolStyleFor,
   writeToolStyle,
   type ToolStyle,
@@ -365,6 +372,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           } catch {
             /* chart tearing down */
           }
+          rememberDealingRangesOnChart(widget, storage);
         };
         applyToolColors();
         window.setTimeout(() => {
@@ -485,9 +493,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         }
         // Drawing flyout patches on every pane (each widget has its own iframe).
         unmountDealingRange?.();
-        unmountDealingRange = mountDealingRangeFlyoutInjector(container, () => {
-          if (widget) void activateDealingRange(widget);
-        });
+        unmountDealingRange = mountDealingRangeFlyoutInjector(
+          container,
+          storage,
+          () => {
+            if (widget) void activateDealingRange(widget, storage);
+          },
+          () => {
+            if (widget) disarmDealingRange(widget, storage);
+          },
+        );
         unmountPositionIcons?.();
         unmountPositionIcons = mountPositionToolIconPatcher(container);
         unmountSymbolSearchReset?.();
@@ -664,10 +679,13 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const want = saved ?? (isFilledTool(tool) ? defaultFillStyle(Date.now()) : null);
               if (want && !sameToolStyle(now, want)) {
                 rememberShapeStyle(sourceId, true, shapeProperties(want));
-                try {
-                  widget.applyOverrides(overridesFor(tool, want));
-                } catch {
-                  /* overrides are not available on this library build */
+                // Fib Retracement shares its template with Dealing Range.
+                if (toolKey(tool) !== "fibretracement") {
+                  try {
+                    widget.applyOverrides(overridesFor(tool, want));
+                  } catch {
+                    /* overrides are not available on this library build */
+                  }
                 }
                 keepStyle(sourceId, want);
                 if (now) {
@@ -703,7 +721,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const resolved = tool || toolOf(sourceId);
               if (resolved) {
                 const stored = writeToolStyle(storage, resolved, body, Date.now());
-                if (stored) {
+                if (stored && toolKey(resolved) !== "fibretracement") {
                   try {
                     widget.applyOverrides(overridesFor(resolved, stored));
                   } catch {
@@ -790,6 +808,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               if (eventType === "remove") {
                 drawGen += 1;
                 forgetDrawingStyle(storage, String(sourceId));
+                forgetDealingRangeId(storage, String(sourceId));
                 try {
                   (saveLoadAdapter as LocalSaveLoadAdapter).forgetLineTool(String(sourceId));
                 } catch {
@@ -805,7 +824,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 }
               }
               if (eventType === "properties_changed" || eventType === "create") {
-                captureToolColor(String(sourceId), eventType === "create");
+                const shapeId = String(sourceId);
+                const claimed = eventType === "create" && widget ? claimDealingRangeShape(widget, storage, shapeId) : false;
+                const dealing = widget ? isDealingRangeShape(widget, storage, shapeId) : false;
+                const fib = /fibretracement/i.test(toolOf(shapeId));
+                if (!claimed && eventType === "properties_changed" && (dealing || fib)) {
+                  settleFibFamilyEdit(widget, storage, shapeId);
+                }
+                if (!claimed && !dealing) captureToolColor(shapeId, eventType === "create");
               }
               schedulePersist();
               window.clearTimeout(drawingSyncTimer);
