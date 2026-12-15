@@ -120,12 +120,10 @@ export function writeDrawingStyle(
   const previous = next[id];
   // The selection poll reads the shape after the library has snapped the
   // picker back to yellow. Keep the color the user just chose.
-  if (
-    !options?.user &&
-    previous?.userAt &&
-    Date.now() - previous.userAt < 8_000 &&
-    !stylesEqual(previous.props, styled)
-  ) {
+  // A poll reads the shape after the library has put the factory color back.
+  // That read must not replace the color the user saved, including after a
+  // timeframe change minutes later.
+  if (!options?.user && previous?.userAt && !stylesEqual(previous.props, styled)) {
     return next;
   }
   if (previous && previous.symbol === symbol && stylesEqual(previous.props, styled)) {

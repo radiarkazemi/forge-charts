@@ -186,10 +186,13 @@ export function writeToolStyle(
   if (!style) return null;
   const next = readToolStyles(storage);
   const previous = next[key];
-  if (previous && sameToolStyle(previous, style)) return previous;
-  next[key] = style;
+  // A color-only edit keeps the opacity already saved, and an opacity-only
+  // edit keeps the color.
+  const merged: ToolStyle = previous ? { ...previous, ...style, at } : style;
+  if (previous && sameToolStyle(previous, merged)) return previous;
+  next[key] = merged;
   storage.set(TOOL_STYLES_KEY, next);
-  return style;
+  return merged;
 }
 
 /** The saved color wins. A filled tool with no saved color still opens at 25% opacity. */

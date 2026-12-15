@@ -43,6 +43,15 @@ describe("tool color memory", () => {
     expect(parseColor("#abc")?.hex).toBe("#aabbcc");
   });
 
+  it("keeps the opacity when a later edit only changes the color", () => {
+    const storage = memory();
+    writeToolStyle(storage, "rectangle", { color: "#f48fb1", transparency: 75, fillBackground: true }, 10);
+    writeToolStyle(storage, "rectangle", { color: "#2962ff" }, 20);
+    expect(readToolStyles(storage).rectangle?.color).toBe("#2962ff");
+    expect(readToolStyles(storage).rectangle?.transparency).toBe(75);
+    expect(readToolStyles(storage).rectangle?.fillBackground).toBe(true);
+  });
+
   it("keeps the color after it is written", () => {
     const storage = memory();
     writeToolStyle(storage, "rectangle", { color: "#f48fb1", backgroundColor: "#f48fb1", transparency: 75 }, 10);
@@ -65,7 +74,10 @@ describe("tool color memory", () => {
     const storage = memory();
     writeDrawingStyle(storage, "rect-1", "XAUUSD", { color: "#f48fb1", transparency: 75 }, { user: true });
     writeDrawingStyle(storage, "rect-1", "XAUUSD", { color: "#ffeb3b", transparency: 0 });
-    expect(readDrawingStyles(storage)["rect-1"]?.props.color).toBe("#f48fb1");
-    expect(readDrawingStyles(storage)["rect-1"]?.props.transparency).toBe(75);
+    writeDrawingStyle(storage, "rect-1", "XAUUSD", { color: "#2962ff", transparency: 40 }, { user: true });
+    expect(readDrawingStyles(storage)["rect-1"]?.props.color).toBe("#2962ff");
+    writeDrawingStyle(storage, "rect-1", "XAUUSD", { color: "#ffeb3b", transparency: 0 });
+    expect(readDrawingStyles(storage)["rect-1"]?.props.color).toBe("#2962ff");
+    expect(readDrawingStyles(storage)["rect-1"]?.props.transparency).toBe(40);
   });
 });
