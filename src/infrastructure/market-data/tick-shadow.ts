@@ -119,6 +119,27 @@ export function candlesLeavePriceGap(prev: Pick<Bar, "time" | "high" | "low" | "
  * print. The weekend and the New York break are more than three bars apart,
  * so those stay empty. No candle is added.
  */
+/** The session candle just before `time`, when it is close enough to be the same session. */
+export function previousSessionBar(bars: Iterable<Bar>, time: number, stepSec: number): Bar | null {
+  if (!(stepSec >= 60 && stepSec <= 3_600)) return null;
+  let prev: Bar | null = null;
+  for (const bar of bars) {
+    if (!(bar.time < time) || time - bar.time > stepSec * 3) continue;
+    if (!prev || bar.time > prev.time) prev = bar;
+  }
+  return prev;
+}
+
+/**
+ * The live candle is still the last bar, so its wick can be pulled back to
+ * the previous close. A broker update that shortens that wick is what opens
+ * the hole. The weekend and the New York break are left open.
+ */
+export function joinLiveCandle(prev: Bar | null, bar: Bar, stepSec: number): Bar {
+  if (!prev) return { ...bar };
+  return closePriceGaps([prev, bar], stepSec)[1] ?? { ...bar };
+}
+
 export function closePriceGaps(bars: readonly Bar[], stepSec: number): Bar[] {
   if (bars.length < 2 || !(stepSec >= 60 && stepSec <= 3_600)) {
     return bars.map((bar) => ({ ...bar }));
