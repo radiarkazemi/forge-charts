@@ -3,6 +3,8 @@ import type { Bar } from "@/domain";
 const DAY = 86_400;
 const WEEK = 604_800;
 const MONTH = 2_592_000;
+/** 1970-01-05, the first Monday, so multi-week groups do not start on Thursday. */
+const FIRST_MONDAY = 4 * DAY;
 
 /**
  * New York calendar date of a session stamp.
@@ -67,6 +69,58 @@ export function alignMonthBar(timeSec: number, months: number): number {
   const month0 = date.getUTCMonth();
   const startMonth = Math.floor(month0 / span) * span;
   return Math.floor(Date.UTC(date.getUTCFullYear(), startMonth, 1) / 1000);
+}
+
+/**
+ * A weekly or monthly candle is stamped at its open and stays the current
+ * bar until that period ends. Daily and intraday pages go stale after three
+ * hours so a dead feed is replaced by the broker book.
+ */
+export function seriesStampIsStale(lastOpenSec: number, nowSec: number, stepSec: number): boolean {
+  if (!Number.isFinite(lastOpenSec) || !Number.isFinite(nowSec)) return false;
+  const step = Math.max(1, stepSec);
+  const limit = step >= WEEK ? step + 3 * 3_600 : 3 * 3_600;
+  return nowSec - lastOpenSec > limit;
+}
+
+/**
+ * Roll session dailies into the broker week.
+ * The week is the Monday of the New York trading day, so Sunday 17:00/18:00
+ * opens the new week. A 7-day epoch bucket starts on Thursday and mixes
+ * Friday of one week with Monday of the next.
+ */
+export function aggregateWeekBars(bars: readonly Bar[], weeks = 1): Bar[] {
+  const span = Math.max(1, Math.floor(weeks));
+  const sorted = [...bars].sort((a, b) => a.time - b.time);
+  const out: Bar[] = [];
+  let cur: Bar | null = null;
+  let bucket = -1;
+  for (const bar of sorted) {
+    if (!Number.isFinite(bar.time)) continue;
+    const monday = chartPeriodOpen(bar.time, WEEK);
+    let start = monday;
+    if (span > 1) {
+      const index = Math.floor((monday - FIRST_MONDAY) / WEEK);
+      const grouped = index - ((index % span) + span) % span;
+      start = FIRST_MONDAY + grouped * WEEK;
+    }
+    if (!cur || start !== bucket) {
+      if (cur) out.push(cur);
+      bucket = start;
+      cur = { ...bar, time: start };
+      continue;
+    }
+    cur = {
+      time: start,
+      open: cur.open,
+      high: Math.max(cur.high, bar.high),
+      low: Math.min(cur.low, bar.low),
+      close: bar.close,
+      volume: cur.volume + bar.volume,
+    };
+  }
+  if (cur) out.push(cur);
+  return out;
 }
 
 /** Roll daily (or monthly) candles into calendar quarters, halves, or years. */

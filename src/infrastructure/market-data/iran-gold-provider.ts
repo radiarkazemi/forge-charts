@@ -407,7 +407,9 @@ export class IranGoldProvider implements MarketDataProvider {
     // never let a flat overwrite a ranged candle (killed 15S scroll-back).
     const byTime = new Map<number, Bar>();
     for (const b of bars) {
-      const t = alignTime(b.time, step);
+      // Weekly and monthly books are already one candle per period. Flooring
+      // them onto a Thursday/30-day epoch mixes two periods into one wick.
+      const t = step >= 604_800 ? Math.floor(b.time) : alignTime(b.time, step);
       // Drop pre/post cash-session hour stamps (07:00/08:00 flats looked fractal).
       if (step >= 3600 && step < 86_400 && !iranInCashSession(t)) continue;
       const next = { ...b, time: t };
