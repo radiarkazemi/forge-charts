@@ -844,6 +844,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                   | undefined;
                 return defaultToolProperties(toolName, (key) => frame?.TVSettings?.getJSON?.(key, null) ?? null);
               },
+              onCreateAlert: () => onCreateAlert(),
               onApply: (ids, props) => {
                 if (!widget) return;
                 const stamp = () => {
