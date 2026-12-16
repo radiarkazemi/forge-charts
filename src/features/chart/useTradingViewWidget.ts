@@ -27,6 +27,7 @@ import {
   isDealingRangeShape,
   mountDealingRangeFlyoutInjector,
   rememberDealingRangesOnChart,
+  noteSelectedFibFamily,
   seedDealingRangeTemplate,
   settleFibFamilyEdit,
 } from "./dealing-range";
@@ -802,6 +803,18 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           const paintLater = window.setTimeout(paintRemoteDrawings, 2_200);
           try {
             widget.subscribe("onSelectedLineToolChanged", applyToolColors as never);
+            try {
+              const selection = (
+                widget.activeChart() as {
+                  selection?: () => { onChanged?: () => { subscribe: (obj: null, cb: () => void) => void } };
+                }
+              ).selection?.();
+              selection?.onChanged?.().subscribe(null, () => {
+                if (widget) noteSelectedFibFamily(widget, storage);
+              });
+            } catch {
+              /* this library build has no selection subscription */
+            }
             widget.subscribe("study_event", schedulePersist as never);
             widget.subscribe("drawing_event", ((sourceId: string, eventType: string) => {
               if (Date.now() < ignoreDrawingsUntil) return;
@@ -851,6 +864,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const api = widget.activeChart();
               const selected =
                 (api as { selection?: () => { allSources?: () => string[] } }).selection?.().allSources?.() ?? [];
+              noteSelectedFibFamily(widget, storage);
               for (const id of selected) {
                 const entry = readDrawingStyles(storage)[String(id)];
                 if (entry?.userAt) {

@@ -4,6 +4,11 @@ import {
   DEALING_RANGE_OVERRIDES,
   assignFibFamilyEdit,
   flattenFibOverrides,
+  DEALING_DEFAULTS_BACKUP_KEY,
+  DEALING_RANGE_FAVORITE_TOOL,
+  FIB_DEFAULTS_BACKUP_KEY,
+  FIB_DEFAULTS_KEY,
+  installDealingRangeFavorite,
   isDealingRangeFavorite,
   isDealingRangeProperties,
   mergeDealingRangeFavorite,
@@ -12,7 +17,9 @@ import {
   nestedPropertiesFromOverrides,
   readDealingRangeOverrides,
   readFibRetracementOverrides,
+  routeFibRetracementDefault,
   toggleDealingRangeFavorite,
+  withDealingRangeLevels,
   writeDealingRangeOverrides,
   writeFibRetracementOverrides,
 } from "../src/features/chart/dealing-range";
@@ -130,6 +137,77 @@ describe("dealing range stays separate from fib retracement", () => {
     );
     expect(styles?.overrides["linetoolfibretracement.level4.color"]).toBe("#222222");
     expect(styles?.overrides["linetoolfibretracement.level1.color"]).toBe("#111111");
+  });
+
+  it("keeps a fib edit from replacing the saved dealing range default", () => {
+    const fib = JSON.stringify({ level1: { coeff: 0, color: "#112233", text: "" } });
+    const dealing = JSON.stringify({
+      level1: { coeff: 0, color: "#26a69a", text: "Discount" },
+      level7: { coeff: 1, color: "#ef5350", text: "Premium" },
+    });
+    const map = {
+      [FIB_DEFAULTS_KEY]: fib,
+      [FIB_DEFAULTS_BACKUP_KEY]: fib,
+      [DEALING_DEFAULTS_BACKUP_KEY]: dealing,
+    };
+    const afterFib = routeFibRetracementDefault(map, fib, "fib");
+    expect(afterFib[DEALING_DEFAULTS_BACKUP_KEY]).toBe(dealing);
+    expect(afterFib[FIB_DEFAULTS_KEY]).toBe(fib);
+    const afterDealing = routeFibRetracementDefault(map, dealing, "dealing", false);
+    expect(afterDealing[FIB_DEFAULTS_BACKUP_KEY]).toBe(fib);
+    expect(afterDealing[FIB_DEFAULTS_KEY]).toBe(fib);
+    expect(afterDealing[DEALING_DEFAULTS_BACKUP_KEY]).toBe(dealing);
+    const whileDrawing = routeFibRetracementDefault(map, dealing, "dealing", true);
+    expect(whileDrawing[FIB_DEFAULTS_KEY]).toBe(dealing);
+    expect(whileDrawing[FIB_DEFAULTS_BACKUP_KEY]).toBe(fib);
+    const leaked = routeFibRetracementDefault(map, dealing, "fib", false);
+    expect(leaked[FIB_DEFAULTS_KEY]).toBe(fib);
+    expect(leaked[DEALING_DEFAULTS_BACKUP_KEY]).toBe(dealing);
+  });
+
+  it("builds dealing range levels without dropping the rest of the fib tool", () => {
+    const prefs = withDealingRangeLevels({
+      trendline: { color: "#112233", linewidth: 2 },
+      level1: { coeff: 0, color: "#000000", text: "" },
+    });
+    expect((prefs.trendline as { color: string }).color).toBe("#112233");
+    expect((prefs.level1 as { text: string }).text).toBe("Discount");
+    expect((prefs.level4 as { text: string }).text).toBe("EQ");
+    expect((prefs.level7 as { text: string }).text).toBe("Premium");
+  });
+
+  it("registers Dealing Range on the library favorite list", () => {
+    const info: Record<string, { localizedName?: string; icon?: string; name?: string }> = {
+      LineToolFibRetracement: { name: "LineToolFibRetracement", localizedName: "Fib Retracement", icon: "<svg></svg>" },
+    };
+    const favorites: string[] = [];
+    const store = {
+      addFavorite(name: string) {
+        favorites.push(name);
+        return true;
+      },
+      removeFavorite(name: string) {
+        const index = favorites.indexOf(name);
+        if (index >= 0) favorites.splice(index, 1);
+        return true;
+      },
+      isFavorite(name: string) {
+        return favorites.includes(name);
+      },
+    };
+    const win = {
+      webpackChunktradingview: {
+        push(data: unknown) {
+          const runtime = (data as [unknown, unknown, (req: (id: number) => unknown) => void])[2];
+          runtime((id: number) => (id === 2627 ? { lineToolsInfo: info } : { LinetoolsFavoritesStore: store }));
+        },
+      },
+    } as unknown as Window;
+    expect(installDealingRangeFavorite(win)).toBe(true);
+    expect(info[DEALING_RANGE_FAVORITE_TOOL]?.localizedName).toBe("Dealing Range");
+    const added = (win as Window & { __forgeDealingFavorites?: typeof store }).__forgeDealingFavorites;
+    expect(added?.addFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
+    expect(store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
   });
 
   it("does not push fib colors through the shared template", () => {
