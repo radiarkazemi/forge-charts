@@ -14,7 +14,7 @@ import {
   isBrokerClose,
   releaseAfterClose,
 } from "@/infrastructure/market-data/session-bars";
-import { candlesLeavePriceGap, closePriceGaps } from "@/infrastructure/market-data/tick-shadow";
+import { joinLiveCandle, previousSessionBar } from "@/infrastructure/market-data/tick-shadow";
 import {
   appendLive,
   emptyTseSeries,
@@ -946,25 +946,14 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     };
     const pushBar = (raw: Bar) => {
       if (this.replayActive) return;
-      const prior = chartTime > 0 ? paintedByTime.get(chartTime) : undefined;
-      const bar =
-        prior && prior.time < raw.time ? (closePriceGaps([prior, raw], step)[1] ?? raw) : raw;
-      // A 1m hole between wicks is not on the broker. Reload that page so the
-      // broker candles replace the ones the live tape cut short.
-      const seen = new Map(paintedByTime);
-      seen.set(bar.time, bar);
-      const ordered = [...seen.values()].sort((a, b) => a.time - b.time);
-      for (let i = 1; i < ordered.length; i += 1) {
-        if (candlesLeavePriceGap(ordered[i - 1]!, ordered[i]!, step)) {
-          this.requestResync(symbol, resKey, onResetCacheNeeded);
-          break;
-        }
-      }
       // The library drops a bar older than the one it already cached.
       // Moving that candle onto the live timestamp painted the closed wick
       // on the candle that is still forming.
-      if (lastSent > 0 && bar.time < lastSent) return;
-      const safe = bar;
+      if (lastSent > 0 && raw.time < lastSent) return;
+      // A broker update can shorten the wick that was touching the previous
+      // candle. Pull this candle back to that close while it is still the
+      // last bar. The chart does not reload.
+      const safe = joinLiveCandle(previousSessionBar(paintedByTime.values(), raw.time, step), raw, step);
       try {
         const canonical = canonicalizeBar(symbol, resolution, safe);
         const packed =

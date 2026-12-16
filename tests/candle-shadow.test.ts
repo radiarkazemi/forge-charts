@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bar } from "@/domain";
-import { allowPrint, brokerWickRoom, candlesLeavePriceGap, closePriceGaps, clipFreshBrokerWick, emptyShadowGuard, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
+import { allowPrint, brokerWickRoom, candlesLeavePriceGap, closePriceGaps, clipFreshBrokerWick, emptyShadowGuard, joinLiveCandle, previousSessionBar, shadowLimit } from "@/infrastructure/market-data/tick-shadow";
 
 function candle(open: number, high: number, low: number, close: number): Bar {
   return { time: 1_700_000_000, open, high, low, close, volume: 1 };
@@ -95,5 +95,29 @@ describe("live candle shadow", () => {
     expect(closed).toMatchObject({ open: 3687.45, high: 3687.45, low: 3685.25, close: 3685.32 });
     expect(later).toMatchObject({ open: 3680, high: 3682, low: 3678, close: 3681 });
     expect(candlesLeavePriceGap(kept!, closed!, 60)).toBe(false);
+  });
+
+  it("keeps a shortened live candle touching the one before it", () => {
+    const prev = candle(3710, 3712, 3708, 3709);
+    prev.time = 1_700_000_000;
+    const shortened = candle(3702, 3704, 3700, 3701);
+    shortened.time = prev.time + 60;
+    const joined = joinLiveCandle(prev, shortened, 60);
+    expect(joined.low).toBeLessThanOrEqual(prev.high);
+    expect(joined.open).toBe(prev.close);
+    expect(prev.low).toBe(3708);
+    expect(joinLiveCandle(previousSessionBar([prev, shortened], shortened.time, 60), shortened, 60).open).toBe(3709);
+  });
+
+  it("leaves a candle that already touches, and a break, unchanged", () => {
+    const prev = candle(3710, 3712, 3708, 3709);
+    prev.time = 1_700_000_000;
+    const touching = candle(3709, 3711, 3707, 3710);
+    touching.time = prev.time + 60;
+    expect(joinLiveCandle(prev, touching, 60)).toMatchObject({ open: 3709, high: 3711, low: 3707, close: 3710 });
+    const afterBreak = candle(3680, 3682, 3678, 3681);
+    afterBreak.time = prev.time + 4 * 3600;
+    expect(previousSessionBar([prev], afterBreak.time, 60)).toBeNull();
+    expect(joinLiveCandle(null, afterBreak, 60)).toMatchObject({ open: 3680, close: 3681 });
   });
 });
