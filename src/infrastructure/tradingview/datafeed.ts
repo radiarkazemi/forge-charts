@@ -111,6 +111,19 @@ function barStep(resolution: string): number {
 function liveBarOpen(symbol: SymbolInfo, resolution: string, nowSec: number, step: number): number {
   const hour = intradaySessionOpenHour(symbol.exchange, symbol.ticker, resolution);
   if (hour != null) return alignSessionBarTime(nowSec, step, hour);
+  // Weekly is the New York trading week (Monday), not a Thursday epoch block.
+  // Tehran and TSE books keep their own stamps.
+  const book = symbol.exchange.toUpperCase();
+  if (
+    step >= 604_800 &&
+    step < 2_592_000 &&
+    book !== "TSE" &&
+    book !== "IRAN" &&
+    book !== "TGJU" &&
+    book !== "FARAZ"
+  ) {
+    return chartPeriodOpen(nowSec, 604_800);
+  }
   const size = Math.max(1, step);
   return nowSec - (nowSec % size);
 }

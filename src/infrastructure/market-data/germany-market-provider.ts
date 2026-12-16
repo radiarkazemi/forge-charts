@@ -9,7 +9,7 @@ import {
   mongoHistoryPlan,
 } from "./cp-chart-history";
 import { mergeSessionBars } from "./session-fill";
-import { aggregateMonthBars } from "./calendar-bars";
+import { aggregateMonthBars, aggregateWeekBars, chartPeriodOpen, seriesStampIsStale } from "./calendar-bars";
 import { aggregateBars, liveSecondUpdate, presentSecondBars } from "./synthesize-seconds";
 import { adoptBrokerCandle, markBrokerClose } from "./session-bars";
 import { allowPrint, candlesLeavePriceGap, clipFreshBrokerWick, emptyShadowGuard } from "./tick-shadow";
@@ -88,7 +88,10 @@ function ohlcPlan(interval: Interval): { request: string; aggregateStep: number 
   }
   if (unit === "days" && count === 1) return { request: "1D", aggregateStep: 0 };
   if (unit === "months" && count > 1) return { request: "1D", aggregateStep: 0 };
-  if (unit === "weeks" || unit === "months" || unit === "days") {
+  // The broker week is Sunday 17:00/18:00 New York through Friday. Grouping
+  // seven dailies from the Unix epoch starts on Thursday and mixes two weeks.
+  if (unit === "weeks") return { request: count === 1 ? "1W" : "1D", aggregateStep: 0 };
+  if (unit === "months" || unit === "days") {
     return { request: "1D", aggregateStep: seconds };
   }
   return { request: "15", aggregateStep: 0 };
@@ -293,10 +296,9 @@ function parseBar(row: unknown): Bar | null {
 }
 
 /** An open session whose last candle is hours old is a dead feed, not a close. */
-function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo): boolean {
+function barsAreStale(bars: readonly Bar[], symbol: SymbolInfo, stepSec: number): boolean {
   if (!bars.length || !isMarketSessionOpen(symbol)) return false;
-  const last = bars[bars.length - 1]!.time;
-  return Math.floor(Date.now() / 1000) - last > 3 * 3600;
+  return seriesStampIsStale(bars[bars.length - 1]!.time, Math.floor(Date.now() / 1000), stepSec);
 }
 
 /** A print from another market (PAXG versus FOREXCOM) must not paint a wick. */
@@ -334,14 +336,17 @@ function applyTick(
   /** 2H–12H broker session (NY open hour). Null keeps the UTC clock bucket. */
   sessionOpen: number | null = null,
   dailyOpenHour = 17,
+  /** Weekly (and any other calendar bucket) must not use the Unix-epoch grid. */
+  openOf?: (tsSec: number) => number,
 ): Bar {
   if (Number.isFinite(tsSec)) noteBrokerTime(tsSec);
   const nowSec = brokerNowSec();
+  const clockBucket = (ts: number) => (openOf ? openOf(ts) : alignTime(ts, step));
   const wallBucket = fxDaily
     ? alignFxSessionDailyTime(nowSec, dailyOpenHour)
     : sessionOpen != null
       ? alignSessionBarTime(nowSec, step, sessionOpen)
-      : alignTime(nowSec, step);
+      : clockBucket(nowSec);
   const vol = Math.max(0, volumeDelta);
   // Until the broker clock is known, keep updating the open candle. Rolling on
   // the computer clock opens the next minute early (countdown stuck near 52s).
@@ -353,7 +358,7 @@ function applyTick(
       ? alignFxSessionDailyTime(localNow, dailyOpenHour)
       : sessionOpen != null
         ? alignSessionBarTime(localNow, step, sessionOpen)
-        : alignTime(localNow, step);
+        : clockBucket(localNow);
     if (current.time >= localBucket) {
       return {
         time: current.time,
@@ -975,7 +980,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
           bars = [];
         }
       }
-      if ((route.kind === "metal" || route.kind === "forex") && barsAreStale(bars, symbol)) {
+      if ((route.kind === "metal" || route.kind === "forex") && barsAreStale(bars, symbol, step)) {
         bars = [];
       }
       // Mongo on the product host is often down. Every book, including FX,
@@ -1005,7 +1010,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         // become the 15m series. The broker book below still has the spike.
         if (
           fill.length &&
-          !barsAreStale(fill, symbol) &&
+          !barsAreStale(fill, symbol, step) &&
           historyPageReaches(fill[fill.length - 1]!.time, end ?? fill[fill.length - 1]!.time)
         ) {
           bars = fill;
@@ -1030,6 +1035,7 @@ export class GermanyMarketProvider implements MarketDataProvider {
         end,
       );
       if (rescued.length && session != null) bars = aggregateSessionBars(rescued, step, session);
+      else if (rescued.length && unit === "weeks" && count > 1) bars = aggregateWeekBars(rescued, count);
       else if (rescued.length && plan.aggregateStep > 0) bars = aggregateBars(rescued, plan.aggregateStep);
       else if (rescued.length) bars = rescued;
       if (end && unit === "minutes" && bars.length && !historyPageReaches(bars[bars.length - 1]!.time, end)) {
@@ -1054,6 +1060,11 @@ export class GermanyMarketProvider implements MarketDataProvider {
     if (unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal")) {
       const hour = brokerIntradayOpenHour(symbol.exchange, symbol.ticker) ?? 17;
       filtered = alignFxDailyBars(filtered, hour).filter((b) => b.time < before);
+    }
+    // One candle per trading week, stamped on Monday so the live quote updates
+    // that same bar. Sunday 17:00/18:00 New York belongs to the new week.
+    if (unit === "weeks") {
+      filtered = aggregateWeekBars(filtered, count).filter((b) => b.time < before);
     }
     if (!filtered.length) return [];
     if (
@@ -1084,14 +1095,17 @@ export class GermanyMarketProvider implements MarketDataProvider {
       unit === "days" && count === 1 && (route.kind === "forex" || route.kind === "metal");
     const dailyOpenHour = fxDaily ? brokerIntradayOpenHour(symbol.exchange, symbol.ticker) ?? 17 : 17;
     const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, interval);
+    const weekOpen = (tsSec: number) => chartPeriodOpen(tsSec, 604_800);
     const alignOpen = (tsSec: number): number =>
-      unit === "months"
-        ? alignToInterval(tsSec, interval)
-        : fxDaily
-          ? alignFxSessionDailyTime(tsSec, dailyOpenHour)
-          : sessionOpen != null
-            ? alignSessionBarTime(tsSec, step, sessionOpen)
-            : alignTime(tsSec, step);
+      unit === "weeks"
+        ? weekOpen(tsSec)
+        : unit === "months"
+          ? alignToInterval(tsSec, interval)
+          : fxDaily
+            ? alignFxSessionDailyTime(tsSec, dailyOpenHour)
+            : sessionOpen != null
+              ? alignSessionBarTime(tsSec, step, sessionOpen)
+              : alignTime(tsSec, step);
     const disposers: Unsubscribe[] = [];
     let current: Bar | null = null;
     let lastEmittedClose = Number.NaN;
@@ -1156,7 +1170,19 @@ export class GermanyMarketProvider implements MarketDataProvider {
       lastPrice = price;
       // Paint the live price immediately. Waiting for the history seed left the
       // 1m candle sitting on its low while 15s and 30s already showed the quote.
-      emit(applyTick(current, price, ts, step, volumeDelta, fxDaily, sessionOpen, dailyOpenHour));
+      emit(
+        applyTick(
+          current,
+          price,
+          ts,
+          step,
+          volumeDelta,
+          fxDaily,
+          sessionOpen,
+          dailyOpenHour,
+          unit === "weeks" ? weekOpen : undefined,
+        ),
+      );
     };
 
     // Seed forming bar from real OHLC before applying live ticks (avoids flat O=H=L=C).
@@ -1757,6 +1783,8 @@ export class GermanyMarketProvider implements MarketDataProvider {
     const requestLimit =
       plan.aggregateStep > 0 ? Math.min(MAX_BARS, Math.max(limit * 12, limit + 30)) : Math.min(MAX_BARS, limit);
     const raw = await fetchOhlc(route.apiSymbol, route.exchange, plan.request, requestLimit, timeoutMs, endSec);
+    const parsed = parseInterval(interval);
+    if (parsed.unit === "weeks" && parsed.count > 1) return aggregateWeekBars(raw, parsed.count);
     if (plan.aggregateStep > 0) return aggregateBars(raw, plan.aggregateStep);
     // Even for "native" Germany intervals, when the request TF differs from what we store
     // deeply in Mongo we already preferred Mongo. Here just return Germany's bars.
