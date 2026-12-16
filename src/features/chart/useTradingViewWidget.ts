@@ -27,6 +27,7 @@ import {
   isDealingRangeShape,
   mountDealingRangeFlyoutInjector,
   rememberDealingRangesOnChart,
+  watchDealingRangeFrame,
   noteSelectedFibFamily,
   seedDealingRangeTemplate,
   settleFibFamilyEdit,
@@ -332,7 +333,11 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         ...(options.overrides ?? {}),
         ...overridesFromStyles(readToolStyles(storage)),
       };
+      const unwatchDealingRange = watchDealingRangeFrame(container);
       widget = new Widget(options);
+      (
+        widget as unknown as { __forgeDealingRangeUnwatch?: () => void }
+      ).__forgeDealingRangeUnwatch = unwatchDealingRange;
 
       ready = false;
       window.clearTimeout(readyTimer);
@@ -1103,6 +1108,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               chartWidget.saveChartToServer(undefined, undefined, { chartName: chosen });
             },
             currentLayoutName: () => layouts.currentLayoutName(),
+            currentLayoutId: () => layouts.currentLayoutId(),
             onCopyLayout: (name) => {
               chartWidget.save((state) => {
                 layouts.markExplicitSave();
@@ -1260,6 +1266,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       unmountGapReload?.();
       unmountGapReload = null;
       try {
+        (widget as unknown as { __forgePersistLeave?: () => void; __forgeDealingRangeUnwatch?: () => void } | null)
+          ?.__forgeDealingRangeUnwatch?.();
         (widget as unknown as { __forgePersistLeave?: () => void } | null)?.__forgePersistLeave?.();
       } catch {
         /* ignore */

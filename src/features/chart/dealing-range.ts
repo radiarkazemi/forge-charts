@@ -99,10 +99,12 @@ export const DEALING_RANGE_FAVORITE_KEY = "forge.dealingRange.favorite.v1";
 export const FIB_DEFAULTS_KEY = "linetoolfibretracement";
 export const FIB_DEFAULTS_BACKUP_KEY = "forge.linetoolfibretracement.fib";
 export const DEALING_DEFAULTS_BACKUP_KEY = "forge.linetoolfibretracement.dealing";
-export const DEALING_RANGE_FAVORITE_TOOL = "ForgeDealingRange";
+/** Same name shape as LineToolFibRetracement, so the chart's own favorite star accepts it. */
+export const DEALING_RANGE_FAVORITE_TOOL = "LineToolDealingRange";
 const USER_SETTINGS_MAP = "forge.tv.userSettings.v1";
 const LINE_TOOLS_INFO_MODULE = 2627;
 const FAVORITES_MODULE = 26744;
+const LINE_TOOL_LOADER_MODULE = 77336;
 
 /** Fib template restored when nobody has saved a fib of their own yet. */
 export const FIB_TEMPLATE_AFTER_DEALING_RANGE: Record<string, string | number | boolean> = {
@@ -187,7 +189,9 @@ export function isWritingFibDefaults(): boolean {
 
 export function bindChartWindow(win: Window | null): void {
   chartWin = win;
-  if (win) installDealingRangeFavorite(win);
+  if (!win) return;
+  installDealingRangeTool(win);
+  installDealingRangeFavorite(win);
 }
 
 export function isDealingRangeArmed(): boolean {
@@ -646,6 +650,166 @@ export function noteSelectedFibFamily(widget: IChartingLibraryWidget, storage: K
   else defaultsOwner = "fib";
 }
 
+type PropNode = {
+  setValue?: (value: unknown) => void;
+  childs?: () => Record<string, PropNode>;
+};
+
+/** Discount / EQ / Premium on a fresh Dealing Range, before the user has saved one. */
+export function applyDealingRangeProperties(props: { childs?: () => Record<string, PropNode> }): void {
+  const root = props.childs?.();
+  if (!root) return;
+  const write = (node: PropNode | undefined, value: unknown) => node?.setValue?.(value);
+  const setLevel = (name: string, coeff: number, color: string, text: string, visible: boolean) => {
+    const level = root[name]?.childs?.();
+    if (!level) return;
+    write(level.coeff, coeff);
+    write(level.color, color);
+    write(level.text, text);
+    write(level.visible, visible);
+  };
+  setLevel("level1", 0, "#26a69a", "Discount", true);
+  setLevel("level2", 0.236, "#787B86", "", false);
+  setLevel("level3", 0.382, "#787B86", "", false);
+  setLevel("level4", 0.5, "#ff9800", "EQ", true);
+  setLevel("level5", 0.618, "#787B86", "", false);
+  setLevel("level6", 0.786, "#787B86", "", false);
+  setLevel("level7", 1, "#ef5350", "Premium", true);
+  for (let level = 8; level <= 24; level += 1) setLevel(`level${level}`, 0, "#787B86", "", false);
+  write(root.transparency, 80);
+  write(root.showText, true);
+  write(root.showCoeffs, true);
+  write(root.showPrices, true);
+  write(root.fillBackground, true);
+  write(root.coeffsAsPercents, false);
+}
+
+interface FibToolClass {
+  new (model: unknown, properties: unknown, source: unknown, options: unknown): { name(): string };
+  createProperties(theme: unknown, state?: unknown): {
+    _defaultName?: string;
+    mergeAndFire?: (state: unknown) => void;
+  };
+}
+
+/**
+ * A line tool class in the chart iframe, with its own saved defaults.
+ * Fib Retracement keeps `linetoolfibretracement`.
+ */
+export function dealingRangeToolClass(win: Window, Fib: FibToolClass): FibToolClass {
+  const factory = (win as unknown as { Function: typeof Function }).Function(
+    "Fib",
+    "applyDefaults",
+    `return class LineToolDealingRange extends Fib {
+      constructor(model, properties, source, options) {
+        var theme = null;
+        try { theme = model.backgroundTheme().spawnOwnership(); } catch (e) {}
+        super(model, properties != null ? properties : LineToolDealingRange.createProperties(theme), source, options);
+      }
+      name() { return "Dealing Range"; }
+      static createProperties(theme, state) {
+        var props = Fib.createProperties(theme, state);
+        try { props._defaultName = "linetooldealingrange"; } catch (e) {}
+        if (state) return props;
+        var saved = null;
+        try {
+          saved = window.TVSettings && window.TVSettings.getJSON("linetooldealingrange", null);
+        } catch (e) {}
+        if (saved && typeof props.mergeAndFire === "function") props.mergeAndFire(saved);
+        else applyDefaults(props);
+        return props;
+      }
+    };`,
+  ) as (fib: FibToolClass, apply: typeof applyDealingRangeProperties) => FibToolClass;
+  return factory(Fib, applyDealingRangeProperties);
+}
+
+type LoaderFactory = ((this: unknown, ...args: unknown[]) => unknown) & { __forge?: boolean };
+
+type WebpackRequire = ((id: number) => unknown) & {
+  m?: Record<number, LoaderFactory>;
+  c?: Record<number, { exports: unknown }>;
+};
+
+type ChartWindow = Window & {
+  Map: { prototype: { set: (key: unknown, value: unknown) => unknown } };
+};
+
+/** Register LineToolDealingRange beside the other drawing tools before that list is built. */
+export function installDealingRangeTool(win: Window): void {
+  const holder = win as Window & {
+    __forgeDealingRangeTool?: boolean;
+    webpackChunktradingview?: { push: (data: unknown) => unknown };
+  };
+  if (holder.__forgeDealingRangeTool) return;
+  const proto = (win as ChartWindow).Map?.prototype;
+  if (!proto) return;
+  holder.__forgeDealingRangeTool = true;
+  const original = proto.set;
+  proto.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+    const result = original.call(this, key, value);
+    if (key === "LineToolFibRetracement" && typeof value === "function" && !this.has(DEALING_RANGE_FAVORITE_TOOL)) {
+      original.call(this, DEALING_RANGE_FAVORITE_TOOL, async () => {
+        const Fib = (await (value as () => Promise<FibToolClass>)()) as FibToolClass;
+        return dealingRangeToolClass(win, Fib);
+      });
+    }
+    return result;
+  };
+  if (!holder.webpackChunktradingview?.push) return;
+  try {
+    holder.webpackChunktradingview.push([
+      ["forge-dealing-range-tool"],
+      {},
+      (req: WebpackRequire) => {
+        const factory = req.m?.[LINE_TOOL_LOADER_MODULE];
+        if (!factory || factory.__forge || req.c?.[LINE_TOOL_LOADER_MODULE]) return;
+        const wrapped = function (this: unknown, ...args: unknown[]) {
+          const current = (win as ChartWindow).Map.prototype.set;
+          (win as ChartWindow).Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+            const out = current.call(this, key, value);
+            if (key === "LineToolFibRetracement" && typeof value === "function" && !this.has(DEALING_RANGE_FAVORITE_TOOL)) {
+              current.call(this, DEALING_RANGE_FAVORITE_TOOL, async () => {
+                const Fib = (await (value as () => Promise<FibToolClass>)()) as FibToolClass;
+                return dealingRangeToolClass(win, Fib);
+              });
+            }
+            return out;
+          };
+          try {
+            return factory.apply(this, args);
+          } finally {
+            (win as ChartWindow).Map.prototype.set = current;
+          }
+        };
+        wrapped.__forge = true;
+        req.m![LINE_TOOL_LOADER_MODULE] = wrapped;
+      },
+    ]);
+  } catch {
+    /* the chart library has not published its loader yet */
+  }
+}
+
+export function watchDealingRangeFrame(container: HTMLElement): () => void {
+  const arm = () => {
+    const iframe = container.querySelector("iframe");
+    const win = iframe?.contentWindow;
+    if (win) installDealingRangeTool(win);
+    if (iframe && iframe.dataset.forgeDealingRangeLoad !== "1") {
+      iframe.dataset.forgeDealingRangeLoad = "1";
+      iframe.addEventListener("load", () => {
+        const next = iframe.contentWindow;
+        if (next) installDealingRangeTool(next);
+      });
+    }
+  };
+  arm();
+  const observer = new MutationObserver(arm);
+  observer.observe(container, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
 interface FavoriteStore {
   addFavorite(name: string): boolean;
   removeFavorite(name: string): boolean;
@@ -704,11 +868,56 @@ export function toggleDealingRangeLibraryFavorite(win: Window | null): boolean |
   return store.isFavorite(DEALING_RANGE_FAVORITE_TOOL);
 }
 
-/** The next click draws a Dealing Range, then the fib template goes back. */
+const INIT_LINE_TOOL_MODULE = 32755;
+
+function readInitLineTool(win: Window): ((name: string) => Promise<unknown>) | null {
+  const holder = win as Window & {
+    __forgeInitLineTool?: (name: string) => Promise<unknown>;
+    webpackChunktradingview?: { push: (data: unknown) => unknown };
+  };
+  if (holder.__forgeInitLineTool) return holder.__forgeInitLineTool;
+  if (!holder.webpackChunktradingview?.push) return null;
+  try {
+    holder.webpackChunktradingview.push([
+      ["forge-init-line-tool"],
+      {},
+      (req: (id: number) => { initLineTool?: (name: string) => Promise<unknown> }) => {
+        const fn = req(INIT_LINE_TOOL_MODULE).initLineTool;
+        if (fn) holder.__forgeInitLineTool = fn;
+      },
+    ]);
+  } catch {
+    return null;
+  }
+  return holder.__forgeInitLineTool ?? null;
+}
+
+async function selectDealingRangeTool(_widget: IChartingLibraryWidget, win: Window | null): Promise<boolean> {
+  if (!win) return false;
+  const init = readInitLineTool(win);
+  if (!init) return false;
+  try {
+    await init(DEALING_RANGE_FAVORITE_TOOL);
+  } catch {
+    return false;
+  }
+  const tool = (win as { saver?: { _chartWidgetCollection?: { _tool?: { setValue?: (name: string) => void } } } }).saver
+    ?._chartWidgetCollection?._tool;
+  if (typeof tool?.setValue !== "function") return false;
+  tool.setValue(DEALING_RANGE_FAVORITE_TOOL);
+  return true;
+}
+
+/** The next click draws a Dealing Range. Fib Retracement keeps its own defaults. */
 export async function activateDealingRange(
   widget: IChartingLibraryWidget,
   storage: KeyValueStorage,
 ): Promise<void> {
+  if (chartWin) {
+    installDealingRangeTool(chartWin);
+    installDealingRangeFavorite(chartWin);
+  }
+  if (await selectDealingRangeTool(widget, chartWin)) return;
   captureFibTemplateFromChart(widget, storage);
   dealingRangeArmed = true;
   showDealingRangeDefaults(storage);
@@ -814,6 +1023,7 @@ function paintLibraryStar(doc: Document, star: HTMLElement, on: boolean): void {
   if (on && filled) star.innerHTML = filled.innerHTML;
   else if (!on && star.dataset.forgeStarEmpty) star.innerHTML = star.dataset.forgeStarEmpty;
   star.setAttribute("aria-pressed", on ? "true" : "false");
+  star.style.color = on ? "#fbc02d" : "";
 }
 
 function dealingRangeFavoriteHost(doc: Document): HTMLElement {
@@ -912,12 +1122,7 @@ export function mountDealingRangeFlyoutInjector(
   const onDocClick = (ev: Event) => {
     const target = ev.target;
     if (!(target instanceof Element)) return;
-    if (target.closest(`[data-name="FavoriteToolbar${DEALING_RANGE_FAVORITE_TOOL}"]`)) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (ev.type === "pointerdown") onActivate();
-      return;
-    }
+    if (target.closest(`[data-name="FavoriteToolbar${DEALING_RANGE_FAVORITE_TOOL}"]`)) return;
     if (target.closest("[data-name^='FavoriteToolbar']")) {
       onDisarm();
       return;
@@ -981,7 +1186,7 @@ export function mountDealingRangeFlyoutInjector(
 
     const item = pitchfanRow.cloneNode(true) as HTMLElement;
     item.setAttribute("data-forge-dealing-range", "1");
-    item.setAttribute("data-name", "ForgeDealingRange");
+    item.setAttribute("data-name", DEALING_RANGE_FAVORITE_TOOL);
     item.removeAttribute("data-tooltip");
     item.removeAttribute("aria-keyshortcuts");
 
@@ -1021,6 +1226,9 @@ export function mountDealingRangeFlyoutInjector(
       if (target instanceof Element && target.closest("[data-forge-dealing-range-star], [class*='favorite-']")) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (typeof (ev as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+          (ev as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+        }
         bindChartWindow(doc.defaultView);
         const library = toggleDealingRangeLibraryFavorite(doc.defaultView);
         const on = library ?? toggleDealingRangeFavorite(storage);

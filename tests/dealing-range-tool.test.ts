@@ -8,6 +8,8 @@ import {
   DEALING_RANGE_FAVORITE_TOOL,
   FIB_DEFAULTS_BACKUP_KEY,
   FIB_DEFAULTS_KEY,
+  applyDealingRangeProperties,
+  dealingRangeToolClass,
   installDealingRangeFavorite,
   isDealingRangeFavorite,
   isDealingRangeProperties,
@@ -208,6 +210,46 @@ describe("dealing range stays separate from fib retracement", () => {
     const added = (win as Window & { __forgeDealingFavorites?: typeof store }).__forgeDealingFavorites;
     expect(added?.addFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
     expect(store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
+  });
+
+  it("keeps Dealing Range defaults on their own tool", () => {
+    const levels: Record<string, { values: Record<string, unknown>; childs: () => Record<string, { setValue: (v: unknown) => void }> }> = {};
+    const level = () => {
+      const values: Record<string, unknown> = {};
+      return {
+        values,
+        childs: () => ({
+          coeff: { setValue: (value: unknown) => { values.coeff = value; } },
+          color: { setValue: (value: unknown) => { values.color = value; } },
+          text: { setValue: (value: unknown) => { values.text = value; } },
+          visible: { setValue: (value: unknown) => { values.visible = value; } },
+        }),
+      };
+    };
+    for (let index = 1; index <= 24; index += 1) levels[`level${index}`] = level();
+    class Fib {
+      static createProperties() {
+        return { _defaultName: "linetoolfibretracement", childs: () => levels };
+      }
+      props: { _defaultName?: string };
+      constructor(_model: unknown, properties: { _defaultName?: string }) {
+        this.props = properties;
+      }
+      name() {
+        return "Fib Retracement";
+      }
+    }
+    const Tool = dealingRangeToolClass({ Function } as unknown as Window, Fib as never);
+    const props = Tool.createProperties(null);
+    expect(props._defaultName).toBe("linetooldealingrange");
+    expect(levels.level1?.values.text).toBe("Discount");
+    expect(levels.level4?.values.text).toBe("EQ");
+    expect(levels.level7?.values.text).toBe("Premium");
+    expect(levels.level2?.values.visible).toBe(false);
+    const tool = new Tool({ backgroundTheme: () => ({ spawnOwnership: () => null }) }, undefined, null, null);
+    expect(tool.name()).toBe("Dealing Range");
+    expect(tool.props._defaultName).toBe("linetooldealingrange");
+    expect(applyDealingRangeProperties).toBeTypeOf("function");
   });
 
   it("does not push fib colors through the shared template", () => {

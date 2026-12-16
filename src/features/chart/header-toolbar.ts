@@ -3,6 +3,7 @@ import { activeProfile, type Settings } from "@/application";
 import type { IChartingLibraryWidget, StudyTemplateMetaInfo } from "@/infrastructure/tradingview";
 import { CHART_LAYOUT_CHOICES, PHONE_LAYOUT_IDS } from "./chart-layouts";
 import { studyIdForName } from "./forge-indicators-catalog";
+import { isChartSaveShortcut, isTextEntryTarget, stampLibraryLayout } from "./layout-save";
 
 /** Faraz / TV-style person silhouette (not first-letter chip). */
 function profilePersonIcon(): string {
@@ -59,6 +60,8 @@ export interface HeaderToolbarHandlers {
   readonly onSaveNamedLayout?: (name?: string) => void;
   /** Name the user gave this layout. Empty until they rename it. */
   readonly currentLayoutName?: () => string;
+  /** Id of the layout that is already open. Ctrl+S updates this one. */
+  readonly currentLayoutId?: () => string | number | undefined;
   readonly onCopyLayout?: (name: string) => void;
   readonly onLoadLayout?: (id: string | number) => void;
   readonly onDownloadChartData?: () => void;
@@ -590,6 +593,34 @@ function mountSaveMenu(doc: Document, widget: IChartingLibraryWidget, handlers: 
   const saveCurrent = () => {
     handlers.onSaveNamedLayout?.(layoutNameOf(widget, handlers));
   };
+
+  const publishSavedLayout = () => {
+    const id = handlers.currentLayoutId?.();
+    if (id == null || id === "") return false;
+    return stampLibraryLayout(doc.defaultView, id, layoutNameOf(widget, handlers));
+  };
+  publishSavedLayout();
+  const publishTimer = window.setInterval(() => {
+    if (publishSavedLayout()) window.clearInterval(publishTimer);
+  }, 400);
+  window.setTimeout(() => window.clearInterval(publishTimer), 8000);
+
+  if (doc.documentElement.getAttribute("data-forge-save-key") !== "1") {
+    doc.documentElement.setAttribute("data-forge-save-key", "1");
+    doc.addEventListener(
+      "keydown",
+      (event) => {
+        if (!isChartSaveShortcut(event) || isTextEntryTarget(event.target)) return;
+        if (handlers.currentLayoutId?.() == null) return;
+        if (publishSavedLayout()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        saveCurrent();
+      },
+      true,
+    );
+  }
 
   const paint = () => {
     if (!menu) return;

@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { drawingTemplateStyleOnly } from "../src/infrastructure/tradingview/drawing-template";
+import { isChartSaveShortcut, isTextEntryTarget, stampLibraryLayout } from "../src/features/chart/layout-save";
+
+describe("drawing templates", () => {
+  it("keeps style and text and drops the points", () => {
+    const saved = drawingTemplateStyleOnly(
+      JSON.stringify({
+        linecolor: "#2962ff",
+        text: "BSL",
+        linewidth: 1,
+        points: [{ price: 1, time: 2 }],
+        symbol: "FOREXCOM:XAUUSD",
+        interval: "15",
+      }),
+    );
+    const parsed = JSON.parse(saved) as Record<string, unknown>;
+    expect(parsed.text).toBe("BSL");
+    expect(parsed.linecolor).toBe("#2962ff");
+    expect(parsed.linewidth).toBe(1);
+    expect(parsed.points).toBeUndefined();
+    expect(parsed.symbol).toBeUndefined();
+    expect(parsed.interval).toBeUndefined();
+  });
+});
+
+describe("layout save shortcut", () => {
+  it("treats ctrl+s as save and leaves a name field alone", () => {
+    expect(isChartSaveShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: "s" })).toBe(true);
+    expect(isChartSaveShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: "s" })).toBe(false);
+    expect(isTextEntryTarget(null)).toBe(false);
+  });
+
+  it("marks the open layout as already saved", () => {
+    const meta = {
+      id: { current: null as unknown, setValue(value: unknown) { this.current = value; }, value() { return this.current; } },
+      name: { current: "", setValue(value: unknown) { this.current = String(value); }, value() { return this.current; } },
+      uid: { current: "", setValue(value: unknown) { this.current = String(value); }, value() { return this.current; } },
+    };
+    const win = { saver: { _chartWidgetCollection: { metaInfo: meta } } } as unknown as Window;
+    expect(stampLibraryLayout(win, "mohammad", "Mohammad")).toBe(true);
+    expect(meta.id.current).toBe("mohammad");
+    expect(meta.name.current).toBe("Mohammad");
+  });
+});
