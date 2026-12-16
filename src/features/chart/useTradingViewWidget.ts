@@ -41,6 +41,19 @@ import {
   stylesEqual,
   writeDrawingStyle,
 } from "@/infrastructure/tradingview/drawing-styles";
+import {
+  defaultFillStyle,
+  isFilledTool,
+  overridesFor,
+  overridesFromStyles,
+  readToolStyles,
+  sameToolStyle,
+  shapeProperties,
+  styleFromProperties,
+  toolStyleFor,
+  writeToolStyle,
+  type ToolStyle,
+} from "@/infrastructure/tradingview/tool-styles";
 import { watchHistoryGaps } from "./history-gap-reload";
 import { isChartPaintBusy } from "./study-paint-gate";
 import { isDevSite } from "@/dev-site";
@@ -341,8 +354,20 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           }
         }
         applySavedCandleColors(widget);
+        const applyToolColors = () => {
+          if (cancelled || !widget) return;
+          try {
+            widget.applyOverrides(overridesFromStyles(readToolStyles(storage)));
+          } catch {
+            /* chart tearing down */
+          }
+        };
+        applyToolColors();
         window.setTimeout(() => {
-          if (!cancelled && widget) applySavedCandleColors(widget);
+          if (!cancelled && widget) {
+            applySavedCandleColors(widget);
+            applyToolColors();
+          }
         }, 400);
         const restoreDrawingStyles = () => {
           if (cancelled || !widget) return;
@@ -514,11 +539,11 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           let drawingSyncTimer: number | undefined;
           let ignoreDrawingsUntil = 0;
           let drawGen = 0;
-          const rememberShapeStyle = (sourceId: string) => {
+          const rememberShapeStyle = (sourceId: string, user = false, props?: Record<string, unknown>) => {
             if (!widget) return;
             try {
               const chart = widget.activeChart();
-              const props = chart.getShapeById(sourceId as never).getProperties() as Record<string, unknown>;
+              const read = props ?? (chart.getShapeById(sourceId as never).getProperties() as Record<string, unknown>);
               let symbol = "";
               try {
                 const ext = chart.symbolExt();
@@ -526,10 +551,134 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               } catch {
                 symbol = chart.symbol();
               }
-              writeDrawingStyle(storage, sourceId, symbol, props ?? {});
+              writeDrawingStyle(storage, sourceId, symbol, read ?? {}, { user });
             } catch {
               /* the shape was removed before its style could be read */
             }
+          };
+          const toolOf = (sourceId: string): string => {
+            try {
+              const info = widget
+                ?.activeChart()
+                .getAllShapes()
+                .find((shape: { id?: unknown; name?: unknown }) => String(shape.id) === sourceId);
+              return String(info?.name ?? "");
+            } catch {
+              return "";
+            }
+          };
+          const gestures = new Map<string, { origin: ToolStyle | null; latest: ToolStyle; at: number }>();
+          const gestureTimers = new Map<string, number>();
+          const heldStyles = new Map<string, { style: ToolStyle; previous: ToolStyle | null; until: number }>();
+          const putStyle = (sourceId: string, style: ToolStyle, previous?: ToolStyle | null) => {
+            const existing = heldStyles.get(sourceId);
+            heldStyles.set(sourceId, {
+              style,
+              previous: previous === undefined ? (existing?.previous ?? null) : previous,
+              until: Date.now() + 1_000,
+            });
+            try {
+              widget?.activeChart().getShapeById(sourceId as never).setProperties(shapeProperties(style));
+            } catch {
+              /* shape is not on this chart yet */
+            }
+          };
+          // The picker writes the color, then the library puts the factory
+          // color back. Keep the color from this gesture and write it again.
+          const captureToolColor = (sourceId: string, fromCreate = false, retried = false) => {
+            if (!widget) return;
+            const tool = toolOf(sourceId);
+            if (fromCreate && !tool && !retried) {
+              window.setTimeout(() => captureToolColor(sourceId, true, true), 50);
+              return;
+            }
+            let props: Record<string, unknown> = {};
+            try {
+              props = (widget.activeChart().getShapeById(sourceId as never).getProperties() ?? {}) as Record<
+                string,
+                unknown
+              >;
+            } catch {
+              return;
+            }
+            const now = styleFromProperties(props, Date.now());
+            const saved = tool ? toolStyleFor(readToolStyles(storage), tool) : null;
+            const held = heldStyles.get(sourceId);
+            if (
+              held &&
+              now &&
+              Date.now() < held.until &&
+              !sameToolStyle(now, held.style) &&
+              held.previous &&
+              sameToolStyle(now, held.previous)
+            ) {
+              return;
+            }
+            if (fromCreate && tool) {
+              const want = saved ?? (isFilledTool(tool) ? defaultFillStyle(Date.now()) : null);
+              if (want && !sameToolStyle(now, want)) {
+                putStyle(sourceId, want, now);
+                rememberShapeStyle(sourceId, true, shapeProperties(want));
+                if (saved) {
+                  try {
+                    widget.applyOverrides(overridesFor(tool, saved));
+                  } catch {
+                    /* overrides are not available on this library build */
+                  }
+                }
+                return;
+              }
+            }
+            if (!now) return;
+            const gesture = gestures.get(sourceId);
+            const fresh = !gesture || Date.now() - gesture.at > 900;
+            if (
+              !fresh &&
+              gesture &&
+              sameToolStyle(now, gesture.origin) &&
+              !sameToolStyle(gesture.latest, gesture.origin)
+            ) {
+              putStyle(sourceId, gesture.latest);
+              return;
+            }
+            const origin = fresh ? (saved ?? now) : gesture?.origin ?? now;
+            const latest = now;
+            gestures.set(sourceId, { origin, latest, at: Date.now() });
+            window.clearTimeout(gestureTimers.get(sourceId));
+            gestureTimers.set(
+              sourceId,
+              window.setTimeout(() => {
+              const current = gestures.get(sourceId);
+              if (!current || !widget) return;
+              const body = shapeProperties(current.latest);
+              rememberShapeStyle(sourceId, true, body);
+              const resolved = tool || toolOf(sourceId);
+              if (resolved) {
+                const stored = writeToolStyle(storage, resolved, body, Date.now());
+                if (stored) {
+                  try {
+                    widget.applyOverrides(overridesFor(resolved, stored));
+                  } catch {
+                    /* overrides are not available on this library build */
+                  }
+                }
+              }
+              window.setTimeout(() => {
+                if (!widget) return;
+                try {
+                  const again = styleFromProperties(
+                    (widget.activeChart().getShapeById(sourceId as never).getProperties() ?? {}) as Record<
+                      string,
+                      unknown
+                    >,
+                  );
+                  if (again && !sameToolStyle(again, current.latest)) putStyle(sourceId, current.latest);
+                } catch {
+                  /* the shape was removed */
+                }
+              }, 180);
+            }, 160),
+            );
           };
           const syncDrawingsNow = () => {
             if (cancelled || !widget || Date.now() < ignoreDrawingsUntil) return;
@@ -558,14 +707,17 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               .then((state) => {
                 if (cancelled || !widget || gen !== drawGen || !state?.sources) return;
                 ignoreDrawingsUntil = Date.now() + 1_500;
-                return chart.applyLineToolsState(state as never);
+                chart.applyLineToolsState(state as never);
+                window.setTimeout(restoreDrawingStyles, 80);
               })
               .catch(() => {
                 /* the chart keeps the lines it already has */
               });
           };
           const onSettingsUpdated = () => {
-            if (widget) applySavedCandleColors(widget);
+            if (!widget) return;
+            applySavedCandleColors(widget);
+            applyToolColors();
           };
           window.addEventListener(DRAWINGS_UPDATED_EVENT, paintRemoteDrawings);
           window.addEventListener(SETTINGS_UPDATED_EVENT, onSettingsUpdated);
@@ -595,7 +747,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 }
               }
               if (eventType === "properties_changed" || eventType === "create") {
-                rememberShapeStyle(String(sourceId));
+                captureToolColor(String(sourceId), eventType === "create");
               }
               schedulePersist();
               window.clearTimeout(drawingSyncTimer);
@@ -629,6 +781,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           document.addEventListener("visibilitychange", onVisibility);
           (widget as unknown as { __forgePersistLeave?: () => void }).__forgePersistLeave = () => {
             window.clearInterval(watchSelectedStyle);
+            for (const timer of gestureTimers.values()) window.clearTimeout(timer);
             window.clearTimeout(persistTimer);
             window.clearTimeout(drawingSyncTimer);
             window.clearTimeout(paintSoon);

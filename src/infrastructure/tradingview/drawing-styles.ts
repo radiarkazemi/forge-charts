@@ -9,6 +9,8 @@ export const DRAWING_STYLES_KEY = "forge.tv.drawingStyles.v1";
 export interface DrawingStyleEntry {
   readonly symbol: string;
   readonly props: Record<string, unknown>;
+  /** When the user last picked this color. A later poll must not put the factory color back. */
+  readonly userAt?: number;
 }
 
 export type DrawingStyleMap = Record<string, DrawingStyleEntry>;
@@ -91,9 +93,11 @@ function asStyleMap(value: unknown): DrawingStyleMap {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const record = entry as { symbol?: unknown; props?: unknown };
     if (!record.props || typeof record.props !== "object" || Array.isArray(record.props)) continue;
+    const userAt = (record as { userAt?: unknown }).userAt;
     out[id] = {
       symbol: typeof record.symbol === "string" ? record.symbol : "",
       props: styleProperties(record.props as Record<string, unknown>),
+      ...(typeof userAt === "number" && Number.isFinite(userAt) ? { userAt } : {}),
     };
   }
   return out;
@@ -108,13 +112,30 @@ export function writeDrawingStyle(
   id: string,
   symbol: string,
   props: Record<string, unknown>,
+  options?: { user?: boolean },
 ): DrawingStyleMap {
   const next = readDrawingStyles(storage);
   const styled = styleProperties(props);
   if (Object.keys(styled).length === 0) return next;
   const previous = next[id];
-  if (previous && previous.symbol === symbol && stylesEqual(previous.props, styled)) return next;
-  next[id] = { symbol, props: styled };
+  // The selection poll reads the shape after the library has snapped the
+  // picker back to yellow. Keep the color the user just chose.
+  if (
+    !options?.user &&
+    previous?.userAt &&
+    Date.now() - previous.userAt < 8_000 &&
+    !stylesEqual(previous.props, styled)
+  ) {
+    return next;
+  }
+  if (previous && previous.symbol === symbol && stylesEqual(previous.props, styled)) {
+    if (options?.user && previous.userAt == null) {
+      next[id] = { ...previous, userAt: Date.now() };
+      storage.set(DRAWING_STYLES_KEY, next);
+    }
+    return next;
+  }
+  next[id] = { symbol, props: styled, ...(options?.user ? { userAt: Date.now() } : { userAt: previous?.userAt }) };
   storage.set(DRAWING_STYLES_KEY, next);
   return next;
 }
