@@ -542,6 +542,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   async removeDrawingTemplate(toolName: string, templateName: string): Promise<void> {
     const all = this.drawingTemplates();
     this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: omitKey(all[toolName] ?? {}, templateName) });
+    this.onChange?.();
   }
 
   async saveDrawingTemplate(toolName: string, templateName: string, content: string): Promise<void> {

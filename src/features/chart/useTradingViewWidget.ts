@@ -33,6 +33,11 @@ import {
   settleFibFamilyEdit,
 } from "./dealing-range";
 import { mountPositionToolIconPatcher } from "./position-tool-icons";
+import {
+  defaultToolProperties,
+  mountDrawingTemplateToolbar,
+  type DrawingTemplateChart,
+} from "./drawing-template-toolbar";
 import { mountHeaderToolbar, type HeaderToolbarApi } from "./header-toolbar";
 import { mountFavoriteToolbar, mountFloatingChromePin } from "./chart-layout-geometry";
 import { mountForgeChartLogo } from "./forge-chart-logo";
@@ -266,6 +271,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     let unmountForgeLogo: (() => void) | null = null;
     let unmountFloatingPin: (() => void) | null = null;
     let unmountFavoriteToolbar: (() => void) | null = null;
+    let unmountDrawingTemplates: (() => void) | null = null;
     let unmountGapReload: (() => void) | null = null;
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
@@ -820,6 +826,51 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             } catch {
               /* this library build has no selection subscription */
             }
+            unmountDrawingTemplates?.();
+            unmountDrawingTemplates = mountDrawingTemplateToolbar({
+              container,
+              chart: () => {
+                try {
+                  return (widget?.activeChart() ?? null) as DrawingTemplateChart | null;
+                } catch {
+                  return null;
+                }
+              },
+              templates: saveLoadAdapter as LocalSaveLoadAdapter,
+              defaults: (toolName) => {
+                const frame = container.querySelector("iframe")?.contentWindow as
+                  | (Window & { TVSettings?: { getJSON?: (key: string, fallback: null) => unknown } })
+                  | null
+                  | undefined;
+                return defaultToolProperties(toolName, (key) => frame?.TVSettings?.getJSON?.(key, null) ?? null);
+              },
+              onApply: (ids, props) => {
+                if (!widget) return;
+                const stamp = () => {
+                  applyingStyle = true;
+                  for (const id of ids) {
+                    try {
+                      widget?.activeChart().getShapeById(id as never).setProperties(props);
+                    } catch {
+                      /* the line was removed */
+                    }
+                  }
+                  window.setTimeout(() => {
+                    applyingStyle = false;
+                  }, 80);
+                };
+                stamp();
+                for (const id of ids) {
+                  rememberShapeStyle(id, true, props);
+                  heldStyles.delete(id);
+                  const styled = styleFromProperties(props, Date.now());
+                  if (styled) gestures.set(id, { origin: styled, latest: styled, at: Date.now() });
+                }
+                for (const delay of [120, 400, 900]) {
+                  window.setTimeout(stamp, delay);
+                }
+              },
+            });
             widget.subscribe("study_event", schedulePersist as never);
             widget.subscribe("drawing_event", ((sourceId: string, eventType: string) => {
               if (Date.now() < ignoreDrawingsUntil) return;
@@ -1263,6 +1314,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       unmountFloatingPin = null;
       unmountFavoriteToolbar?.();
       unmountFavoriteToolbar = null;
+      unmountDrawingTemplates?.();
+      unmountDrawingTemplates = null;
       unmountGapReload?.();
       unmountGapReload = null;
       try {
