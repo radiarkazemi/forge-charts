@@ -105,6 +105,10 @@ const USER_SETTINGS_MAP = "forge.tv.userSettings.v1";
 const LINE_TOOLS_INFO_MODULE = 2627;
 const FAVORITES_MODULE = 26744;
 const LINE_TOOL_LOADER_MODULE = 77336;
+/** The set `isLineToolName` reads. A name outside it cannot be drawn or favorited. */
+const LINE_TOOL_NAMES_MODULE = 15764;
+/** The watched value the favorite bar and the chart both select with. */
+const ACTIVE_TOOL_MODULE = 928;
 
 /** Fib template restored when nobody has saved a fib of their own yet. */
 export const FIB_TEMPLATE_AFTER_DEALING_RANGE: Record<string, string | number | boolean> = {
@@ -191,6 +195,7 @@ export function bindChartWindow(win: Window | null): void {
   chartWin = win;
   if (!win) return;
   installDealingRangeTool(win);
+  registerDealingRangeName(win);
   installDealingRangeFavorite(win);
 }
 
@@ -732,8 +737,40 @@ type WebpackRequire = ((id: number) => unknown) & {
 };
 
 type ChartWindow = Window & {
-  Map: { prototype: { set: (key: unknown, value: unknown) => unknown } };
+  Map: {
+    prototype: {
+      get: (this: Map<unknown, unknown>, key: unknown) => unknown;
+      set: (this: Map<unknown, unknown>, key: unknown, value: unknown) => unknown;
+    };
+  };
 };
+
+/** Put Dealing Range on the chart's real tool-name list, or drawing and favorites both reject it. */
+export function registerDealingRangeName(win: Window): boolean {
+  const holder = win as Window & {
+    __forgeDealingRangeNamed?: boolean;
+    webpackChunktradingview?: { push: (data: unknown) => unknown };
+  };
+  if (holder.__forgeDealingRangeNamed) return true;
+  if (!holder.webpackChunktradingview?.push) return false;
+  let named = false;
+  try {
+    holder.webpackChunktradingview.push([
+      ["forge-dealing-range-name"],
+      {},
+      (req: (id: number) => { simpleLineToolNames?: { add(name: string): void } }) => {
+        const names = req(LINE_TOOL_NAMES_MODULE).simpleLineToolNames;
+        if (!names || typeof names.add !== "function") throw new Error("line tool names are not loaded");
+        names.add(DEALING_RANGE_FAVORITE_TOOL);
+        holder.__forgeDealingRangeNamed = true;
+        named = true;
+      },
+    ]);
+  } catch {
+    return false;
+  }
+  return named;
+}
 
 /** Register LineToolDealingRange beside the other drawing tools before that list is built. */
 export function installDealingRangeTool(win: Window): void {
@@ -743,8 +780,22 @@ export function installDealingRangeTool(win: Window): void {
   };
   if (holder.__forgeDealingRangeTool) return;
   const proto = (win as ChartWindow).Map?.prototype;
-  if (!proto) return;
+  if (!proto?.set || !proto.get) return;
   holder.__forgeDealingRangeTool = true;
+  const originalGet = proto.get;
+  proto.get = function (this: Map<unknown, unknown>, key: unknown) {
+    if (
+      key === DEALING_RANGE_FAVORITE_TOOL &&
+      !originalGet.call(this, key) &&
+      typeof originalGet.call(this, "LineToolFibRetracement") === "function"
+    ) {
+      const fibLoader = originalGet.call(this, "LineToolFibRetracement") as () => Promise<FibToolClass>;
+      const loader = async () => dealingRangeToolClass(win, await fibLoader());
+      this.set(DEALING_RANGE_FAVORITE_TOOL, loader);
+      return loader;
+    }
+    return originalGet.call(this, key);
+  };
   const original = proto.set;
   proto.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
     const result = original.call(this, key, value);
@@ -795,12 +846,18 @@ export function watchDealingRangeFrame(container: HTMLElement): () => void {
   const arm = () => {
     const iframe = container.querySelector("iframe");
     const win = iframe?.contentWindow;
-    if (win) installDealingRangeTool(win);
+    if (win) {
+      installDealingRangeTool(win);
+      registerDealingRangeName(win);
+    }
     if (iframe && iframe.dataset.forgeDealingRangeLoad !== "1") {
       iframe.dataset.forgeDealingRangeLoad = "1";
       iframe.addEventListener("load", () => {
         const next = iframe.contentWindow;
-        if (next) installDealingRangeTool(next);
+        if (next) {
+          installDealingRangeTool(next);
+          registerDealingRangeName(next);
+        }
       });
     }
   };
@@ -857,13 +914,21 @@ export function installDealingRangeFavorite(win: Window): boolean {
   return installed;
 }
 
-export function toggleDealingRangeLibraryFavorite(win: Window | null): boolean | null {
-  const store = (win as (Window & { __forgeDealingFavorites?: FavoriteStore }) | null)?.__forgeDealingFavorites;
+/**
+ * A star click adds Dealing Range to the favorite bar. If it was stored but the
+ * bar never drew it, add it again so the bar rebuilds. A second click, once the
+ * button is visible, takes it off.
+ */
+export function toggleDealingRangeFavoriteStar(doc: Document): boolean | null {
+  const store = (doc.defaultView as (Window & { __forgeDealingFavorites?: FavoriteStore }) | null)
+    ?.__forgeDealingFavorites;
   if (!store) return null;
-  if (store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)) {
+  const visible = Boolean(doc.querySelector(`[data-name="FavoriteToolbar${DEALING_RANGE_FAVORITE_TOOL}"]`));
+  if (store.isFavorite(DEALING_RANGE_FAVORITE_TOOL) && visible) {
     store.removeFavorite(DEALING_RANGE_FAVORITE_TOOL);
     return false;
   }
+  if (store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)) store.removeFavorite(DEALING_RANGE_FAVORITE_TOOL);
   store.addFavorite(DEALING_RANGE_FAVORITE_TOOL);
   return store.isFavorite(DEALING_RANGE_FAVORITE_TOOL);
 }
@@ -892,19 +957,47 @@ function readInitLineTool(win: Window): ((name: string) => Promise<unknown>) | n
   return holder.__forgeInitLineTool ?? null;
 }
 
+function readActiveToolSetter(win: Window): ((name: string) => void) | null {
+  const holder = win as Window & {
+    __forgeActiveTool?: { setValue?: (name: string) => void };
+    webpackChunktradingview?: { push: (data: unknown) => unknown };
+  };
+  if (typeof holder.__forgeActiveTool?.setValue === "function") {
+    const tool = holder.__forgeActiveTool;
+    return (name) => tool.setValue!(name);
+  }
+  if (!holder.webpackChunktradingview?.push) return null;
+  try {
+    holder.webpackChunktradingview.push([
+      ["forge-active-line-tool"],
+      {},
+      (req: (id: number) => { tool?: { setValue?: (name: string) => void } }) => {
+        const tool = req(ACTIVE_TOOL_MODULE).tool;
+        if (typeof tool?.setValue !== "function") throw new Error("active drawing tool is not ready");
+        holder.__forgeActiveTool = tool;
+      },
+    ]);
+  } catch {
+    return null;
+  }
+  const tool = holder.__forgeActiveTool;
+  if (typeof tool?.setValue !== "function") return null;
+  return (name) => tool.setValue!(name);
+}
+
 async function selectDealingRangeTool(_widget: IChartingLibraryWidget, win: Window | null): Promise<boolean> {
   if (!win) return false;
+  installDealingRangeTool(win);
+  if (!registerDealingRangeName(win)) return false;
   const init = readInitLineTool(win);
-  if (!init) return false;
+  const setTool = readActiveToolSetter(win);
+  if (!init || !setTool) return false;
   try {
     await init(DEALING_RANGE_FAVORITE_TOOL);
   } catch {
     return false;
   }
-  const tool = (win as { saver?: { _chartWidgetCollection?: { _tool?: { setValue?: (name: string) => void } } } }).saver
-    ?._chartWidgetCollection?._tool;
-  if (typeof tool?.setValue !== "function") return false;
-  tool.setValue(DEALING_RANGE_FAVORITE_TOOL);
+  setTool(DEALING_RANGE_FAVORITE_TOOL);
   return true;
 }
 
@@ -1230,11 +1323,10 @@ export function mountDealingRangeFlyoutInjector(
           (ev as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
         }
         bindChartWindow(doc.defaultView);
-        const library = toggleDealingRangeLibraryFavorite(doc.defaultView);
-        const on = library ?? toggleDealingRangeFavorite(storage);
-        if (library != null) setDealingRangeFavorite(storage, library);
+        const on = toggleDealingRangeFavoriteStar(doc);
+        if (on == null) setDealingRangeFavorite(storage, toggleDealingRangeFavorite(storage));
         else setDealingRangeFavorite(storage, on);
-        if (nativeStar) paintLibraryStar(doc, nativeStar, on);
+        if (nativeStar) paintLibraryStar(doc, nativeStar, isDealingRangeFavorite(storage));
         syncDealingRangeFavorite(doc, storage, onActivate);
         return;
       }

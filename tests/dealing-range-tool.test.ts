@@ -11,6 +11,9 @@ import {
   applyDealingRangeProperties,
   dealingRangeToolClass,
   installDealingRangeFavorite,
+  installDealingRangeTool,
+  registerDealingRangeName,
+  toggleDealingRangeFavoriteStar,
   isDealingRangeFavorite,
   isDealingRangeProperties,
   mergeDealingRangeFavorite,
@@ -209,6 +212,60 @@ describe("dealing range stays separate from fib retracement", () => {
     expect(info[DEALING_RANGE_FAVORITE_TOOL]?.localizedName).toBe("Dealing Range");
     const added = (win as Window & { __forgeDealingFavorites?: typeof store }).__forgeDealingFavorites;
     expect(added?.addFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
+    expect(store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
+  });
+
+  it("puts Dealing Range on the chart tool list and loads it next to Fib", async () => {
+    const names = new Set<string>(["LineToolFibRetracement"]);
+    const win = {
+      webpackChunktradingview: {
+        push(data: unknown) {
+          const runtime = (data as [unknown, unknown, (req: (id: number) => unknown) => void])[2];
+          runtime(() => ({ simpleLineToolNames: names }));
+        },
+      },
+    } as unknown as Window;
+    expect(registerDealingRangeName(win)).toBe(true);
+    expect(names.has(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
+
+    class ToolMap extends Map<unknown, unknown> {}
+    class Fib {
+      static createProperties() {
+        return { _defaultName: "linetoolfibretracement", childs: () => ({}) };
+      }
+    }
+    const chart = { Map: ToolMap, Function } as unknown as Window;
+    installDealingRangeTool(chart);
+    const loaders = new ToolMap();
+    loaders.set("LineToolFibRetracement", async () => Fib);
+    const loader = loaders.get(DEALING_RANGE_FAVORITE_TOOL) as () => Promise<{ name: string }>;
+    const Loaded = await loader();
+    expect(Loaded.name).toBe("LineToolDealingRange");
+  });
+
+  it("adds a hidden favorite onto the bar instead of turning the star off", () => {
+    const favorites: string[] = [DEALING_RANGE_FAVORITE_TOOL];
+    const store = {
+      addFavorite(name: string) {
+        if (!favorites.includes(name)) favorites.push(name);
+        return true;
+      },
+      removeFavorite(name: string) {
+        const index = favorites.indexOf(name);
+        if (index >= 0) favorites.splice(index, 1);
+        return true;
+      },
+      isFavorite(name: string) {
+        return favorites.includes(name);
+      },
+    };
+    const doc = {
+      defaultView: { __forgeDealingFavorites: store },
+      querySelector() {
+        return null;
+      },
+    } as unknown as Document;
+    expect(toggleDealingRangeFavoriteStar(doc)).toBe(true);
     expect(store.isFavorite(DEALING_RANGE_FAVORITE_TOOL)).toBe(true);
   });
 
