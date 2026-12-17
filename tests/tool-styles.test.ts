@@ -3,6 +3,7 @@ import { writeDrawingStyle, readDrawingStyles } from "../src/infrastructure/trad
 import {
   defaultFillStyle,
   mergeToolStyles,
+  overridesFor,
   overridesFromStyles,
   parseColor,
   readToolStyles,
@@ -67,15 +68,26 @@ describe("tool color memory", () => {
     const style = styleFromProperties({
       color: "#000000",
       linecolor: "#f23645",
+      backgroundColor: "#000000",
       linewidth: 1,
     });
     expect(style?.color).toBe("#f23645");
+    expect(style?.backgroundColor).toBeUndefined();
     const written = shapeProperties(
-      { color: "#f23645", at: 1 },
-      { color: "#000000", linecolor: "#000000", linewidth: 1 },
+      { color: "#f23645", backgroundColor: "#f23645", at: 1 },
+      { color: "#000000", linecolor: "#000000", backgroundColor: "#000000", linewidth: 1 },
     );
     expect(written.linecolor).toBe("#f23645");
     expect(written.color).toBeUndefined();
+    expect(written.backgroundColor).toBeUndefined();
+    const overrides = overridesFor("horizontal_line", {
+      color: "#f23645",
+      backgroundColor: "#000000",
+      at: 1,
+    });
+    expect(overrides["linetoolhorzline.linecolor"]).toBe("#f23645");
+    expect(overrides["linetoolhorzline.color"]).toBeUndefined();
+    expect(overrides["linetoolhorzline.backgroundColor"]).toBeUndefined();
   });
 
   it("keeps a rectangle border on color", () => {

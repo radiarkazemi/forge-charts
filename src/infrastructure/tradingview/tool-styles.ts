@@ -91,7 +91,8 @@ function finite(value: unknown): number | undefined {
 export function strokeFromProperties(props: Record<string, unknown>): { hex: string; opacity?: number } | null {
   const linecolor = parseColor(props.linecolor);
   const color = parseColor(props.color);
-  const filled = props.fillBackground != null || props.backgroundColor != null;
+  // A copied background must not hide the stroke. Only a real fill does.
+  const filled = props.fillBackground != null;
   if (linecolor && !filled) return linecolor;
   return color ?? linecolor;
 }
@@ -99,7 +100,7 @@ export function strokeFromProperties(props: Record<string, unknown>): { hex: str
 /** The stroke key this shape actually draws. A line keeps `linecolor` only. */
 export function shapeUsesLineColor(props?: Record<string, unknown>): boolean {
   if (!props) return false;
-  return props.linecolor != null && props.fillBackground == null && props.backgroundColor == null;
+  return props.linecolor != null && props.fillBackground == null;
 }
 
 export function styleFromProperties(props: Record<string, unknown>, at = 0): ToolStyle | null {
@@ -119,10 +120,14 @@ export function styleFromProperties(props: Record<string, unknown>, at = 0): Too
   const linewidth = finite(props.linewidth);
   const fillBackground = typeof props.fillBackground === "boolean" ? props.fillBackground : undefined;
   const color = line?.hex ?? background?.hex;
-  const backgroundColor = background?.hex ?? color;
+  // A line has no fill. A backgroundColor on it was copied from the stroke,
+  // and reading it back put the old stroke on the line.
+  const lineShape = props.linecolor != null && props.fillBackground == null;
+  const backgroundColor = lineShape ? undefined : background?.hex;
   if (!color && transparency == null && linewidth == null && fillBackground == null) return null;
   return {
-    ...(color ? { color, backgroundColor } : {}),
+    ...(color ? { color } : {}),
+    ...(backgroundColor ? { backgroundColor } : {}),
     ...(transparency != null ? { transparency } : {}),
     ...(linewidth != null ? { linewidth } : {}),
     ...(fillBackground != null ? { fillBackground } : {}),
@@ -150,21 +155,46 @@ export function shapeProperties(style: ToolStyle, current?: Record<string, unkno
   return out;
 }
 
+/**
+ * Line tools draw `linecolor`. Their public names (`horizontal_line`) and
+ * their class names (`LineToolHorzLine`) both land here.
+ */
+const LINE_LIBRARY_KEY: Record<string, string> = {
+  trendline: "linetooltrendline",
+  ray: "linetoolray",
+  extended: "linetoolextended",
+  arrow: "linetoolarrow",
+  infoline: "linetoolinfoline",
+  trendangle: "linetooltrendangle",
+  disjointangle: "linetooldisjointangle",
+  horzline: "linetoolhorzline",
+  horizontalline: "linetoolhorzline",
+  horzray: "linetoolhorzray",
+  horizontalray: "linetoolhorzray",
+  vertline: "linetoolvertline",
+  verticalline: "linetoolvertline",
+  crossline: "linetoolcrossline",
+};
+
 /** Library override keys, `linetoolrectangle.color` and the rest. */
 export function overridesFor(tool: string, style: ToolStyle): Record<string, string | number | boolean> {
-  const prefix = `linetool${toolKey(tool)}`;
+  const lineKey = LINE_LIBRARY_KEY[toolKey(tool)];
+  const prefix = lineKey ?? `linetool${toolKey(tool)}`;
   const out: Record<string, string | number | boolean> = {};
   if (style.color) {
-    out[`${prefix}.color`] = style.color;
-    out[`${prefix}.linecolor`] = style.color;
+    if (lineKey) out[`${prefix}.linecolor`] = style.color;
+    else {
+      out[`${prefix}.color`] = style.color;
+      out[`${prefix}.linecolor`] = style.color;
+    }
   }
-  if (style.backgroundColor) out[`${prefix}.backgroundColor`] = style.backgroundColor;
-  if (style.transparency != null) {
+  if (!lineKey && style.backgroundColor) out[`${prefix}.backgroundColor`] = style.backgroundColor;
+  if (!lineKey && style.transparency != null) {
     out[`${prefix}.transparency`] = style.transparency;
     out[`${prefix}.backgroundTransparency`] = style.transparency;
   }
   if (style.linewidth != null) out[`${prefix}.linewidth`] = style.linewidth;
-  if (style.fillBackground != null) out[`${prefix}.fillBackground`] = style.fillBackground;
+  if (!lineKey && style.fillBackground != null) out[`${prefix}.fillBackground`] = style.fillBackground;
   return out;
 }
 
@@ -213,10 +243,17 @@ export function writeToolStyle(
   // A color-only edit keeps the opacity already saved, and an opacity-only
   // edit keeps the color.
   const merged: ToolStyle = previous ? { ...previous, ...style, at } : style;
-  if (previous && sameToolStyle(previous, merged)) return previous;
-  next[key] = merged;
+  const stored = shapeUsesLineColor(props) ? stripBackground(merged) : merged;
+  if (previous && sameToolStyle(previous, stored)) return previous;
+  next[key] = stored;
   storage.set(TOOL_STYLES_KEY, next);
-  return merged;
+  return stored;
+}
+
+function stripBackground(style: ToolStyle): ToolStyle {
+  if (style.backgroundColor == null) return style;
+  const { backgroundColor: _ignored, ...rest } = style;
+  return rest;
 }
 
 /** The saved color wins. A filled tool with no saved color still opens at 25% opacity. */

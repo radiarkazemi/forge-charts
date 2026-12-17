@@ -730,7 +730,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               window.setTimeout(() => {
               const current = gestures.get(sourceId);
               if (!current || !widget) return;
-              const body = shapeProperties(current.latest);
+              let live: Record<string, unknown> | undefined;
+              try {
+                live = (widget.activeChart().getShapeById(sourceId as never).getProperties() ?? {}) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                live = undefined;
+              }
+              const body = shapeProperties(current.latest, live);
               rememberShapeStyle(sourceId, true, body);
               const resolved = tool || toolOf(sourceId);
               if (resolved) {
