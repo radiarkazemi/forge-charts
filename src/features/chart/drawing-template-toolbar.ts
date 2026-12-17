@@ -285,6 +285,8 @@ export function mountDrawingTemplateToolbar(options: {
   defaults: (toolName: string) => Record<string, unknown> | null;
   onApply: (ids: readonly string[], props: Record<string, unknown>) => void;
   onCreateAlert?: () => void;
+  /** The line color button changed. Paint that stroke on the selected line now. */
+  onLineStroke?: (hex: string) => void;
 }): () => void {
   let stopped = false;
   let observer: MutationObserver | null = null;
@@ -292,6 +294,7 @@ export function mountDrawingTemplateToolbar(options: {
   let watched: Document | null = null;
   let menu: HTMLElement | null = null;
   let dialog: HTMLElement | null = null;
+  const lineStrokeSeen = new WeakMap<HTMLElement, string>();
 
   const closePopups = () => {
     menu?.remove();
@@ -606,6 +609,15 @@ export function mountDrawingTemplateToolbar(options: {
         openMiddleLine(doc, button);
       });
       placeButton(bar, button, WIDTH_SELECTOR);
+    }
+    const swatch = bar.querySelector<HTMLElement>("[data-name='line-tool-color'] [style*='background']");
+    if (swatch && options.onLineStroke) {
+      const parsed = parseColor(swatch.style.backgroundColor);
+      if (parsed) {
+        const previous = lineStrokeSeen.get(swatch);
+        lineStrokeSeen.set(swatch, parsed.hex);
+        if (previous && previous !== parsed.hex) options.onLineStroke(parsed.hex);
+      }
     }
     if (!bar.querySelector("[data-name='drawing-alert']")) {
       const button = makeButton(doc, "drawing-alert", "Add alert", ALERT_ICON);

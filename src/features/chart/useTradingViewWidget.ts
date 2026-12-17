@@ -56,11 +56,13 @@ import {
 import {
   defaultFillStyle,
   isFilledTool,
+  lineStrokeWrites,
   overridesFor,
   overridesFromStyles,
   readToolStyles,
   sameToolStyle,
   shapeProperties,
+  shapeUsesLineColor,
   styleFromProperties,
   toolKey,
   toolStyleFor,
@@ -626,7 +628,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             try {
               const shape = widget?.activeChart().getShapeById(sourceId as never);
               const current = (shape?.getProperties() ?? {}) as Record<string, unknown>;
-              shape?.setProperties(shapeProperties(style, current));
+              if (shape && style.color && shapeUsesLineColor(current)) {
+                const width = typeof current.linewidth === "number" ? current.linewidth : 1;
+                const [bump, restore] = lineStrokeWrites(style.color, width);
+                shape.setProperties(bump);
+                shape.setProperties(restore);
+              } else {
+                shape?.setProperties(shapeProperties(style, current));
+              }
             } catch {
               /* shape is not on this chart yet */
             }
@@ -724,6 +733,12 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             const origin = fresh ? (saved ?? now) : gesture?.origin ?? now;
             const latest = now;
             gestures.set(sourceId, { origin, latest, at: Date.now() });
+            const colorChanged = Boolean(
+              latest.color &&
+                ((gesture && gesture.latest.color !== latest.color) ||
+                  (fresh && saved?.color != null && saved.color !== latest.color)),
+            );
+            if (shapeUsesLineColor(props) && colorChanged) putStyle(sourceId, latest);
             window.clearTimeout(gestureTimers.get(sourceId));
             gestureTimers.set(
               sourceId,
@@ -837,6 +852,43 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             } catch {
               /* this library build has no selection subscription */
             }
+            const paintSelectedLineStroke = (hex: string) => {
+              if (!widget) return;
+              try {
+                const api = widget.activeChart();
+                const selected =
+                  (api as { selection?: () => { allSources?: () => string[] } }).selection?.().allSources?.() ?? [];
+                const lines = selected.flatMap((id) => {
+                  try {
+                    const shape = api.getShapeById(id as never);
+                    const current = (shape.getProperties() ?? {}) as Record<string, unknown>;
+                    return shapeUsesLineColor(current) ? [{ id, shape, current }] : [];
+                  } catch {
+                    return [];
+                  }
+                });
+                if (lines.length === 0) return;
+                applyingStyle = true;
+                for (const { id, shape, current } of lines) {
+                  const width = typeof current.linewidth === "number" ? current.linewidth : 1;
+                  const [bump, restore] = lineStrokeWrites(hex, width);
+                  shape.setProperties(bump);
+                  shape.setProperties(restore);
+                  const styled = styleFromProperties({ linecolor: hex, linewidth: width }, Date.now());
+                  if (styled) gestures.set(String(id), { origin: styled, latest: styled, at: Date.now() });
+                  rememberShapeStyle(String(id), true, { linecolor: hex, linewidth: width });
+                  const tool = toolOf(String(id));
+                  if (tool && toolKey(tool) !== "fibretracement") {
+                    writeToolStyle(storage, tool, { linecolor: hex, linewidth: width }, Date.now());
+                  }
+                }
+                window.setTimeout(() => {
+                  applyingStyle = false;
+                }, 120);
+              } catch {
+                /* the selection moved while the color was applied */
+              }
+            };
             unmountDrawingTemplates?.();
             unmountDrawingTemplates = mountDrawingTemplateToolbar({
               container,
@@ -856,6 +908,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 return defaultToolProperties(toolName, (key) => frame?.TVSettings?.getJSON?.(key, null) ?? null);
               },
               onCreateAlert: () => onCreateAlert(),
+              onLineStroke: paintSelectedLineStroke,
               onApply: (ids, props) => {
                 if (!widget) return;
                 const stamp = () => {
@@ -944,7 +997,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                     const savedStyle = styleFromProperties(entry.props);
                     const live = styleFromProperties(current);
                     if (savedStyle && live && !sameToolStyle(savedStyle, live)) {
-                      shape.setProperties(shapeProperties(savedStyle, current));
+                      putStyle(String(id), savedStyle);
                     }
                   } catch {
                     /* the selection moved off this chart */

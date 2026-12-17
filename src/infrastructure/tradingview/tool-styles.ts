@@ -103,6 +103,20 @@ export function shapeUsesLineColor(props?: Record<string, unknown>): boolean {
   return props.linecolor != null && props.fillBackground == null;
 }
 
+/**
+ * Two writes so the line redraws now. The first nudges the width, the second
+ * puts the width back with the stroke color. A same-value color write does not
+ * repaint, so the color stayed invisible until the page was reloaded.
+ */
+export function lineStrokeWrites(color: string, linewidth: number): [Record<string, unknown>, Record<string, unknown>] {
+  const width = Number.isFinite(linewidth) ? linewidth : 1;
+  const nudged = width >= 4 ? width - 1 : width + 1;
+  return [
+    { linecolor: color, linewidth: nudged },
+    { linecolor: color, linewidth: width },
+  ];
+}
+
 export function styleFromProperties(props: Record<string, unknown>, at = 0): ToolStyle | null {
   const line = strokeFromProperties(props);
   const backgroundValue = props.backgroundColor;

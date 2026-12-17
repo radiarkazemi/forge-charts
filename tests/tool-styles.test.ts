@@ -7,6 +7,7 @@ import {
   overridesFromStyles,
   parseColor,
   readToolStyles,
+  lineStrokeWrites,
   shapeProperties,
   styleFromProperties,
   transparencyForOpacity,
@@ -80,6 +81,10 @@ describe("tool color memory", () => {
     expect(written.linecolor).toBe("#f23645");
     expect(written.color).toBeUndefined();
     expect(written.backgroundColor).toBeUndefined();
+    const [bump, restore] = lineStrokeWrites("#f23645", 1);
+    expect(bump.linecolor).toBe("#f23645");
+    expect(bump.linewidth).not.toBe(1);
+    expect(restore).toEqual({ linecolor: "#f23645", linewidth: 1 });
     const overrides = overridesFor("horizontal_line", {
       color: "#f23645",
       backgroundColor: "#000000",
