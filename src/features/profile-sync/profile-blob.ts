@@ -12,6 +12,15 @@ import {
 } from "@/infrastructure/tradingview/local-save-load-adapter";
 import { mergeDrawingStyles } from "@/infrastructure/tradingview/drawing-styles";
 import { mergeToolStyles } from "@/infrastructure/tradingview/tool-styles";
+import {
+  DEALING_RANGE_FAVORITE_KEY,
+  DEALING_RANGE_IDS_KEY,
+  DEALING_RANGE_STYLE_KEY,
+  FIB_RETRACEMENT_STYLE_KEY,
+  mergeDealingRangeFavorite,
+  mergeDealingRangeIds,
+  mergeDealingRangeStyles,
+} from "@/features/chart/dealing-range";
 import { packSavedChartState } from "@/infrastructure/tradingview/pack-session";
 import {
   USER_SETTINGS_KEY,
@@ -44,6 +53,10 @@ export const PROFILE_BLOB_KEYS = [
   "forge.tv.lineTools",
   "forge.tv.drawingStyles.v1",
   "forge.tv.toolStyles.v1",
+  FIB_RETRACEMENT_STYLE_KEY,
+  DEALING_RANGE_STYLE_KEY,
+  DEALING_RANGE_IDS_KEY,
+  DEALING_RANGE_FAVORITE_KEY,
   USER_SETTINGS_KEY,
   USER_SETTINGS_META_KEY,
   // Own-account safety PII only — scoped storage + syncKey gate keep it private.
@@ -381,6 +394,19 @@ export function applyProfilePayload(
       }
       if (key === "forge.tv.toolStyles.v1") {
         storage.set(key, mergeToolStyles(storage.get(key, {}), value));
+        continue;
+      }
+      if (key === FIB_RETRACEMENT_STYLE_KEY || key === DEALING_RANGE_STYLE_KEY) {
+        const merged = mergeDealingRangeStyles(storage.get(key, null), value);
+        if (merged) storage.set(key, merged);
+        continue;
+      }
+      if (key === DEALING_RANGE_IDS_KEY) {
+        storage.set(key, mergeDealingRangeIds(storage.get(key, []), value));
+        continue;
+      }
+      if (key === DEALING_RANGE_FAVORITE_KEY) {
+        storage.set(key, mergeDealingRangeFavorite(storage.get(key, null), value));
         continue;
       }
       storage.set(key, value);

@@ -5,6 +5,16 @@
 
 import type { KeyValueStorage } from "@/application";
 import type { ISettingsAdapter, InitialSettingsMap } from "@/infrastructure/tradingview";
+import {
+  DEALING_DEFAULTS_BACKUP_KEY,
+  FIB_DEFAULTS_BACKUP_KEY,
+  FIB_DEFAULTS_KEY,
+  dealingRangeDefaultsOwner,
+  isWritingFibDefaults,
+  parseToolPrefs,
+  restoreLiveFibDefaults,
+  routeFibRetracementDefault,
+} from "@/features/chart/dealing-range";
 
 export const USER_SETTINGS_KEY = "forge.tv.userSettings.v1";
 /** Per-key time of the last real edit. An untouched copy must not wipe the other computer. */
@@ -224,6 +234,24 @@ export function createSettingsAdapter(
       if (profilePersistHeld()) return;
       const map = readMap(storage);
       const next = String(value);
+      if (key === FIB_DEFAULTS_KEY && !isWritingFibDefaults()) {
+        const routed = routeFibRetracementDefault(map, next, dealingRangeDefaultsOwner());
+        if (
+          routed[FIB_DEFAULTS_KEY] === map[FIB_DEFAULTS_KEY] &&
+          routed[FIB_DEFAULTS_BACKUP_KEY] === map[FIB_DEFAULTS_BACKUP_KEY] &&
+          routed[DEALING_DEFAULTS_BACKUP_KEY] === map[DEALING_DEFAULTS_BACKUP_KEY]
+        ) {
+          return;
+        }
+        writeMap(storage, routed);
+        touchStamp(storage, key);
+        onChange?.();
+        if (routed[FIB_DEFAULTS_KEY] !== next) {
+          const fib = parseToolPrefs(routed[FIB_DEFAULTS_KEY] ?? "");
+          if (fib) restoreLiveFibDefaults(fib);
+        }
+        return;
+      }
       if (map[key] === next) return;
       map[key] = next;
       writeMap(storage, map);

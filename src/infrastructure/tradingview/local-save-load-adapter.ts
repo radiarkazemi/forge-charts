@@ -11,6 +11,7 @@ import type {
   StudyTemplateData,
   StudyTemplateMetaInfo,
 } from "./types";
+import { drawingTemplateStyleOnly } from "./drawing-template";
 import { packLibrarySessionJson } from "./pack-session";
 
 const KEYS = {
@@ -535,17 +536,20 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   async loadDrawingTemplate(toolName: string, templateName: string): Promise<string> {
     const content = this.drawingTemplates()[toolName]?.[templateName];
     if (content === undefined) throw new Error(`Drawing template "${templateName}" not found`);
-    return content;
+    return drawingTemplateStyleOnly(content);
   }
 
   async removeDrawingTemplate(toolName: string, templateName: string): Promise<void> {
     const all = this.drawingTemplates();
     this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: omitKey(all[toolName] ?? {}, templateName) });
+    this.onChange?.();
   }
 
   async saveDrawingTemplate(toolName: string, templateName: string, content: string): Promise<void> {
     const all = this.drawingTemplates();
-    this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: { ...all[toolName], [templateName]: content } });
+    const style = drawingTemplateStyleOnly(content);
+    this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: { ...all[toolName], [templateName]: style } });
+    this.onChange?.();
   }
 
   /* ── chart templates (themes) ──────────────────────────────────────── */

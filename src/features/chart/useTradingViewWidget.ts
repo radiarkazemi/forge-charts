@@ -21,10 +21,23 @@ import {
 import type { ChartController } from "./chart-controller";
 import {
   activateDealingRange,
+  claimDealingRangeShape,
+  disarmDealingRange,
+  forgetDealingRangeId,
+  isDealingRangeShape,
   mountDealingRangeFlyoutInjector,
+  rememberDealingRangesOnChart,
+  watchDealingRangeFrame,
+  noteSelectedFibFamily,
   seedDealingRangeTemplate,
+  settleFibFamilyEdit,
 } from "./dealing-range";
 import { mountPositionToolIconPatcher } from "./position-tool-icons";
+import {
+  defaultToolProperties,
+  mountDrawingTemplateToolbar,
+  type DrawingTemplateChart,
+} from "./drawing-template-toolbar";
 import { mountHeaderToolbar, type HeaderToolbarApi } from "./header-toolbar";
 import { mountFavoriteToolbar, mountFloatingChromePin } from "./chart-layout-geometry";
 import { mountForgeChartLogo } from "./forge-chart-logo";
@@ -43,12 +56,15 @@ import {
 import {
   defaultFillStyle,
   isFilledTool,
+  lineStrokeWrites,
   overridesFor,
   overridesFromStyles,
   readToolStyles,
   sameToolStyle,
   shapeProperties,
+  shapeUsesLineColor,
   styleFromProperties,
+  toolKey,
   toolStyleFor,
   writeToolStyle,
   type ToolStyle,
@@ -257,6 +273,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     let unmountForgeLogo: (() => void) | null = null;
     let unmountFloatingPin: (() => void) | null = null;
     let unmountFavoriteToolbar: (() => void) | null = null;
+    let unmountDrawingTemplates: (() => void) | null = null;
     let unmountGapReload: (() => void) | null = null;
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
@@ -324,7 +341,11 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         ...(options.overrides ?? {}),
         ...overridesFromStyles(readToolStyles(storage)),
       };
+      const unwatchDealingRange = watchDealingRangeFrame(container);
       widget = new Widget(options);
+      (
+        widget as unknown as { __forgeDealingRangeUnwatch?: () => void }
+      ).__forgeDealingRangeUnwatch = unwatchDealingRange;
 
       ready = false;
       window.clearTimeout(readyTimer);
@@ -365,6 +386,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           } catch {
             /* chart tearing down */
           }
+          rememberDealingRangesOnChart(widget, storage);
         };
         applyToolColors();
         window.setTimeout(() => {
@@ -394,7 +416,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 const savedStyle = styleFromProperties(entry.props);
                 const live = styleFromProperties(current);
                 if (!savedStyle || (live && sameToolStyle(savedStyle, live))) continue;
-                shape.setProperties(shapeProperties(savedStyle));
+                shape.setProperties(shapeProperties(savedStyle, current));
               } catch {
                 /* shape is not on this chart yet */
               }
@@ -485,9 +507,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         }
         // Drawing flyout patches on every pane (each widget has its own iframe).
         unmountDealingRange?.();
-        unmountDealingRange = mountDealingRangeFlyoutInjector(container, () => {
-          if (widget) void activateDealingRange(widget);
-        });
+        unmountDealingRange = mountDealingRangeFlyoutInjector(
+          container,
+          storage,
+          () => {
+            if (widget) void activateDealingRange(widget, storage);
+          },
+          () => {
+            if (widget) disarmDealingRange(widget, storage);
+          },
+        );
         unmountPositionIcons?.();
         unmountPositionIcons = mountPositionToolIconPatcher(container);
         unmountSymbolSearchReset?.();
@@ -597,7 +626,16 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             });
             applyingStyle = true;
             try {
-              widget?.activeChart().getShapeById(sourceId as never).setProperties(shapeProperties(style));
+              const shape = widget?.activeChart().getShapeById(sourceId as never);
+              const current = (shape?.getProperties() ?? {}) as Record<string, unknown>;
+              if (shape && style.color && shapeUsesLineColor(current)) {
+                const width = typeof current.linewidth === "number" ? current.linewidth : 1;
+                const [bump, restore] = lineStrokeWrites(style.color, width);
+                shape.setProperties(bump);
+                shape.setProperties(restore);
+              } else {
+                shape?.setProperties(shapeProperties(style, current));
+              }
             } catch {
               /* shape is not on this chart yet */
             }
@@ -664,10 +702,13 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const want = saved ?? (isFilledTool(tool) ? defaultFillStyle(Date.now()) : null);
               if (want && !sameToolStyle(now, want)) {
                 rememberShapeStyle(sourceId, true, shapeProperties(want));
-                try {
-                  widget.applyOverrides(overridesFor(tool, want));
-                } catch {
-                  /* overrides are not available on this library build */
+                // Fib Retracement shares its template with Dealing Range.
+                if (toolKey(tool) !== "fibretracement") {
+                  try {
+                    widget.applyOverrides(overridesFor(tool, want));
+                  } catch {
+                    /* overrides are not available on this library build */
+                  }
                 }
                 keepStyle(sourceId, want);
                 if (now) {
@@ -692,18 +733,33 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             const origin = fresh ? (saved ?? now) : gesture?.origin ?? now;
             const latest = now;
             gestures.set(sourceId, { origin, latest, at: Date.now() });
+            const colorChanged = Boolean(
+              latest.color &&
+                ((gesture && gesture.latest.color !== latest.color) ||
+                  (fresh && saved?.color != null && saved.color !== latest.color)),
+            );
+            if (shapeUsesLineColor(props) && colorChanged) putStyle(sourceId, latest);
             window.clearTimeout(gestureTimers.get(sourceId));
             gestureTimers.set(
               sourceId,
               window.setTimeout(() => {
               const current = gestures.get(sourceId);
               if (!current || !widget) return;
-              const body = shapeProperties(current.latest);
+              let live: Record<string, unknown> | undefined;
+              try {
+                live = (widget.activeChart().getShapeById(sourceId as never).getProperties() ?? {}) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                live = undefined;
+              }
+              const body = shapeProperties(current.latest, live);
               rememberShapeStyle(sourceId, true, body);
               const resolved = tool || toolOf(sourceId);
               if (resolved) {
                 const stored = writeToolStyle(storage, resolved, body, Date.now());
-                if (stored) {
+                if (stored && toolKey(resolved) !== "fibretracement") {
                   try {
                     widget.applyOverrides(overridesFor(resolved, stored));
                   } catch {
@@ -784,12 +840,109 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
           const paintLater = window.setTimeout(paintRemoteDrawings, 2_200);
           try {
             widget.subscribe("onSelectedLineToolChanged", applyToolColors as never);
+            try {
+              const selection = (
+                widget.activeChart() as {
+                  selection?: () => { onChanged?: () => { subscribe: (obj: null, cb: () => void) => void } };
+                }
+              ).selection?.();
+              selection?.onChanged?.().subscribe(null, () => {
+                if (widget) noteSelectedFibFamily(widget, storage);
+              });
+            } catch {
+              /* this library build has no selection subscription */
+            }
+            const paintSelectedLineStroke = (hex: string) => {
+              if (!widget) return;
+              try {
+                const api = widget.activeChart();
+                const selected =
+                  (api as { selection?: () => { allSources?: () => string[] } }).selection?.().allSources?.() ?? [];
+                const lines = selected.flatMap((id) => {
+                  try {
+                    const shape = api.getShapeById(id as never);
+                    const current = (shape.getProperties() ?? {}) as Record<string, unknown>;
+                    return shapeUsesLineColor(current) ? [{ id, shape, current }] : [];
+                  } catch {
+                    return [];
+                  }
+                });
+                if (lines.length === 0) return;
+                applyingStyle = true;
+                for (const { id, shape, current } of lines) {
+                  const width = typeof current.linewidth === "number" ? current.linewidth : 1;
+                  const [bump, restore] = lineStrokeWrites(hex, width);
+                  shape.setProperties(bump);
+                  shape.setProperties(restore);
+                  const styled = styleFromProperties({ linecolor: hex, linewidth: width }, Date.now());
+                  if (styled) gestures.set(String(id), { origin: styled, latest: styled, at: Date.now() });
+                  rememberShapeStyle(String(id), true, { linecolor: hex, linewidth: width });
+                  const tool = toolOf(String(id));
+                  if (tool && toolKey(tool) !== "fibretracement") {
+                    writeToolStyle(storage, tool, { linecolor: hex, linewidth: width }, Date.now());
+                  }
+                }
+                window.setTimeout(() => {
+                  applyingStyle = false;
+                }, 120);
+              } catch {
+                /* the selection moved while the color was applied */
+              }
+            };
+            unmountDrawingTemplates?.();
+            unmountDrawingTemplates = mountDrawingTemplateToolbar({
+              container,
+              chart: () => {
+                try {
+                  return (widget?.activeChart() ?? null) as DrawingTemplateChart | null;
+                } catch {
+                  return null;
+                }
+              },
+              templates: saveLoadAdapter as LocalSaveLoadAdapter,
+              defaults: (toolName) => {
+                const frame = container.querySelector("iframe")?.contentWindow as
+                  | (Window & { TVSettings?: { getJSON?: (key: string, fallback: null) => unknown } })
+                  | null
+                  | undefined;
+                return defaultToolProperties(toolName, (key) => frame?.TVSettings?.getJSON?.(key, null) ?? null);
+              },
+              onCreateAlert: () => onCreateAlert(),
+              onLineStroke: paintSelectedLineStroke,
+              onApply: (ids, props) => {
+                if (!widget) return;
+                const stamp = () => {
+                  applyingStyle = true;
+                  for (const id of ids) {
+                    try {
+                      widget?.activeChart().getShapeById(id as never).setProperties(props);
+                    } catch {
+                      /* the line was removed */
+                    }
+                  }
+                  window.setTimeout(() => {
+                    applyingStyle = false;
+                  }, 80);
+                };
+                stamp();
+                for (const id of ids) {
+                  rememberShapeStyle(id, true, props);
+                  heldStyles.delete(id);
+                  const styled = styleFromProperties(props, Date.now());
+                  if (styled) gestures.set(id, { origin: styled, latest: styled, at: Date.now() });
+                }
+                for (const delay of [120, 400, 900]) {
+                  window.setTimeout(stamp, delay);
+                }
+              },
+            });
             widget.subscribe("study_event", schedulePersist as never);
             widget.subscribe("drawing_event", ((sourceId: string, eventType: string) => {
               if (Date.now() < ignoreDrawingsUntil) return;
               if (eventType === "remove") {
                 drawGen += 1;
                 forgetDrawingStyle(storage, String(sourceId));
+                forgetDealingRangeId(storage, String(sourceId));
                 try {
                   (saveLoadAdapter as LocalSaveLoadAdapter).forgetLineTool(String(sourceId));
                 } catch {
@@ -805,7 +958,14 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 }
               }
               if (eventType === "properties_changed" || eventType === "create") {
-                captureToolColor(String(sourceId), eventType === "create");
+                const shapeId = String(sourceId);
+                const claimed = eventType === "create" && widget ? claimDealingRangeShape(widget, storage, shapeId) : false;
+                const dealing = widget ? isDealingRangeShape(widget, storage, shapeId) : false;
+                const fib = /fibretracement/i.test(toolOf(shapeId));
+                if (!claimed && eventType === "properties_changed" && (dealing || fib)) {
+                  settleFibFamilyEdit(widget, storage, shapeId);
+                }
+                if (!claimed && !dealing) captureToolColor(shapeId, eventType === "create");
               }
               schedulePersist();
               window.clearTimeout(drawingSyncTimer);
@@ -825,6 +985,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const api = widget.activeChart();
               const selected =
                 (api as { selection?: () => { allSources?: () => string[] } }).selection?.().allSources?.() ?? [];
+              noteSelectedFibFamily(widget, storage);
               for (const id of selected) {
                 const entry = readDrawingStyles(storage)[String(id)];
                 if (entry?.userAt) {
@@ -836,7 +997,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                     const savedStyle = styleFromProperties(entry.props);
                     const live = styleFromProperties(current);
                     if (savedStyle && live && !sameToolStyle(savedStyle, live)) {
-                      shape.setProperties(shapeProperties(savedStyle));
+                      putStyle(String(id), savedStyle);
                     }
                   } catch {
                     /* the selection moved off this chart */
@@ -1063,6 +1224,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               chartWidget.saveChartToServer(undefined, undefined, { chartName: chosen });
             },
             currentLayoutName: () => layouts.currentLayoutName(),
+            currentLayoutId: () => layouts.currentLayoutId(),
             onCopyLayout: (name) => {
               chartWidget.save((state) => {
                 layouts.markExplicitSave();
@@ -1217,9 +1379,13 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
       unmountFloatingPin = null;
       unmountFavoriteToolbar?.();
       unmountFavoriteToolbar = null;
+      unmountDrawingTemplates?.();
+      unmountDrawingTemplates = null;
       unmountGapReload?.();
       unmountGapReload = null;
       try {
+        (widget as unknown as { __forgePersistLeave?: () => void; __forgeDealingRangeUnwatch?: () => void } | null)
+          ?.__forgeDealingRangeUnwatch?.();
         (widget as unknown as { __forgePersistLeave?: () => void } | null)?.__forgePersistLeave?.();
       } catch {
         /* ignore */
