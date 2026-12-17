@@ -414,7 +414,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 const savedStyle = styleFromProperties(entry.props);
                 const live = styleFromProperties(current);
                 if (!savedStyle || (live && sameToolStyle(savedStyle, live))) continue;
-                shape.setProperties(shapeProperties(savedStyle));
+                shape.setProperties(shapeProperties(savedStyle, current));
               } catch {
                 /* shape is not on this chart yet */
               }
@@ -624,7 +624,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             });
             applyingStyle = true;
             try {
-              widget?.activeChart().getShapeById(sourceId as never).setProperties(shapeProperties(style));
+              const shape = widget?.activeChart().getShapeById(sourceId as never);
+              const current = (shape?.getProperties() ?? {}) as Record<string, unknown>;
+              shape?.setProperties(shapeProperties(style, current));
             } catch {
               /* shape is not on this chart yet */
             }
@@ -933,7 +935,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                     const savedStyle = styleFromProperties(entry.props);
                     const live = styleFromProperties(current);
                     if (savedStyle && live && !sameToolStyle(savedStyle, live)) {
-                      shape.setProperties(shapeProperties(savedStyle));
+                      shape.setProperties(shapeProperties(savedStyle, current));
                     }
                   } catch {
                     /* the selection moved off this chart */

@@ -84,8 +84,26 @@ function finite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/**
+ * A line is drawn with `linecolor`. A filled shape's border is `color`.
+ * Writing both keys onto a line leaves a stale `color` that hides the stroke.
+ */
+export function strokeFromProperties(props: Record<string, unknown>): { hex: string; opacity?: number } | null {
+  const linecolor = parseColor(props.linecolor);
+  const color = parseColor(props.color);
+  const filled = props.fillBackground != null || props.backgroundColor != null;
+  if (linecolor && !filled) return linecolor;
+  return color ?? linecolor;
+}
+
+/** The stroke key this shape actually draws. A line keeps `linecolor` only. */
+export function shapeUsesLineColor(props?: Record<string, unknown>): boolean {
+  if (!props) return false;
+  return props.linecolor != null && props.fillBackground == null && props.backgroundColor == null;
+}
+
 export function styleFromProperties(props: Record<string, unknown>, at = 0): ToolStyle | null {
-  const line = parseColor(props.color) ?? parseColor(props.linecolor);
+  const line = strokeFromProperties(props);
   const backgroundValue = props.backgroundColor;
   const nested =
     backgroundValue && typeof backgroundValue === "object" && !Array.isArray(backgroundValue)
@@ -112,11 +130,17 @@ export function styleFromProperties(props: Record<string, unknown>, at = 0): Too
   };
 }
 
-export function shapeProperties(style: ToolStyle): Record<string, unknown> {
+export function shapeProperties(style: ToolStyle, current?: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (style.color) out.color = style.color;
-  if (style.backgroundColor) out.backgroundColor = style.backgroundColor;
-  if (style.color) out.linecolor = style.color;
+  if (style.color) {
+    if (shapeUsesLineColor(current)) out.linecolor = style.color;
+    else if (current) out.color = style.color;
+    else {
+      out.color = style.color;
+      out.linecolor = style.color;
+    }
+  }
+  if (style.backgroundColor && !shapeUsesLineColor(current)) out.backgroundColor = style.backgroundColor;
   if (style.transparency != null) {
     out.transparency = style.transparency;
     out.backgroundTransparency = style.transparency;
