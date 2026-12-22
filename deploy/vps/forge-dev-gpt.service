@@ -1,0 +1,23 @@
+[Unit]
+Description=Forge dev-only read-only gold candles API
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/forge-dev-gpt/forge_dev_gpt.py
+Environment=FORGE_DEV_GPT_PORT=8793
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=128M
+TasksMax=48
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
