@@ -5,6 +5,7 @@ import { collapseDailyBars } from "./session-bars";
 import { repairRevertedCloses } from "./candle-repair";
 import { closePriceGaps } from "./tick-shadow";
 import { dropClosedSessionBars, mergeSessionBars } from "./session-fill";
+import { exactBrokerEnabled } from "./exact-broker-live";
 
 /**
  * Prepare candles for the chart.
@@ -58,6 +59,8 @@ export function presentCandleSeries(
   bars: readonly Bar[],
   stepSec: number,
 ): Bar[] {
+  // Broker snapshots are already complete OHLC. Do not repair, align or bridge their prices.
+  if (exactBrokerEnabled(symbol, String(resolution))) return [...bars].sort((a,b)=>a.time-b.time);
   const collapsed = collapseDailyBars(symbol, resolution, bars);
   if (symbol.exchange.toUpperCase() === "TSE") return collapsed;
   const sessionOpen = intradaySessionOpenHour(symbol.exchange, symbol.ticker, String(resolution));

@@ -23,12 +23,15 @@ function forgeStableEntryPlugin(): Plugin {
         throw new Error("forge-stable-entry: no index-*.js in dist/assets");
       }
       // Stable name under /assets/forge/ — bump when CDN has a poisoned cache entry.
-      const stableName = "forge-main-v141.js";
+      const stableName = process.env.VITE_FORGE_EXACT_BROKER_CANDLES === "1"
+        ? "forge-main-v142-exact.js" : "forge-main-v141.js";
       copyFileSync(join(assetsDir, hashed), join(assetsDir, stableName));
       let html = readFileSync(indexHtmlPath, "utf8");
+      const assetRoot = process.env.VITE_FORGE_EXACT_BROKER_CANDLES === "1" ? "/assets/forge-dev/" : "/assets/forge/";
+      const entryUrl = assetRoot + stableName + (process.env.VITE_FORGE_EXACT_BROKER_CANDLES === "1" ? "?v=142-2b2c49ac" : "");
       const next = html
-        .replace(/\/assets\/forge\/index-[^"']+\.js/g, `/assets/forge/${stableName}`)
-        .replace(/\/assets\/forge\/forge-app\.js/g, `/assets/forge/${stableName}`);
+        .replace(/\/assets\/forge(?:-dev)?\/index-[^"']+\.js/g, entryUrl)
+        .replace(/\/assets\/forge(?:-dev)?\/forge-app\.js/g, entryUrl);
       if (next === html) {
         throw new Error("forge-stable-entry: index.html had no hashed entry to rewrite");
       }
@@ -126,7 +129,7 @@ export default defineConfig(({ mode }) => {
     experimental: {
       renderBuiltUrl(filename) {
         if (production && filename.startsWith("assets/")) {
-          return `/assets/forge/${filename.slice("assets/".length)}`;
+          return `/assets/${process.env.VITE_FORGE_EXACT_BROKER_CANDLES === "1" ? "forge-dev" : "forge"}/${filename.slice("assets/".length)}`;
         }
         return { relative: true as const };
       },

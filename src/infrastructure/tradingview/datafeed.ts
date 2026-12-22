@@ -2,6 +2,7 @@ import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, S
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
+import { exactBrokerEnabled } from "@/infrastructure/market-data/exact-broker-live";
 import { chartPeriodOpen } from "@/infrastructure/market-data/calendar-bars";
 import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
@@ -812,7 +813,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const step = barStep(resolution);
       const wall = liveBarOpen(symbol, String(resolution), brokerNowSec(), step);
       let painted = ready;
-      if (step < 86_400 && ready.length > 0) {
+      if (!exactBrokerEnabled(symbol, String(resolution)) && step < 86_400 && ready.length > 0) {
         // A bar past the current bucket makes the library drop every live
         // update that follows (30s froze on the previous candle).
         const kept = ready.filter((bar) => bar.time <= wall);
@@ -915,6 +916,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     });
 
     const step = barStep(resolution);
+    const exactBroker = exactBrokerEnabled(symbol, resKey);
     const daily = step >= 86_400;
     const multiMonth = monthSeriesBars(step) > 0;
     const tailKey = `${symbol.exchange}:${symbol.ticker}|${resKey}`;
@@ -966,9 +968,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // A broker update can shorten the wick that was touching the previous
       // candle. Pull this candle back to that close while it is still the
       // last bar. The chart does not reload.
-      const safe = joinLiveCandle(previousSessionBar(paintedByTime.values(), raw.time, step), raw, step);
+      const safe = exactBroker ? raw : joinLiveCandle(previousSessionBar(paintedByTime.values(), raw.time, step), raw, step);
       try {
-        const canonical = canonicalizeBar(symbol, resolution, safe);
+        const canonical = exactBroker ? safe : canonicalizeBar(symbol, resolution, safe);
         const packed =
           symbol.exchange.toUpperCase() === "TSE"
             ? this.packTseLive(symbol, resKey, canonical, step)
@@ -986,6 +988,16 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     };
     const unsubscribe = this.marketData.subscribe(symbol, resolution, (bar) => {
       if (this.replayActive) return;
+      if (exactBroker) {
+        // History may finish after the subscription starts. Never move a historical
+        // close onto the current candle, nor combine snapshots from different times.
+        const known = this.seriesTail.get(tailKey) ?? 0;
+        chartTime = Math.max(chartTime, known, lastSent);
+        if (multiMonth && chartTime <= 0) return;
+        if (bar.time < chartTime) return;
+        pushBar(bar);
+        return;
+      }
       // A tick before the quarter page arrives opens a candle the history then
       // cannot replace, and the 3M chart stays on the loading screen.
       if (multiMonth && (this.seriesTail.get(tailKey) ?? 0) <= 0) return;
@@ -1139,7 +1151,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     };
     // 1m through 12h. Daily already uses the session open. A chart left open
     // through a spike keeps the live wick until this reload.
-    if (typeof globalThis.window !== "undefined" && step >= 60 && step < 86_400 && !multiMonth) {
+    if (!exactBroker && typeof globalThis.window !== "undefined" && step >= 60 && step < 86_400 && !multiMonth) {
       scheduleAudit(25_000);
     }
 

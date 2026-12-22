@@ -1,0 +1,13 @@
+# Development-only exact broker candles (v142)
+
+The previous realtime path could blend FOREXCOM/FXPRO/FXCM, generic ticker-only Mongo/websocket quotes, and previous-bar close into a new candle. Gap repair modified OHLC. A transient foreign quote could make a false wick and later be removed by reconciliation.
+
+Dev opt-in: VITE_FORGE_EXACT_BROKER_CANDLES=1 corepack pnpm exec vite build.
+This generates forge-main-v142-exact.js under /assets/forge-dev/; without the flag the original production behavior and asset root remain unchanged.
+For named CFD broker instruments M1 and higher, both history and live use validated broker-tagged OHLC. The exact native market API is preferred; exact resolving TV-history is the sole fallback. Wrong venue, wrong interval, repair feeds, malformed OHLC and future timestamps are rejected. If no verified source is available, retain the previous bar. No synthetic ticks, gap bridging, or old-close remapping. The current snapshot is replaced as received (including an actual correction); native seconds are not provided here and their legacy behavior is unchanged. Poll interval is 3 seconds, subject to API latency, not a tick-by-tick feed.
+
+Verification: 7 new regression tests pass. Production-mode Vite build succeeds. Existing full suite baseline at 7581e69: 248 passed, 15 failed; updated 255 passed, same 15 failed. Typecheck has existing errors including missing proprietary charting library/types; no new fix-related type errors. Actual API source tags tested for FOREXCOM, FXPRO, OANDA, PEPPERSTONE and CAPITALCOM gold. Source-native week and month confirmed; custom larger intervals roll exact divisible parents.
+
+Deployment: authorized dev host only. Upload generated index and only new or byte-identical assets to /assets/forge-dev/; back up dev/index.html, atomically replace only that index, preserve all existing assets and team/chart indices. Do not run deploy-dev-only.sh indiscriminately because it also copies dev files into /team. No service restart. Pinned HTTPS served the new dev index and new bundle; product chart response hash and team/chart indices unchanged. Public DNS has two A records; other host was not changed. Before promoting to product, compare live candles with the exact selected TradingView broker through multiple closes and timeframes. Do not enable the flag on product until user approves.
+
+The dev entry uses the verified query suffix ?v=142-2b2c49ac to avoid an observed cached 404. Existing chunks were already byte-identical. Direct HTTPS asset with this suffix returned 200 from the authorized origin and Windows connection. The cache-bust is dev-only.
