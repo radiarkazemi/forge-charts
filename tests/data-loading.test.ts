@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { intervalSeconds, parseInterval, resampleBars, type Bar, type SymbolInfo } from "@/domain";
+import { loadNativeMarket } from "./live-market";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { intervalSeconds, isMarketSessionOpen, parseInterval, resampleBars, type Bar, type SymbolInfo } from "@/domain";
 import { MarketDataService } from "@/application";
 import type { MarketDataProvider } from "@/application";
 import { alignFxSessionDailyTime } from "@/infrastructure/market-data/cp-chart-history";
@@ -28,6 +29,8 @@ import { TradingViewDatafeed } from "@/infrastructure/tradingview/datafeed";
 import type { LibrarySymbolInfo, PeriodParams } from "@/infrastructure/tradingview/types";
 
 const SATURDAY = Date.parse("2026-11-28T16:00:30Z");
+const OPEN_SESSION = Date.parse("2026-12-02T16:00:30Z");
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetBrokerClock(); });
 
 function bar(time: number, open: number, high: number, low: number, close: number, volume = 1): Bar {
   return { time, open, high, low, close, volume };
@@ -306,8 +309,8 @@ describe("chart history and the live candle", () => {
   });
 
   it("does not return a candle past the current bucket", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(SATURDAY);
-    const now = Math.floor(SATURDAY / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(OPEN_SESSION);
+    const now = Math.floor(OPEN_SESSION / 1000);
     const wall = now - (now % 30);
     const live = { push: (_bar: Bar) => undefined };
     const datafeed = feed([bar(wall - 60, 10, 11, 9, 10.5), bar(wall + 120, 50, 80, 40, 70)], live);
@@ -318,8 +321,8 @@ describe("chart history and the live candle", () => {
   });
 
   it("walks a 30s gap so the left chart can accept the live price", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(SATURDAY);
-    const now = Math.floor(SATURDAY / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(OPEN_SESSION);
+    const now = Math.floor(OPEN_SESSION / 1000);
     const wall = now - (now % 30);
     const live = { push: (_bar: Bar) => undefined };
     const datafeed = feed(
@@ -341,8 +344,8 @@ describe("chart history and the live candle", () => {
   });
 
   it("lets the first history page replace a tick that arrived too early", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(SATURDAY);
-    const now = Math.floor(SATURDAY / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(OPEN_SESSION);
+    const now = Math.floor(OPEN_SESSION / 1000);
     const wall = now - (now % 30);
     const live = { push: (_bar: Bar) => undefined };
     const datafeed = feed([bar(wall - 90, 10, 11, 9, 10), bar(wall - 60, 10, 11, 9, 10.4)], live);
@@ -362,7 +365,7 @@ describe("chart history and the live candle", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps a daily tick on the forex session candle for every broker", async () => {
+  it("keeps daily ticks on the same UTC trading-day label required by Charting Library", async () => {
     const clock = Date.parse("2026-11-26T07:40:00Z");
     vi.spyOn(Date, "now").mockReturnValue(clock);
     const sessionOpen = alignFxSessionDailyTime(Math.floor(clock / 1000), 18);
@@ -376,15 +379,15 @@ describe("chart history and the live candle", () => {
     live.push(bar(sessionOpen, 3560, 3582, 3550, 3573.6));
     live.push(bar(utcMidnight, 3573.6, 3574, 3573, 3574.2));
     expect(ticks.length).toBeGreaterThan(0);
-    expect(ticks.every((row) => row.time === sessionOpen * 1000)).toBe(true);
+    expect(ticks.every((row) => row.time === utcMidnight * 1000)).toBe(true);
     expect(ticks[ticks.length - 1]?.close).toBe(3574.2);
     expect(ticks[ticks.length - 1]?.open).toBe(3560);
     vi.restoreAllMocks();
   });
 
   it("paints a late quote on the open candle instead of an older one", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(SATURDAY);
-    const now = Math.floor(SATURDAY / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(OPEN_SESSION);
+    const now = Math.floor(OPEN_SESSION / 1000);
     const wall = now - (now % 60);
     const live = { push: (_bar: Bar) => undefined };
     const datafeed = feed([bar(wall, 3460, 3462, 3458, 3461)], live);
@@ -531,8 +534,12 @@ describe("chart history and the live candle", () => {
     const reloaded = new Promise<string>((resolve) => {
       datafeed.onHistoryGap((gap) => resolve(gap.resolution));
     });
+    vi.useFakeTimers();
     live.push(bar(wall, 105, 108, 104, 107));
+    await vi.advanceTimersByTimeAsync(1_200); // new candle has actually reached the widget
+    expect(ticks.at(-1)?.time).toBe(wall * 1000);
     live.push(bar(closed, 100, 140, 80, 105));
+    await vi.advanceTimersByTimeAsync(4_000);
     expect(await reloaded).toBe("1");
     resetBrokerClock();
     vi.restoreAllMocks();
@@ -562,28 +569,9 @@ describe("chart history and the live candle", () => {
   });
 });
 
-describe("FOREXCOM gold history on the dev host", () => {
-  const host = "https://91.107.171.162/crypto-chart/history";
-
+describe("FOREXCOM native gold history", () => {
   async function load(interval: string, limit: number): Promise<Bar[]> {
-    const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-    try {
-      const response = await fetch(`${host}?symbol=xauusd&interval=${encodeURIComponent(interval)}&limit=${limit}`);
-      if (!response.ok) throw new Error(`${interval} history HTTP ${response.status}`);
-      const body = (await response.json()) as { bars?: number[][] };
-      return (body.bars ?? []).map(([time, open, high, low, close, volume]) => ({
-        time: Number(time),
-        open: Number(open),
-        high: Number(high),
-        low: Number(low),
-        close: Number(close),
-        volume: Number(volume ?? 0),
-      }));
-    } finally {
-      if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
-    }
+    return loadNativeMarket("XAUUSD", interval, limit);
   }
 
   function problems(rows: readonly Bar[], step: number, label: string): string[] {
@@ -596,13 +584,13 @@ describe("FOREXCOM gold history on the dev host", () => {
         issues.push(`${label}: broken OHLC at ${row.time} o${row.open} h${row.high} l${row.low} c${row.close}`);
       }
       if (row.close < 500 || row.close > 20_000) issues.push(`${label}: gold close ${row.close} at ${row.time}`);
-      if (row.time % step !== 0) issues.push(`${label}: ${row.time} is off the ${step}s grid`);
+      if ((step === 14_400 ? alignSessionBarTime(row.time, step, 18) !== row.time : row.time % step !== 0)) issues.push(`${label}: ${row.time} is off the ${step}s grid`);
       if (previous && row.time <= previous) issues.push(`${label}: time went backwards at ${row.time}`);
       if (row.time > now + step) issues.push(`${label}: future bar ${row.time}`);
       previous = row.time;
     }
     const last = rows[rows.length - 1];
-    if (last && now - last.time > step * 3) {
+    if (last && isMarketSessionOpen(gold, now * 1000) && now - last.time > step * 3) {
       issues.push(`${label}: last bar is ${now - last.time}s behind the clock`);
     }
     return issues;
@@ -611,7 +599,7 @@ describe("FOREXCOM gold history on the dev host", () => {
   it("serves a fresh, ordered, OHLC-valid gold series for 1m, 5m, 30m, 1h and 4h", async () => {
     vi.restoreAllMocks();
     const [one, five, thirty, hour, four] = await Promise.all([
-      load("1", 180),
+      load("1", 600),
       load("5", 80),
       load("30", 48),
       load("60", 48),
@@ -624,26 +612,35 @@ describe("FOREXCOM gold history on the dev host", () => {
       ...problems(hour, 3_600, "1h"),
       ...problems(four, 14_400, "4h"),
     ];
-    const complete = (rows: readonly Bar[], step: number) => rows.filter((row) => row.time + step <= (one[one.length - 1]?.time ?? 0) + 60);
+    const complete = (rows: readonly Bar[], step: number) => rows.filter((row) =>
+      row.time + step <= (one.at(-1)?.time ?? 0) && row.time + step <= Math.floor(Date.now() / 1000) && row.time >= (one[0]?.time ?? Infinity));
     for (const [rows, step, label] of [
-      [five, 300, "5m"],
-      [thirty, 1_800, "30m"],
-      [hour, 3_600, "1h"],
-      [four, 14_400, "4h"],
+      [five, 300, "5m"], [thirty, 1_800, "30m"], [hour, 3_600, "1h"], [four, 14_400, "4h"],
     ] as const) {
-      const closed = complete(rows, step);
-      const bucket = closed[closed.length - 1];
-      if (!bucket) continue;
-      const inside = one.filter((row) => row.time >= bucket.time && row.time < bucket.time + step);
-      const lastMinute = inside[inside.length - 1];
-      if (lastMinute && Math.abs(lastMinute.close - bucket.close) > 0.05) {
-        issues.push(`${label} close ${bucket.close} disagrees with 1m close ${lastMinute.close} at ${bucket.time}`);
+      let checked = 0;
+      for (const bucket of complete(rows, step)) {
+        const inside = one.filter((row) => row.time >= bucket.time && row.time < bucket.time + step);
+        if (inside.length !== step / 60) continue;
+        checked++;
+        const expected = {
+          open: inside[0]!.open, high: Math.max(...inside.map(row => row.high)),
+          low: Math.min(...inside.map(row => row.low)), close: inside.at(-1)!.close,
+        };
+        for (const key of ["open", "high", "low", "close"] as const) {
+          if (Math.abs(expected[key] - bucket[key]) > 0.001) {
+            issues.push(`${label} ${key}: ${bucket[key]} vs exact M1 roll ${expected[key]} at ${bucket.time}`);
+          }
+        }
       }
+      if (!checked) issues.push(`${label}: no fully covered closed bar to compare`);
     }
     let previous = one[0]?.time ?? 0;
     for (const row of one.slice(1)) {
-      const gap = row.time - previous;
-      if (gap > 180) issues.push(`1m hole of ${gap}s before ${row.time}`);
+      let missing = 0;
+      for (let t = previous + 60; t < row.time && missing < 3; t += 60) {
+        if (isMarketSessionOpen(gold, t * 1000)) missing++;
+      }
+      if (missing >= 3) issues.push(`1m hole of ${row.time - previous}s before ${row.time}`);
       previous = row.time;
     }
     expect(issues).toEqual([]);

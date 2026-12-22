@@ -1,3 +1,4 @@
+import { loadNativeMarket } from "./live-market";
 import { describe, expect, it } from "vitest";
 import type { OrcaBar } from "../src/features/pine/orca-runtime";
 import { detectGoldLiquidity, liquidityDrawCmds } from "../src/features/gold-forge/liquidity";
@@ -164,24 +165,7 @@ describe("Gold Forge liquidity", () => {
 
 describe("live gold liquidity", () => {
   it("matches the previous session day and the previous 4H candle", async () => {
-    const response = await fetch(
-      "https://forgechart.ir/crypto-chart/history?symbol=xauusd&interval=60&timeframe=1h&group=1&limit=240",
-    );
-    expect(response.ok).toBe(true);
-    const body = (await response.json()) as { bars?: number[][] };
-    const bars: OrcaBar[] = [];
-    for (const row of body.bars ?? []) {
-      const bar = {
-        time: Number(row[0]) > 1e12 ? Math.floor(Number(row[0]) / 1000) : Number(row[0]),
-        open: Number(row[1]),
-        high: Number(row[2]),
-        low: Number(row[3]),
-        close: Number(row[4]),
-      };
-      if (![bar.time, bar.open, bar.high, bar.low, bar.close].every(Number.isFinite)) continue;
-      if (bars.length > 0 && bars[bars.length - 1]!.time === bar.time) bars[bars.length - 1] = bar;
-      else bars.push(bar);
-    }
+    const bars: OrcaBar[] = await loadNativeMarket("XAUUSD", "60", 240);
     bars.sort((a, b) => a.time - b.time);
     expect(bars.length).toBeGreaterThan(40);
 

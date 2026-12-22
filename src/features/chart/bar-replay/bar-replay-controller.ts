@@ -1317,7 +1317,6 @@ export class BarReplayController {
   }
 
   private captureFollowerDrawings(): Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> {
-    const driverBare = this.bareSymbol(this.chartSymbol(this.widget));
     const out: Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> = [];
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
@@ -1393,7 +1392,7 @@ interface DrawingChart {
   getAllShapes?: () => ReadonlyArray<{ id: EntityId }>;
   getShapeById: (id: EntityId) => {
     getPoints?: () => ReadonlyArray<{ time?: number; price?: number }>;
-    setPoints?: (points: ReadonlyArray<{ time: number; price: number }>) => void;
+    setPoints?: (points: Array<{ time: number; price: number }>) => void;
   };
 }
 

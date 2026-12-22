@@ -962,7 +962,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                 const claimed = eventType === "create" && widget ? claimDealingRangeShape(widget, storage, shapeId) : false;
                 const dealing = widget ? isDealingRangeShape(widget, storage, shapeId) : false;
                 const fib = /fibretracement/i.test(toolOf(shapeId));
-                if (!claimed && eventType === "properties_changed" && (dealing || fib)) {
+                if (widget && !claimed && eventType === "properties_changed" && (dealing || fib)) {
                   settleFibFamilyEdit(widget, storage, shapeId);
                 }
                 if (!claimed && !dealing) captureToolColor(shapeId, eventType === "create");

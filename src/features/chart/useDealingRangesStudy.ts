@@ -182,7 +182,7 @@ function clearGoldHud(): void {
 }
 
 function chartSessionOpenHour(widget: {
-  activeChart?: () => { symbolExt?: () => { exchange?: string; ticker?: string; name?: string } } | null;
+  activeChart?: () => { symbolExt?: () => { exchange?: string; ticker?: string; name?: string } | null } | null;
 }): number | null {
   try {
     const ext = widget.activeChart?.()?.symbolExt?.();

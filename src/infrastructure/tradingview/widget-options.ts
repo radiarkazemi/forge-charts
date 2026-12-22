@@ -295,7 +295,7 @@ const TIME_FRAMES: TimeFrameItem[] = [
 ];
 
 /** Countdown and the price line. Colors are not pinned: a saved candle or theme must stay. */
-export function pinnedChartOverrides(): NonNullable<ChartingLibraryWidgetOptions["overrides"]> {
+export function pinnedChartOverrides(): Record<string, string | number | boolean> {
   return {
     "mainSeriesProperties.showCountdown": true,
     "mainSeriesProperties.showPriceLine": true,

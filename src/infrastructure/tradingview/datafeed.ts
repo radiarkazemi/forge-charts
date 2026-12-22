@@ -874,9 +874,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (traded >= GAP_RELOAD_SLOTS) break;
     }
     if (traded < GAP_RELOAD_SLOTS) return;
-    // Reloading the pane here refreshed the page and dropped the drawings.
-    void resolution;
-    void resetCache;
+    this.requestResync(symbol, resolution, resetCache);
   }
 
   /**
@@ -890,11 +888,24 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     resetCache: (() => void) | undefined,
   ): void {
     if (this.replayActive || this.gapListeners.size === 0) return;
-    // The broker candle is already applied on the next tick. Reloading the
-    // whole chart made a glitch look like a page refresh.
-    void symbol;
-    void resolution;
-    void resetCache;
+    // Only notify an explicitly registered gap consumer. Never reload the
+    // document or remount the widget: that can discard unsaved drawings.
+    const ticker = `${symbol.exchange}:${symbol.ticker}`;
+    const key = `${ticker}|${resolution}`;
+    const now = Date.now();
+    const previous = this.gapReloadAt.get(key);
+    if (previous != null && now >= previous && now - previous < GAP_RELOAD_COOLDOWN_MS) return;
+    this.gapReloadAt.set(key, now);
+    const requestedBy = [...this.gapListeners];
+    globalThis.setTimeout(() => {
+      if (this.replayActive) return;
+      const listeners = requestedBy.filter(listener => this.gapListeners.has(listener));
+      if (!listeners.length) return;
+      try { resetCache?.(); } catch { /* the widget may have been disposed */ }
+      for (const listener of listeners) {
+        try { listener({ ticker, resolution }); } catch { /* other panes still need the notice */ }
+      }
+    }, GAP_RELOAD_DELAY_MS);
   }
 
   subscribeBars(
@@ -905,6 +916,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     onResetCacheNeeded?: () => void,
   ): void {
     this.unsubscribeBars(listenerGuid);
+    let subscribed = true;
+    const resetIfSubscribed = () => { if (subscribed) onResetCacheNeeded?.(); };
     const symbol = this.requireSymbol(symbolInfo);
     const resKey = String(resolution);
 
@@ -1029,7 +1042,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (!daily && chartTime > 0 && bar.time > 0 && bar.time < chartTime && bar.high > bar.low) {
         const booked = this.brokerBooks.get(tailKey)?.get(bar.time) ?? paintedByTime.get(bar.time);
         if (booked && candleDrifted(booked, bar)) {
-          this.requestResync(symbol, resKey, onResetCacheNeeded);
+          this.requestResync(symbol, resKey, resetIfSubscribed);
           return;
         }
         if (chartTime - bar.time <= step * 2 && paintedByTime.has(bar.time)) return;
@@ -1066,7 +1079,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         else if (!daily && delta > step) {
           const fillSeconds = step < 60 && delta <= step * 3;
           if (!fillSeconds) {
-            this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+            this.reportGap(symbol, resKey, chartTime, target, step, resetIfSubscribed);
             // The forming candle is the one open on the clock. Holding the
             // expired history bar leaves the countdown with nothing to draw.
             if (target !== wall) target = chartTime;
@@ -1145,7 +1158,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const scheduleAudit = (delay: number) => {
       auditTimer = globalThis.setTimeout(() => {
         if (auditStopped || this.replayActive) return;
-        void this.auditBrokerBook(symbol, resKey, step, onResetCacheNeeded);
+        void this.auditBrokerBook(symbol, resKey, step, resetIfSubscribed);
         scheduleAudit(90_000);
       }, delay);
     };
@@ -1156,6 +1169,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     }
 
     this.subscriptions.set(listenerGuid, () => {
+      subscribed = false;
       auditStopped = true;
       globalThis.clearTimeout(auditTimer);
       clearSeal();

@@ -52,6 +52,7 @@ function fingerprint(cmds: readonly FractalDrawCmd[]): string {
   const part = (c: FractalDrawCmd) => {
     if (c.kind === "arrow") return `a:${c.dir}:${c.t1}:${c.p1}:${c.color}`;
     if (c.kind === "dot") return `d:${c.t1}:${c.p1}:${c.color}`;
+    if (c.kind === "triangle") return `t:${c.points.map(p => `${p.time}:${p.price}`).join(",")}:${c.color}`;
     return `l:${c.t1}:${c.p1}:${c.text}:${c.color}`;
   };
   return `${cmds.length}|${[...head, ...tail].map(part).join(";")}`;

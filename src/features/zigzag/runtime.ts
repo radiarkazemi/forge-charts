@@ -115,21 +115,6 @@ function isPivot(
   return true;
 }
 
-function rawPivots(bars: readonly ZigzagBar[], leg: number): RawPivot[] {
-  const out: RawPivot[] = [];
-  if (bars.length < leg * 2 + 1) return out;
-  for (let i = leg; i < bars.length - leg; i += 1) {
-    const mid = bars[i]!;
-    if (isPivot(bars, i, leg, true, true)) {
-      out.push({ index: i, time: mid.time, price: mid.high, isHigh: true });
-    }
-    if (isPivot(bars, i, leg, false, true)) {
-      out.push({ index: i, time: mid.time, price: mid.low, isHigh: false });
-    }
-  }
-  return out;
-}
-
 function oppositePrice(bar: ZigzagBar, lastIsHigh: boolean): number {
   return lastIsHigh ? bar.low : bar.high;
 }

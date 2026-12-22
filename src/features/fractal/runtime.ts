@@ -259,20 +259,6 @@ export function markerOffsetAtr(raw: number): number {
   return Math.min(5, raw);
 }
 
-function arrowHeight(bars: readonly FractalBar[]): number {
-  const ranges: number[] = [];
-  for (const bar of bars) {
-    const range = bar.high - bar.low;
-    if (range > 0) ranges.push(range);
-  }
-  if (ranges.length === 0) {
-    const price = Math.abs(bars[bars.length - 1]?.close ?? 1);
-    return Math.max(price * 0.0008, 1e-8);
-  }
-  ranges.sort((a, b) => a - b);
-  return ranges[Math.floor((ranges.length - 1) / 2)]! * 0.22;
-}
-
 /**
  * Three corners of an arrow whose center sits on `price`.
  * `dir` 1 points up (a low). `dir` -1 points down (a high).

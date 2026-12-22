@@ -1,3 +1,4 @@
+import { loadNativeMarket } from "./live-market";
 import { describe, expect, it } from "vitest";
 import type { OrcaBar } from "../src/features/pine/orca-runtime";
 import {
@@ -109,23 +110,8 @@ describe("Gold Forge structure", () => {
 });
 
 describe("live gold structure", () => {
-  async function load(interval: string, timeframe: string, limit: number): Promise<OrcaBar[]> {
-    const url =
-      `https://forgechart.ir/crypto-chart/history?symbol=xauusd&interval=${interval}` +
-      `&timeframe=${timeframe}&group=1&limit=${limit}`;
-    const response = await fetch(url);
-    expect(response.ok).toBe(true);
-    const body = (await response.json()) as { bars?: number[][] };
-    return (body.bars ?? [])
-      .map((row) => ({
-        time: Number(row[0]) > 1e12 ? Math.floor(Number(row[0]) / 1000) : Number(row[0]),
-        open: Number(row[1]),
-        high: Number(row[2]),
-        low: Number(row[3]),
-        close: Number(row[4]),
-      }))
-      .filter((bar) => [bar.time, bar.high, bar.low, bar.close].every(Number.isFinite))
-      .sort((a, b) => a.time - b.time);
+  async function load(interval: string, _timeframe: string, limit: number): Promise<OrcaBar[]> {
+    return (await loadNativeMarket("XAUUSD", interval, limit)).sort((a, b) => a.time - b.time);
   }
 
   function assertRealSwings(bars: readonly OrcaBar[], events: readonly StructureEvent[]): void {
