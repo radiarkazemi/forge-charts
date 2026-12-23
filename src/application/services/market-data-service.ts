@@ -9,6 +9,7 @@ import {
 } from "@/domain";
 import type { MarketDataProvider, Unsubscribe } from "../ports";
 import { isTfSwitching } from "@/infrastructure/market-data/history-page";
+import { exactBrokerEnabled, fetchExactBrokerHistory, subscribeExactBroker } from "@/infrastructure/market-data/exact-broker-live";
 
 export interface HistoryResult {
   readonly bars: Bar[];
@@ -176,7 +177,8 @@ export class MarketDataService {
   }
 
   async fetchHistory(symbol: SymbolInfo, interval: Interval, range: BarRange): Promise<HistoryResult> {
-    const cachedTf = range.countBack > 24 ? this.resampleCached(symbol, interval, range) : null;
+    const exact = exactBrokerEnabled(symbol, interval);
+    const cachedTf = !exact && range.countBack > 24 ? this.resampleCached(symbol, interval, range) : null;
     if (cachedTf) {
       if (intervalSeconds(interval) > 60 && !isTfSwitching()) this.warmMinuteHistory(symbol);
       return cachedTf;
@@ -194,8 +196,10 @@ export class MarketDataService {
     const run = this.fetchHistoryUncached(symbol, interval, range).then((value) => {
       if (value.bars.length > 0) {
         this.memo.set(key, { at: Date.now(), value });
-        this.rememberSeries(symbol, interval, value.bars, range);
-        if (intervalSeconds(interval) > 60 && !isTfSwitching()) this.warmMinuteHistory(symbol);
+        if (!exact) {
+          this.rememberSeries(symbol, interval, value.bars, range);
+          if (intervalSeconds(interval) > 60 && !isTfSwitching()) this.warmMinuteHistory(symbol);
+        }
       }
       if (this.memo.size > 64) {
         const oldest = this.memo.keys().next().value;
@@ -216,6 +220,10 @@ export class MarketDataService {
     interval: Interval,
     range: BarRange,
   ): Promise<HistoryResult> {
+    if (exactBrokerEnabled(symbol, interval)) {
+      const bars = await fetchExactBrokerHistory(symbol, interval, range);
+      return { bars, providerId: "exact-broker", isSynthetic: false };
+    }
     let lastError: unknown = null;
     let sawRealProvider = false;
     let emptyRealId: string | null = null;
@@ -260,9 +268,10 @@ export class MarketDataService {
     let unsubscribe: Unsubscribe = () => {};
 
     try {
-      unsubscribe = this.resolveProvider(symbol, interval).subscribeBars(symbol, interval, (bar) => {
-        if (active) onBar(bar);
-      });
+      const deliver = (bar: Bar) => { if (active) onBar(bar); };
+      unsubscribe = exactBrokerEnabled(symbol, interval)
+        ? subscribeExactBroker(symbol, interval, deliver)
+        : this.resolveProvider(symbol, interval).subscribeBars(symbol, interval, deliver);
     } catch (error) {
       this.logger.warn(`[market-data] subscribe failed for ${symbol.ticker}`, error);
     }

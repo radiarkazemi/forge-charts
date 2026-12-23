@@ -2,7 +2,7 @@ import type { ChartLayoutId, LayoutSyncSettings, UserProfile } from "@/applicati
 import { activeProfile, type Settings } from "@/application";
 import type { IChartingLibraryWidget, StudyTemplateMetaInfo } from "@/infrastructure/tradingview";
 import { CHART_LAYOUT_CHOICES, PHONE_LAYOUT_IDS } from "./chart-layouts";
-import { studyIdForName } from "./forge-indicators-catalog";
+import { createCatalogStudy } from "./indicator-study-actions";
 import { isChartSaveShortcut, isTextEntryTarget, stampLibraryLayout } from "./layout-save";
 
 /** Faraz / TV-style person silhouette (not first-letter chip). */
@@ -882,11 +882,20 @@ function mountIndicatorMenu(doc: Document, widget: IChartingLibraryWidget, handl
       }
       const study = (target.closest("[data-study]") as HTMLElement | null)?.dataset.study;
       if (study) {
-        const studyId = studyIdForName(study);
-        void widget.activeChart().createStudy(studyId, false, false).catch(() =>
-          widget.activeChart().createStudy(study, false, false).catch(() => null),
-        );
-        close();
+        const openedMenu = menu;
+        void createCatalogStudy(widget.activeChart(), study).then(result => {
+          if (menu !== openedMenu || !openedMenu?.isConnected) return;
+          if (result.ok) { close(); return; }
+          let feedback = openedMenu.querySelector<HTMLElement>("[data-study-feedback]");
+          if (!feedback) {
+            feedback = doc.createElement("div");
+            feedback.dataset.studyFeedback = "1";
+            feedback.setAttribute("role","alert");
+            feedback.style.cssText = "padding:8px;color:#e67e22;font-size:12px;max-width:230px;";
+            openedMenu.appendChild(feedback);
+          }
+          feedback.textContent = result.message;
+        });
         return;
       }
       const act = (target.closest("[data-act]") as HTMLElement | null)?.dataset.act;

@@ -1,8 +1,11 @@
+import { isDevSite } from "@/dev-site";
+import { containsVipStudy, preserveVipStudies, productRestoreWithoutVip, siteChartAutosaveKey } from "@/features/chart/indicator-study-actions";
 /**
  * Pack / unpack the per-account chart state that must look identical on every PC.
  */
 
-import type { KeyValueStorage, Settings } from "@/application";
+import type { KeyValueStorage } from "@/application";
+import { readProfileDirty, type ProfileDirty } from "@/application/profile-dirty";
 import { LAYOUT_STAMP_KEY, sanitizeSettings } from "@/application";
 import {
   CURRENT_LAYOUT_KEY,
@@ -128,6 +131,57 @@ export function mergeDrawingTemplates(local: unknown, remote: unknown): Record<s
   return out;
 }
 
+/** Explicit drawing-template edits/deletes survive incoming stale copies. */
+export function mergeNamedDrawingTemplates(local: unknown, remote: unknown, dirty: ProfileDirty): Record<string,Record<string,string>> {
+  const merged = mergeDrawingTemplates(local, remote);
+  const own = asRecord(local) ?? {};
+  for (const field of Object.keys(dirty)) {
+    if (!field.startsWith("drawingTemplate:")) continue;
+    try {
+      const pair = JSON.parse(field.slice("drawingTemplate:".length)) as unknown;
+      if (!Array.isArray(pair) || pair.length !== 2 || pair.some(v=>typeof v!=="string")) continue;
+      const [tool,name] = pair as [string,string];
+      const localValue = asRecord(own[tool])?.[name];
+      const templates = { ...(merged[tool] ?? {}) };
+      if (typeof localValue === "string") templates[name] = localValue;
+      else delete templates[name];
+      merged[tool] = templates;
+    } catch { /* malformed device-local marker is harmless */ }
+  }
+  return merged;
+}
+/** Named assets: distinct local-only names are retained; existing remote names
+ * win over a stale local copy unless the user explicitly edited/deleted it. */
+export function mergeNamedStudyTemplates(local: unknown, remote: unknown, dirty: ProfileDirty): unknown[] {
+  const toMap = (value: unknown) => new Map((Array.isArray(value) ? value : []).flatMap(item => {
+    const name = asRecord(item)?.name;
+    return typeof name === "string" && name ? [[name, item] as [string, unknown]] : [];
+  }));
+  const left = toMap(local), right = toMap(remote);
+  const out = new Map([...left, ...right]);
+  for (const field of Object.keys(dirty)) {
+    if (!field.startsWith("studyTemplate:")) continue;
+    const name = field.slice("studyTemplate:".length);
+    // A Product template collision cannot erase a hidden remote Dev study.
+    if (!isDevSite() && containsVipStudy(asRecord(right.get(name))?.content)) continue;
+    if (left.has(name)) out.set(name, left.get(name));
+    else out.delete(name);
+  }
+  return [...out.values()];
+}
+
+export function mergeNamedChartTemplates(local: unknown, remote: unknown, dirty: ProfileDirty): Record<string, unknown> {
+  const left = asRecord(local) ?? {}, right = asRecord(remote) ?? {};
+  const out = { ...left, ...right };
+  for (const field of Object.keys(dirty)) {
+    if (!field.startsWith("chartTemplate:")) continue;
+    const name = field.slice("chartTemplate:".length);
+    if (Object.hasOwn(left, name)) out[name] = left[name];
+    else delete out[name];
+  }
+  return out;
+}
+
 function asSettingsMap(value: unknown): Record<string, string> {
   const record = asRecord(value);
   if (!record) return {};
@@ -215,6 +269,52 @@ export function mergeSavedCharts(local: unknown, remote: unknown): SavedChartRec
   return [...byKey.values()];
 }
 
+export function mergeNamedLayouts(local: unknown, remote: unknown, dirty: ProfileDirty, strictProductSave=false): SavedChartRecord[] {
+  const key = (chart: SavedChartRecord) => chart.name?.trim().toLowerCase() || String(chart.id ?? "");
+  const left = new Map(asCharts(local).map(c => [key(c), c]));
+  const right = new Map(asCharts(remote).map(c => [key(c), c]));
+  const merged = new Map([...left, ...right]);
+  for (const field of Object.keys(dirty)) {
+    if (!field.startsWith("namedLayout:")) continue;
+    const name = field.slice("namedLayout:".length).trim().toLowerCase();
+    const chosen = left.get(name);
+    if (chosen && chartContent(chosen).length > 2) {
+      // The GET/CAS winner owns the exact hidden VIP state, even if Product
+      // opened before Dev changed or deleted it. Rebase only the visible edit.
+      const current=right.get(name) ?? (chosen.id!=null ? [...right.values()].find(c=>c.id!=null && String(c.id)===String(chosen.id)):undefined);
+      if (!isDevSite() && current) {
+        const original=libraryChartState(current.content);
+        const edited=libraryChartState(chosen.content);
+        if (original && edited && (containsVipStudy(original) || containsVipStudy(edited))) {
+          const clean=productRestoreWithoutVip(edited,false).value;
+          const rebased=preserveVipStudies(original,clean);
+          if(!rebased) {
+            if(strictProductSave) throw new Error("Cannot safely merge the Development studies into this changed Product layout. Save a copy or edit it in Development.");
+            // Keep the unacknowledged local intent for the strict push to
+            // reject; replacing it here would silently mark the edit saved.
+            merged.set(name,chosen);
+            continue;
+          }
+          merged.set(name,{...chosen,content:JSON.stringify(rebased)});
+          continue;
+        }
+        if(original && containsVipStudy(original) && !edited) {
+          if(strictProductSave) throw new Error("Cannot safely merge an incomplete Product layout.");
+          merged.set(name,chosen);
+          continue;
+        }
+      }
+      merged.set(name, chosen);
+    }
+    else if (!chosen) merged.delete(name);
+  }
+  // Existing named chart body never replaced with an empty copy.
+  for (const [id, chart] of merged) {
+    if (chartContent(chart).length <= 2 && chartContent(left.get(id)).length > 2) merged.set(id, left.get(id)!);
+  }
+  return [...merged.values()];
+}
+
 function asCurrentLayout(value: unknown): CurrentLayoutRef | null {
   const record = asRecord(value);
   if (!record || record.id == null || typeof record.name !== "string") return null;
@@ -247,15 +347,6 @@ export function chooseCurrentLayout(
 
 function readLayoutStamp(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function pickLayoutSettings(local: Settings, remote: Settings, localAt: number, remoteAt: number): Settings {
-  if (remoteAt > localAt) return remote;
-  if (localAt > remoteAt) return local;
-  // Nobody stamped a change. A real multi-chart arrangement beats the default single chart.
-  if (local.chartLayout === "s" && remote.chartLayout !== "s") return remote;
-  if (remote.chartLayout === "s" && local.chartLayout !== "s") return local;
-  return remote;
 }
 
 function unionWatchlist(local: readonly string[], remote: readonly string[]): string[] {
@@ -293,7 +384,8 @@ export function mergeAccountLayout(
     };
   };
   const before = JSON.stringify(layoutSnapshot());
-  const charts = mergeSavedCharts(storage.get("forge.tv.charts", []), remoteKeys["forge.tv.charts"]);
+  const dirty = readProfileDirty(storage);
+  const charts = mergeNamedLayouts(storage.get("forge.tv.charts", []), remoteKeys["forge.tv.charts"], dirty);
   storage.set("forge.tv.charts", charts);
   const chosen = chooseCurrentLayout(
     storage.get(CURRENT_LAYOUT_KEY, null),
@@ -301,19 +393,18 @@ export function mergeAccountLayout(
     charts,
   );
   const previous = asCurrentLayout(storage.get(CURRENT_LAYOUT_KEY, null));
-  if (chosen) storage.set(CURRENT_LAYOUT_KEY, chosen);
+  if (chosen && !storage.get(CURRENT_LAYOUT_KEY, undefined)) storage.set(CURRENT_LAYOUT_KEY, chosen);
 
   const localSettings = sanitizeSettings(storage.get("forge.settings.v1", {}));
   const remoteSettingsRaw = remoteKeys["forge.settings.v1"];
   const remoteSettings = remoteSettingsRaw && typeof remoteSettingsRaw === "object"
     ? sanitizeSettings(remoteSettingsRaw)
     : localSettings;
-  const layoutSide = pickLayoutSettings(
-    localSettings,
-    remoteSettings,
-    readLayoutStamp(storage.get(LAYOUT_STAMP_KEY, 0)),
-    readLayoutStamp(remoteKeys[LAYOUT_STAMP_KEY]),
-  );
+  // Existing device arrangements never get replaced by another viewport's
+  // routine drawing/profile update. Cold devices can seed the account layout.
+  const hasDeviceView = Boolean(dirty.layout || storage.get(siteChartAutosaveKey(isDevSite()), undefined) || storage.get("forge.tv.autosave.v3", undefined) ||
+    previous || readLayoutStamp(storage.get(LAYOUT_STAMP_KEY, 0)));
+  const layoutSide = hasDeviceView ? localSettings : remoteSettings;
   const base = preferRemoteBase ? { ...localSettings, ...remoteSettings } : { ...remoteSettings, ...localSettings };
   const chosenChart = chosen
     ? charts.find((item) => String(item.id) === String(chosen.id) || item.name === chosen.name)
@@ -325,13 +416,17 @@ export function mergeAccountLayout(
     // settings are what the user is looking at. Restoring the file on every
     // sync made the open chart jump to those other symbols.
     paneSymbols: layoutSide.paneSymbols,
+    lastSymbol: layoutSide.lastSymbol,
+    lastInterval: layoutSide.lastInterval,
     layoutSync: layoutSide.layoutSync,
-    watchlist: unionWatchlist(localSettings.watchlist, remoteSettings.watchlist),
+    theme: dirty.theme ? localSettings.theme : base.theme,
+    language: dirty.language ? localSettings.language : base.language,
+    watchlist: dirty.watchlist ? localSettings.watchlist : unionWatchlist(localSettings.watchlist, remoteSettings.watchlist),
   });
   storage.set("forge.settings.v1", merged);
   const remoteStamp = readLayoutStamp(remoteKeys[LAYOUT_STAMP_KEY]);
   const localStamp = readLayoutStamp(storage.get(LAYOUT_STAMP_KEY, 0));
-  if (remoteStamp > localStamp) storage.set(LAYOUT_STAMP_KEY, remoteStamp);
+  if (!dirty.layout && remoteStamp > localStamp) storage.set(LAYOUT_STAMP_KEY, remoteStamp);
 
   for (const key of PANE_AUTOSAVE_KEYS) {
     const remotePane = remoteKeys[key];
@@ -366,6 +461,30 @@ function asStamps(value: unknown): SettingsStamp {
   return out;
 }
 
+/** Merge portable drawing assets without applying another device's UI layout. */
+export function mergePortableDrawingAssets(storage: KeyValueStorage, keys: ProfilePayload["keys"]): boolean {
+  const relevant = ["forge.tv.lineTools", "forge.tv.drawingTemplates", "forge.tv.drawingStyles.v1", "forge.tv.toolStyles.v1",
+    FIB_RETRACEMENT_STYLE_KEY, DEALING_RANGE_STYLE_KEY, DEALING_RANGE_IDS_KEY, DEALING_RANGE_FAVORITE_KEY] as const;
+  const before = JSON.stringify(relevant.map(key => storage.get(key, null)));
+  for (const key of relevant) {
+    const value = keys[key];
+    if (value === undefined) continue;
+    if (key === "forge.tv.lineTools") storage.set(key, mergeLineToolStores(storage.get(key, {}), value));
+    else if (key === "forge.tv.drawingTemplates") storage.set(key, mergeNamedDrawingTemplates(storage.get(key, {}), value, readProfileDirty(storage)));
+    else if (key === "forge.tv.drawingStyles.v1") storage.set(key, mergeDrawingStyles(storage.get(key, {}), value));
+    else if (key === "forge.tv.toolStyles.v1") storage.set(key, mergeToolStyles(storage.get(key, {}), value));
+    else if (key === FIB_RETRACEMENT_STYLE_KEY || key === DEALING_RANGE_STYLE_KEY) {
+      const merged = mergeDealingRangeStyles(storage.get(key, null), value);
+      if (merged) storage.set(key, merged);
+    } else if (key === DEALING_RANGE_IDS_KEY) storage.set(key, mergeDealingRangeIds(storage.get(key, []), value));
+    else if (key === DEALING_RANGE_FAVORITE_KEY) {
+      const merged = mergeDealingRangeFavorite(storage.get(key, null), value);
+      if (merged) storage.set(key, merged);
+    }
+  }
+  return before !== JSON.stringify(relevant.map(key => storage.get(key, null)));
+}
+
 export function applyProfilePayload(
   storage: KeyValueStorage,
   payload: ProfilePayload | null | undefined,
@@ -379,13 +498,22 @@ export function applyProfilePayload(
       continue;
     }
     try {
+      if (key === "forge.tv.studyTemplates") {
+        storage.set(key, mergeNamedStudyTemplates(storage.get(key, []), value, readProfileDirty(storage)));
+        continue;
+      }
+      if (key === "forge.tv.chartTemplates") {
+        storage.set(key, mergeNamedChartTemplates(storage.get(key, {}), value, readProfileDirty(storage)));
+        continue;
+      }
+      if (key === "forge.auth.safetyProfile.v1" && storage.get(key, undefined) !== undefined) continue;
       if (key === "forge.tv.lineTools") {
         // Union with this device so a phone trendline is not dropped by a newer computer save.
         storage.set(key, mergeLineToolStores(storage.get(key, {}), value));
         continue;
       }
       if (key === "forge.tv.drawingTemplates") {
-        storage.set(key, mergeDrawingTemplates(storage.get(key, {}), value));
+        storage.set(key, mergeNamedDrawingTemplates(storage.get(key, {}), value, readProfileDirty(storage)));
         continue;
       }
       if (key === "forge.tv.drawingStyles.v1") {
@@ -409,6 +537,7 @@ export function applyProfilePayload(
         storage.set(key, mergeDealingRangeFavorite(storage.get(key, null), value));
         continue;
       }
+      if ((key === "forge.tv.autosave.v3" || key === "forge.tv.autosave.v3.bak") && storage.get(key, undefined) !== undefined) continue;
       storage.set(key, value);
     } catch {
       /* ignore */

@@ -172,9 +172,16 @@ function fmtPrice(p: number): string {
  */
 export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Date.now() / 1000)): SweepScan {
   const R = SWEEP_RULES;
-  if (bars.length < 50) return { setups: [], today: null };
-  const m5 = aggregate(bars, (t) => Math.floor(t / M5), (key) => key * M5 + M5);
-  const h4 = aggregate(bars, h4Key, (key) => key + 4 * 3_600);
+  // Only fully closed M5 buckets can confirm a sweep or CISD. A forming
+  // candle can cross then retract; future data supplied by replay must not
+  // affect the historical as-of scan. H4 break timestamps are also closed.
+  const available = bars.filter(b=>Number.isFinite(b.time) && b.time <= nowSec &&
+    [b.open,b.high,b.low,b.close].every(Number.isFinite) && b.high>=b.low);
+  if (available.length < 50) return { setups: [], today: null };
+  const m5Available = aggregate(available, (t) => Math.floor(t / M5), (key) => key * M5 + M5);
+  const m5 = m5Available.filter(b=>b.end <= nowSec);
+  const h4 = aggregate(available, h4Key, (key) => key + 4 * 3_600).filter(b=>b.end <= nowSec);
+  if (!m5.length) return {setups:[],today:null};
   const events = h4Breaks(h4, R.swingK);
 
   const byDate = new Map<number, number[]>();
@@ -274,7 +281,7 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
       let k = end;
       while (k >= 0 && end - k < R.runLookback && !against(k)) k -= 1;
       let first: number | null = null;
-      while (k >= 0 && against(k)) {
+      while (k >= 0 && end - k < R.runLookback && against(k)) {
         first = k;
         k -= 1;
       }
@@ -350,7 +357,8 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
     let resolved = false;
     for (let q = conf + 1; q < m5.length; q += 1) {
       const b = m5[q]!;
-      if (b.t >= flatTs) {
+      if (tradeDateOf(b.t) !== date || b.t > flatTs) break;
+      if (b.t === flatTs) {
         const px = b.o;
         const rest = ((px - entry) * bias) / risk;
         setup.outcome = "time";
@@ -382,9 +390,22 @@ export function scanSweepSetups(bars: readonly IctBar[], nowSec = Math.floor(Dat
         break;
       }
     }
+    if (!resolved && nowSec >= flatTs) {
+      // The scheduled exit needs only the actual 11:00 open, not that
+      // candle's future close. Never use a later day's open for this exit.
+      const flat = m5Available.find(b=>b.t===flatTs);
+      if(flat){
+        const rest=((flat.o-entry)*bias)/risk;
+        setup.outcome="time";
+        setup.exitTime=flatTs;
+        setup.exitPrice=flat.o;
+        setup.r=setup.tp1Hit ? 0.5*R.tp1R+0.5*rest : rest;
+        resolved=true;
+      }
+    }
     if (!resolved) {
-      setup.exitTime = Math.min(flatTs, Math.max(nowSec, setup.entryTime + M5));
-      const lastBar = m5[m5.length - 1]!;
+      const lastBar = m5.slice(conf).filter(b=>tradeDateOf(b.t)===date && b.t<flatTs).at(-1) ?? m5[conf]!;
+      setup.exitTime = Math.min(flatTs, lastBar.end, nowSec);
       setup.exitPrice = lastBar.c;
       setup.r = setup.tp1Hit ? 0.5 * R.tp1R + (0.5 * ((lastBar.c - entry) * bias)) / risk : ((lastBar.c - entry) * bias) / risk;
     }

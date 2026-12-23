@@ -1020,10 +1020,6 @@ export class GermanyMarketProvider implements MarketDataProvider {
       }
     }
 
-    if (unit === "months" && count > 1 && bars.length) {
-      bars = aggregateMonthBars(bars, count);
-    }
-
     if (!bars.length && unit !== "seconds" && (route.kind === "metal" || route.kind === "forex")) {
       const book = `${route.exchange}:${route.kind === "metal" ? "XAUUSD" : route.apiSymbol}`;
       const plan = ohlcPlan(interval);
@@ -1851,7 +1847,4 @@ export class GermanyMarketProvider implements MarketDataProvider {
     return this.health.ok;
   }
 
-  private async assertHealthy(): Promise<void> {
-    if (!(await this.isHealthy())) throw new Error("germany-market is unavailable");
-  }
 }

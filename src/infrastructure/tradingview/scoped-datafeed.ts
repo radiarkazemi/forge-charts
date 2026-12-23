@@ -14,10 +14,17 @@ export function scopeDatafeed(datafeed: IBasicDataFeed): IBasicDataFeed {
   const scope = `w${nextScope}|`;
   return new Proxy(datafeed, {
     get(target, prop) {
+      if (prop === "getBars") {
+        return (...args: Parameters<IBasicDataFeed["getBars"]>) => {
+          const scoped = target.getBars as (...args:[...Parameters<IBasicDataFeed["getBars"]>,scope?:string])=>ReturnType<IBasicDataFeed["getBars"]>;
+          return scoped.call(target,...args,scope);
+        };
+      }
       if (prop === "subscribeBars") {
         return (...args: Parameters<IBasicDataFeed["subscribeBars"]>) => {
           const [symbolInfo, resolution, onTick, listenerGuid, onResetCacheNeeded] = args;
-          target.subscribeBars(symbolInfo, resolution, onTick, scope + listenerGuid, onResetCacheNeeded);
+          const scoped = target.subscribeBars as (...args:[...Parameters<IBasicDataFeed["subscribeBars"]>,scope?:string])=>ReturnType<IBasicDataFeed["subscribeBars"]>;
+          return scoped.call(target,symbolInfo, resolution, onTick, scope + listenerGuid, onResetCacheNeeded,scope);
         };
       }
       if (prop === "unsubscribeBars") {

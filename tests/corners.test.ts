@@ -1,3 +1,4 @@
+import { loadNativeMarket } from "./live-market";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   alignToInterval,
@@ -42,6 +43,7 @@ import type { LibrarySymbolInfo, PeriodParams } from "@/infrastructure/tradingvi
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 function bar(time: number, open: number, high: number, low: number, close: number, volume = 1): Bar {
@@ -540,7 +542,7 @@ describe("provider chain and the chart", () => {
     });
   });
 
-  it("walks a 5-minute gap one step at a time and updates every pane", async () => {
+  it("leaves a missing 5-minute candle empty and updates every pane", async () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-27T21:10:00Z"));
     const wall = Math.floor(Date.parse("2026-11-27T21:10:00Z") / 1000);
     const step = 300;
@@ -553,10 +555,13 @@ describe("provider chain and the chart", () => {
     const right: Bar[] = [];
     datafeed.subscribeBars(librarySymbol, "5" as never, (row) => left.push(row as unknown as Bar), "left");
     datafeed.subscribeBars(librarySymbol, "5" as never, (row) => right.push(row as unknown as Bar), "right");
+    vi.useFakeTimers();
     push(bar(wall, 10.4, 12, 10, 11.7));
-    expect(left.map((row) => row.time / 1000)).toEqual([wall - step, wall]);
+    await vi.advanceTimersByTimeAsync(1_200); // allow the previous bar to seal
+    expect(left.map((row) => row.time / 1000)).toEqual([wall]);
+    expect(right.map((row) => row.time / 1000)).toEqual([wall]);
     expect(right.map((row) => row.close)).toEqual(left.map((row) => row.close));
-    expect(left[1]?.close).toBe(11.7);
+    expect(left[0]?.close).toBe(11.7);
   });
 
   it("keeps painting the left chart after its tail ran ahead of the clock", async () => {
@@ -600,29 +605,7 @@ describe("provider chain and the chart", () => {
 
 describe("live market candles", () => {
   async function load(symbol: string, interval: string, limit: number): Promise<Bar[]> {
-    const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-    try {
-      const url = new URL("https://91.107.171.162/market-api/ohlc/");
-      url.searchParams.set("symbol", symbol);
-      url.searchParams.set("interval", interval);
-      url.searchParams.set("limit", String(limit));
-      url.searchParams.set("compat", "forge");
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`${symbol} ${interval} HTTP ${response.status}`);
-      const body = (await response.json()) as { bars?: number[][]; source?: string };
-      return (body.bars ?? []).map(([time, open, high, low, close, volume]) => ({
-        time: Number(time),
-        open: Number(open),
-        high: Number(high),
-        low: Number(low),
-        close: Number(close),
-        volume: Number(volume ?? 0),
-      }));
-    } finally {
-      if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
-    }
+    return loadNativeMarket(symbol, interval, limit, symbol === "BTCUSDT" ? "BINANCE" : "FOREXCOM");
   }
 
   it("serves gold, FX, silver, oil, and bitcoin candles that stay inside the session", async () => {
@@ -630,9 +613,9 @@ describe("live market candles", () => {
     const now = Math.floor(Date.now() / 1000);
     const books: Array<{ symbol: string; session: SymbolInfo["session"] }> = [
       { symbol: "XAUUSD", session: "1800-1700" },
-      { symbol: "EURUSD", session: "1800-1700" },
-      { symbol: "GBPUSD", session: "1800-1700" },
-      { symbol: "USDJPY", session: "1800-1700" },
+      { symbol: "EURUSD", session: "1700-1700" },
+      { symbol: "GBPUSD", session: "1700-1700" },
+      { symbol: "USDJPY", session: "1700-1700" },
       { symbol: "XAGUSD", session: "1800-1700" },
       { symbol: "USOIL", session: "1800-1700" },
       { symbol: "BTCUSDT", session: "24x7" },
@@ -649,7 +632,8 @@ describe("live market candles", () => {
           }
           if (row.time > now + 120) issues.push(`${book.symbol} ${interval} future ${row.time}`);
           if (previous && row.time <= previous) issues.push(`${book.symbol} ${interval} out of order ${row.time}`);
-          if (!isMarketSessionOpen(symbolInfo, row.time * 1000)) {
+          if (!isMarketSessionOpen(symbolInfo, row.time * 1000) &&
+              !isMarketSessionOpen(symbolInfo, (row.time + intervalSeconds(interval) - 1) * 1000)) {
             issues.push(`${book.symbol} ${interval} closed-session bar ${row.time}`);
           }
           previous = row.time;

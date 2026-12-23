@@ -3,6 +3,7 @@
  * `studyId` is what Charting Library createStudy expects for custom indicators.
  */
 
+import { ORCA_STRUCTURE_STUDY_ID, ORCA_STRUCTURE_STUDY_NAME } from "./orca-structure-indicator";
 import { BOS_MSS_STUDY_ID, BOS_MSS_STUDY_NAME } from "./bos-mss-indicator";
 import { OB_CISD_STUDY_ID, OB_CISD_STUDY_NAME } from "./order-block-cisd-indicator";
 import { IFVG_BPR_STUDY_ID, IFVG_BPR_STUDY_NAME } from "./ifvg-bpr-indicator";
@@ -635,6 +636,17 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     section: "forge",
   },
   {
+    id: "forge-orca",
+    name: ORCA_STRUCTURE_STUDY_NAME,
+    studyId: ORCA_STRUCTURE_STUDY_ID,
+    author: "Forge",
+    shortDescription: "Edited Pine · MSS Dealing Range · Liquidity Zone · MTF ERL · live only",
+    tags: ["orca", "ict", "structure", "bos", "mss"],
+    favorite: true,
+    usesLabel: "Forge",
+    section: "forge",
+  },
+  {
     id: "forge-watermark",
     name: WATERMARK_STUDY_NAME,
     studyId: WATERMARK_STUDY_ID,
@@ -655,51 +667,61 @@ export const ALL_INDICATORS: readonly ForgeIndicatorEntry[] = [
 /** Williams Fractals and Zigzag stay on the product chart. */
 const SHARED_STUDY_IDS = new Set(["builtin-williams-fractal", "builtin-zigzag"]);
 
-/** Watermark and Forge Sessions are on the product chart. The other VIP studies stay on dev and team. */
-const PRODUCT_STUDY_IDS = new Set(["forge-watermark", "forge-sessions"]);
+/** Watermark, Forge Sessions and Forge Orca are on the product chart. The other VIP studies stay on dev and team. */
+const PRODUCT_STUDY_IDS = new Set(["forge-watermark", "forge-sessions", "forge-orca"]);
 
-const VIP_KEYS = new Set(
-  FORGE_INDICATORS.filter((entry) => !SHARED_STUDY_IDS.has(entry.id) && !PRODUCT_STUDY_IDS.has(entry.id)).flatMap((entry) => [
-    entry.id.toLowerCase(),
-    entry.name.toLowerCase(),
-    entry.studyId.toLowerCase(),
-    (entry.studyId.split("@")[0] ?? "").toLowerCase(),
-  ]),
-);
-VIP_KEYS.add("fractal time alignment");
+const keyOf = (value: string) => value.trim().toLowerCase().split("@")[0]!.replace(/[^a-z0-9]/g, "");
+const aliases: Record<string, string> = {
+  "fractaltimealignment": "forge-fractal-time",
+  "fractalandtime": "forge-fractal-time",
+  "fractaltime": "forge-fractal-time",
+  "forgesi": "forge-si",
+  "sessionsluxalgo": "forge-sessions",
+  "forgewatermark": "forge-watermark",
+  "agfxwatermark": "forge-watermark",
+  "forgeta": "forge-fta",
+  "replaymentor": "forge-mentor",
+  "realSwings": "forge-real-swings",
+};
+const forgeIndex = new Map<string, ForgeIndicatorEntry>();
+for (const entry of FORGE_INDICATORS) {
+  for (const token of [entry.id, entry.name, entry.studyId]) forgeIndex.set(keyOf(token), entry);
+}
+for (const [alias, id] of Object.entries(aliases)) {
+  const match = FORGE_INDICATORS.find(entry => entry.id === id);
+  if (match) forgeIndex.set(keyOf(alias), match);
+}
+export function findForgeIndicator(name: string): ForgeIndicatorEntry | undefined {
+  return forgeIndex.get(keyOf(name));
+}
 
 const PINNED_FAVORITES = [WILLIAMS_FRACTALS_STUDY_NAME, ZIGZAG_STUDY_NAME];
-const PRODUCT_FAVORITES = [WATERMARK_STUDY_NAME, SESSIONS_STUDY_NAME];
+const PRODUCT_FAVORITES = [WATERMARK_STUDY_NAME, SESSIONS_STUDY_NAME, ORCA_STRUCTURE_STUDY_NAME];
 
 /** True for a Forge VIP study name, catalog id, or metainfo id. */
 export function isVipForgeIndicator(name: string): boolean {
-  const key = name.trim().toLowerCase();
-  return key.length > 0 && VIP_KEYS.has(key);
+  const entry = findForgeIndicator(name);
+  return Boolean(entry && !SHARED_STUDY_IDS.has(entry.id) && !PRODUCT_STUDY_IDS.has(entry.id));
 }
 
-/** Metainfo id for a catalog name, so the header menu can add a custom study. */
+/** Resolve every registered custom study, including an older metainfo version. */
 export function studyIdForName(name: string): string {
-  const key = name.trim().toLowerCase();
-  const entry = ALL_INDICATORS.find(
-    (item) =>
-      item.name.toLowerCase() === key
-      || item.studyId.toLowerCase() === key
-      || item.id.toLowerCase() === key,
-  );
-  return entry?.studyId ?? name;
+  return findForgeIndicator(name)?.studyId ?? name;
+}
+export function indicatorAllowedForSite(name: string, dev = isDevSite()): boolean {
+  return dev || !isVipForgeIndicator(name);
 }
 
-/** Product charts keep Watermark, Forge Sessions, Williams Fractals, and Zigzag. Dev and team keep the full set. */
-export function indicatorsForThisSite(): readonly ForgeIndicatorEntry[] {
-  if (isDevSite()) return ALL_INDICATORS;
-  return ALL_INDICATORS.filter(
-    (entry) => entry.section !== "forge" || SHARED_STUDY_IDS.has(entry.id) || PRODUCT_STUDY_IDS.has(entry.id),
-  ).map((entry) => (SHARED_STUDY_IDS.has(entry.id) ? { ...entry, section: "builtin" as const } : entry));
+/** Product charts keep exactly the five shared custom studies. */
+export function indicatorsForThisSite(dev = isDevSite()): readonly ForgeIndicatorEntry[] {
+  if (dev) return ALL_INDICATORS;
+  return ALL_INDICATORS.filter(entry => entry.section !== "forge" || SHARED_STUDY_IDS.has(entry.id) || PRODUCT_STUDY_IDS.has(entry.id))
+    .map(entry => SHARED_STUDY_IDS.has(entry.id) ? { ...entry, section: "builtin" as const } : entry);
 }
 
-export function favoritesForThisSite(names: readonly string[]): string[] {
-  const kept = isDevSite() ? [...names] : names.filter((name) => !isVipForgeIndicator(name));
-  const pinned = isDevSite() ? PINNED_FAVORITES : [...PINNED_FAVORITES, ...PRODUCT_FAVORITES];
+export function favoritesForThisSite(names: readonly string[], dev = isDevSite()): string[] {
+  const kept = names.filter(name => indicatorAllowedForSite(name, dev));
+  const pinned = dev ? PINNED_FAVORITES : [...PINNED_FAVORITES, ...PRODUCT_FAVORITES];
   for (const name of [...pinned].reverse()) {
     const index = kept.findIndex((item) => item.toLowerCase() === name.toLowerCase());
     if (index >= 0) kept.splice(index, 1);

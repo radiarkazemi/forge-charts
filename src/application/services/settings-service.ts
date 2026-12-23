@@ -1,4 +1,5 @@
 import type { Interval } from "@/domain";
+import { markProfileFieldDirty } from "../profile-dirty";
 import type { KeyValueStorage } from "../ports";
 import { createPersistentStore, type Store } from "../store";
 
@@ -349,6 +350,7 @@ export class SettingsService {
 
   setTheme(theme: ThemeMode): void {
     this.patch({ theme });
+    markProfileFieldDirty(this.storage, "theme");
   }
 
   toggleTheme(): void {
@@ -357,6 +359,7 @@ export class SettingsService {
 
   setLanguage(language: UiLanguage): void {
     this.patch({ language: language === "fa" ? "fa" : "en" });
+    markProfileFieldDirty(this.storage, "language");
   }
 
   cycleLanguage(): void {
@@ -427,7 +430,8 @@ export class SettingsService {
     next[paneIndex] = ticker;
     this.patch({ paneSymbols: next });
     if (paneIndex === 0) this.patch({ lastSymbol: ticker });
-    this.touchLayout();
+    // Chart symbol resolution/automatic pane restore is device-local.
+    // Only explicit arrangement actions mark the account's layout dirty.
   }
 
   rememberChart(lastSymbol: string, lastInterval: Interval): void {
@@ -444,11 +448,13 @@ export class SettingsService {
     const next = watchlist.filter((t) => t !== bare || t.includes(":"));
     if (next.includes(ticker)) return;
     this.patch({ watchlist: [...next, ticker] });
+    markProfileFieldDirty(this.storage, "watchlist");
   }
 
   removeFromWatchlist(ticker: string): void {
     const watchlist = sanitizeStringList(this.settings.get().watchlist, DEFAULT_WATCHLIST);
     this.patch({ watchlist: watchlist.filter((t) => t !== ticker) });
+    markProfileFieldDirty(this.storage, "watchlist");
   }
 
   setActiveProfile(id: string): void {
@@ -503,5 +509,6 @@ export class SettingsService {
 
   private touchLayout(): void {
     this.storage.set(LAYOUT_STAMP_KEY, Date.now());
+    markProfileFieldDirty(this.storage, "layout");
   }
 }

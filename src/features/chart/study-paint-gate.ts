@@ -48,10 +48,10 @@ export function liveChartResolution(widget: {
 /** Honor study eye / Visibility-tab hide for the active resolution. */
 export function studyIsVisible(api: { isVisible?: () => boolean } | null | undefined): boolean {
   try {
-    if (!api || typeof api.isVisible !== "function") return true;
+    if (!api || typeof api.isVisible !== "function") return false;
     return api.isVisible() !== false;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -63,6 +63,7 @@ export function studyPresenceAction(
   studyApi: { isVisible?: () => boolean } | null | undefined,
   lastKey: string,
 ): "clear-absent" | "clear-hidden" | "paint" | "idle" {
+  if (!studyApi) return "clear-absent";
   if (!studyIsVisible(studyApi)) {
     return lastKey.startsWith("hidden:") ? "idle" : "clear-hidden";
   }

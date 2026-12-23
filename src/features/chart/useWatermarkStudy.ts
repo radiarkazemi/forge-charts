@@ -41,7 +41,8 @@ export function useWatermarkStudy(chart: ChartController | null): void {
   const { ready, symbol, interval } = useBoundChartState(chart);
 
   useEffect(() => {
-    if (!chart || !ready) {
+    if (!chart) return; // A secondary pane cannot clear the primary watermark.
+    if (!ready) {
       publishWatermarkOverlay(null);
       return;
     }
@@ -211,7 +212,7 @@ export function useWatermarkStudy(chart: ChartController | null): void {
         publishWatermarkOverlay(null);
         return;
       }
-      const sym = String(symbol || "").trim() || "—";
+      const sym = String(symbol || "").split(":").pop()?.trim() || "—";
       const tf = String(interval || "").trim();
       publishWatermarkOverlay({
         ...inputs,

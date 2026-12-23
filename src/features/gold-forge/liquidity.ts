@@ -310,9 +310,12 @@ function weekKey(timeSec: number): string {
   return `${sunday.getUTCFullYear()}-${sunday.getUTCMonth() + 1}-${sunday.getUTCDate()}`;
 }
 
-function monthKey(timeSec: number): string {
+function monthKey(timeSec: number, sessionOpenHour: number | null): string {
   const ny = nyClock(timeSec);
-  return `${ny.year}-${ny.month}`;
+  // A broker candle opening on the final evening of the month belongs to
+  // the next trading date. Do not mix its high/low into the prior month.
+  const date = new Date(Date.UTC(ny.year,ny.month-1,ny.day + (sessionOpenHour != null && ny.minutes >= sessionOpenHour*60 ? 1:0)));
+  return `${date.getUTCFullYear()}-${date.getUTCMonth()+1}`;
 }
 
 interface PeriodExtreme {
@@ -430,7 +433,7 @@ function htfSeries(
     const days = rolledCandles(bars, chartSec, DAY, sessionOpenHour);
     return groupCandles(days.length > 1 ? days : bars, weekKey);
   }
-  if (chartSec <= DAY) return groupCandles(bars, monthKey);
+  if (chartSec <= DAY) return groupCandles(bars, time=>monthKey(time,sessionOpenHour));
   return [];
 }
 
@@ -519,7 +522,7 @@ export function detectGoldLiquidity(
   const fourCandles = rolledCandles(bars, chartSec, FOUR_H, sessionOpenHour);
   const dailyRef = referenceFrom(dailyCandles, dailyCandles.length - 2);
   const week = previousGroup(dailyCandles, weekKey);
-  const month = previousGroup(dailyCandles, monthKey);
+  const month = previousGroup(dailyCandles,time=>monthKey(time,sessionOpenHour));
   const sessions = chartSec <= 60 * 60 ? completedSessions(bars) : [];
   const higher = htfSeries(bars, chartSec, sessionOpenHour);
   const wing = goldStructurePivot(interval);

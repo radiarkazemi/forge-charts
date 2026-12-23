@@ -377,15 +377,17 @@ function tzOffsetSeconds(utcSec: number, opts: SessionsOptions): number {
   return Math.round(opts.timezoneOffset * 3600);
 }
 
+const sessionFormatters = new Map<string, Intl.DateTimeFormat>();
 function ianaOffsetSeconds(timeZone: string, utcSec: number): number {
   const d = new Date(utcSec * 1000);
-  const fmt = new Intl.DateTimeFormat("en-US", {
+  const fmt = sessionFormatters.get(timeZone) ?? new Intl.DateTimeFormat("en-US", {
     timeZone,
     timeZoneName: "shortOffset",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   });
+  if (!sessionFormatters.has(timeZone)) sessionFormatters.set(timeZone,fmt);
   const parts = fmt.formatToParts(d);
   const tz = parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT";
   const m = tz.match(/^(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/i);
@@ -414,10 +416,20 @@ function localWeekday(utcSec: number, offsetSec: number): number {
 }
 
 /** UTC unix of local midnight for the day containing `utcSec`. */
-function localDayStartUtc(utcSec: number, offsetSec: number): number {
-  const shifted = utcSec + offsetSec;
-  const daySec = ((shifted % 86_400) + 86_400) % 86_400;
-  return utcSec - daySec;
+function localDayStartUtc(utcSec: number, opts: SessionsOptions): number {
+  const off = tzOffsetSeconds(utcSec,opts);
+  const wallMidnight = Math.floor((utcSec+off)/86_400)*86_400;
+  const first = wallMidnight-off;
+  return wallMidnight-tzOffsetSeconds(first,opts);
+}
+
+/** Sessions belong to the local start date, including an overnight session. */
+function sessionInstance(utcSec:number, hours:string, offsetSec:number): number {
+  const parsed = parseSessionHours(hours);
+  const wall = utcSec+offsetSec;
+  const day = Math.floor(wall/86_400);
+  if (parsed && parsed.startMin > parsed.endMin && localMinutes(utcSec,offsetSec)<parsed.endMin) return day-1;
+  return day;
 }
 
 /** Typical bar spacing, so a short history is not treated as starting at midnight. */
@@ -445,15 +457,13 @@ function pushMidnightLine(
 ): void {
   if (!opts.showMidnightLine || bars.length < 2) return;
   const last = bars[bars.length - 1]!;
-  const off = tzOffsetSeconds(last.time, opts);
-  const dayStart = localDayStartUtc(last.time, off);
+  const dayStart = localDayStartUtc(last.time, opts);
 
   let midnight: SessionBar | null = null;
   for (let i = 0; i < bars.length; i += 1) {
     const bar = bars[i]!;
     if (bar.time < dayStart) continue;
-    const barOff = tzOffsetSeconds(bar.time, opts);
-    if (localDayStartUtc(bar.time, barOff) !== dayStart) continue;
+    if (localDayStartUtc(bar.time, opts) !== dayStart) continue;
     midnight = bar;
     break;
   }
@@ -501,6 +511,7 @@ export function isSessionActive(
 
 interface RunState {
   active: boolean;
+  instance: number;
   startIdx: number;
   startTime: number;
   high: number;
@@ -520,10 +531,11 @@ interface RunState {
   maxMinFromIdx: number | null;
 }
 
-function freshRun(bar: SessionBar, idx: number): RunState {
+function freshRun(bar: SessionBar, idx: number, instance: number): RunState {
   const c = bar.close;
   return {
     active: true,
+    instance,
     startIdx: idx,
     startTime: bar.time,
     high: bar.high,
@@ -532,8 +544,8 @@ function freshRun(bar: SessionBar, idx: number): RunState {
     cumClose: c,
     cumWeighted: c,
     cumSq: c * c,
-    vwapNum: c * Math.max(0, bar.volume),
-    vwapDen: Math.max(0, bar.volume),
+    vwapNum: c * (Number.isFinite(bar.volume) ? Math.max(0,bar.volume) : 0),
+    vwapDen: (Number.isFinite(bar.volume) ? Math.max(0,bar.volume) : 0),
     firstValue: c,
     lastValue: c,
     deviation: 0,
@@ -565,8 +577,8 @@ function stepRun(run: RunState, bar: SessionBar): void {
   run.cumClose += bar.close;
   run.cumSq += bar.close * bar.close;
   run.cumWeighted += bar.close * run.length;
-  run.vwapNum += bar.close * Math.max(0, bar.volume);
-  run.vwapDen += Math.max(0, bar.volume);
+  run.vwapNum += bar.close * (Number.isFinite(bar.volume) ? Math.max(0,bar.volume) : 0);
+  run.vwapDen += (Number.isFinite(bar.volume) ? Math.max(0,bar.volume) : 0);
   updateRegression(run);
 }
 
@@ -703,7 +715,7 @@ export function computeSessions(
 
   const defs = opts.sessions.filter((s) => s.enable && s.name.trim() && parseSessionHours(s.hours));
   const runs: (RunState | null)[] = defs.map(() => null);
-  const completedBoxes: DrawCmd[][] = defs.map(() => []);
+  const completedBoxes: DrawCmd[][][] = defs.map(() => []);
 
   let prevDay = -1;
   const lastBarTime = bars[bars.length - 1]!.time;
@@ -742,6 +754,19 @@ export function computeSessions(
       const def = defs[s]!;
       const active = isSessionActive(bar.time, def.hours, opts);
       let run = runs[s];
+      const instance=sessionInstance(bar.time,def.hours,off);
+      if (run?.active && (!active || run.instance!==instance)) {
+        const endBar = bars[Math.max(run.startIdx,i-1)]!;
+        const boxCmds: DrawCmd[]=[];
+        pushRange(boxCmds,run,endBar.time,def,opts);
+        pushSessionOverlays(boxCmds,run,endBar.time,def);
+        completedBoxes[s]!.push(boxCmds);
+        run.active=false;
+        run.completedHigh=run.high;
+        run.completedLow=run.low;
+        run.maxMinFromIdx=Math.max(run.startIdx,i-1);
+        if (opts.showSessionDivider) cmds.push({kind:"label",t1:endBar.time,p1:endBar.low,color:def.color,text:"❚"});
+      }
 
       if (active && (!run || !run.active)) {
         // Close prior max/min extension at the bar before this session.
@@ -769,7 +794,7 @@ export function computeSessions(
             style: "solid",
           });
         }
-        run = freshRun(bar, i);
+        run = freshRun(bar, i, instance);
         updateRegression(run);
         runs[s] = run;
         if (opts.showSessionDivider) {
@@ -783,26 +808,7 @@ export function computeSessions(
         }
       } else if (active && run && run.active) {
         stepRun(run, bar);
-      } else if (!active && run && run.active) {
-        // Session just closed on previous bar.
-        const endBar = bars[Math.max(run.startIdx, i - 1)]!;
-        const boxCmds: DrawCmd[] = [];
-        pushRange(boxCmds, run, endBar.time, def, opts);
-        pushSessionOverlays(boxCmds, run, endBar.time, def);
-        completedBoxes[s]!.push(...boxCmds);
-        run.active = false;
-        run.completedHigh = run.high;
-        run.completedLow = run.low;
-        run.maxMinFromIdx = i > 0 ? i - 1 : i;
-        if (opts.showSessionDivider) {
-          cmds.push({
-            kind: "label",
-            t1: endBar.time,
-            p1: endBar.low,
-            color: def.color,
-            text: "❚",
-          });
-        }
+
       }
     }
   }
@@ -847,11 +853,9 @@ export function computeSessions(
   for (let s = 0; s < defs.length; s += 1) {
     const boxCmds = completedBoxes[s]!;
     if (opts.historyLimit > 0) {
-      // Each range is ~1–2 cmds; keep last N range groups roughly.
-      const per = Math.max(1, opts.historyLimit) * 3;
-      cmds.push(...boxCmds.slice(Math.max(0, boxCmds.length - per)));
+      cmds.push(...boxCmds.slice(-Math.max(1, Math.floor(opts.historyLimit))).flat());
     } else {
-      cmds.push(...boxCmds);
+      cmds.push(...boxCmds.flat());
     }
   }
 

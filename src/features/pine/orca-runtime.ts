@@ -82,6 +82,11 @@ const DEFAULTS: OrcaInputs = {
   rangesOnly: false,
 };
 
+/** Copy of the established port defaults for the native Original Orca study. */
+export function originalOrcaPortInputs(overrides:Partial<OrcaInputs> = {}): OrcaInputs {
+  return {...DEFAULTS, ...overrides};
+}
+
 /** Detect the published Orca script (or a close fork). */
 export function isOrcaScript(code: string): boolean {
   if (/indicator\s*\(\s*['"]Orca['"]/i.test(code)) return true;
@@ -195,6 +200,19 @@ export interface OrcaAnalysis {
   readonly structureDir: 1 | -1 | 0;
 }
 
+/** Optional semantic trace. Extending the established port does not change
+ * existing analysis consumers, draw projection, or range-confirmation fields. */
+export type OrcaPattern = "bull-reversal" | "bull-hl-reversal" | "bull-continuation" | "bear-reversal" | "bear-continuation";
+export type OrcaTraceEvent =
+ | {kind:"break"; direction:1|-1; mss:boolean; pivotTime:number; price:number; time:number; index:number}
+ | {kind:"extreme"; direction:2|-2; price:number; time:number; confirmedAt:number; index:number; rank:string|null}
+ | {kind:"setup"; pattern:OrcaPattern; direction:1|-1; low:number; high:number; lowTime:number; highTime:number; confirmedAt:number; index:number; range:ConfirmedDealingRange|null; points:readonly {time:number;price:number}[]};
+export interface OrcaTraceOptions {
+  readonly emit:(event:OrcaTraceEvent)=>void;
+  /** Pine uses an epsilon for the overlapping HL reversal predicate only. */
+  readonly epsilon?:number;
+}
+
 export interface DrawCmd {
   kind: "line" | "rect" | "dot" | "label" | "vline" | "position" | "arrow";
   t1: number;
@@ -224,6 +242,10 @@ export interface DrawCmd {
   fontSize?: number;
   /** `line` only: which end carries the label (default left). */
   hAlign?: "left" | "center" | "right";
+  /** Optional native right extension; used only by Original Orca open levels. */
+  extendRight?: boolean;
+  /** Optional plain label for compact Original Orca text. */
+  plainLabel?: boolean;
 }
 
 function pivotHigh(bars: readonly OrcaBar[], i: number, left: number, right: number): number | null {
@@ -273,9 +295,9 @@ function checkPattern(
  * Replay Orca bar-by-bar: BOS/MSS structure + confirmed Dealing Ranges.
  * Returns draw cmds and structured ranges for confluence engines (FTA).
  */
-export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs): OrcaAnalysis {
+export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs, trace?:OrcaTraceOptions): OrcaAnalysis {
   const empty: OrcaAnalysis = { cmds: [], ranges: [], structureDir: 0 };
-  if (bars.length < inputs.left + inputs.right + 5) return empty;
+  if (bars.length < inputs.left + inputs.right + (trace ? 1 : 5)) return empty;
 
   const out: DrawCmd[] = [];
   let lastSH: number | null = null;
@@ -303,7 +325,12 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
   let setupDr: DrawCmd[] | null = null;
   let setupRange: ConfirmedDealingRange | null = null;
 
-  const pushCircle = (dir: number, price: number, bar: number) => {
+  const pushCircle = (dir: 2|-2, price: number, bar: number, confirmedIndex:number) => {
+    if(trace) {
+      const prior=cr.slice().reverse().find(c=>c.dir===dir);
+      const rank=prior==null?null:dir===2?(price>prior.price?"HL":price<prior.price?"LL":"EL"):(price>prior.price?"HH":price<prior.price?"LH":"EH");
+      trace.emit({kind:"extreme",direction:dir,price,time:bars[bar]!.time,confirmedAt:bars[confirmedIndex]!.time,index:confirmedIndex,rank});
+    }
     cr.push({ dir, price, bar });
     if (cr.length > 300) cr.shift();
   };
@@ -398,6 +425,8 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
     i3: number,
     labelUp: boolean,
     circColor: string,
+    pattern:OrcaPattern,
+    confirmedIndex:number,
   ) => {
     const p0 = cr[i0]!.price;
     const p1 = cr[i1]!.price;
@@ -452,6 +481,9 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
       rangeBatches.push(setupRange);
     }
 
+    trace?.emit({kind:"setup",pattern,direction:labelUp?1:-1,low:botP,high:topP,
+      lowTime:bars[botBar]!.time,highTime:bars[topBar]!.time,confirmedAt:bars[confirmedIndex]!.time,
+      index:confirmedIndex,range:setupRange,points:[{time:bars[b0]!.time,price:p0},{time:bars[b1]!.time,price:p1},{time:bars[b2]!.time,price:p2},{time:bars[b3]!.time,price:p3}]});
     prevCircSide = side;
     prevCircPrice = c2Price;
     prevCircBar = c2Bar;
@@ -510,7 +542,7 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
       if (drawOrange) {
         out.push({ kind: "dot", t1: bars[trkLowBar]!.time, p1: trkLow, color: inputs.circleColor });
       }
-      pushCircle(2, trkLow, trkLowBar);
+      pushCircle(2, trkLow, trkLowBar,i);
       justDrewCircle = true;
       trkLow = null;
       trkLowBar = null;
@@ -520,7 +552,7 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
       if (drawOrange) {
         out.push({ kind: "dot", t1: bars[trkHighBar]!.time, p1: trkHigh, color: inputs.circleColor });
       }
-      pushCircle(-2, trkHigh, trkHighBar);
+      pushCircle(-2, trkHigh, trkHighBar,i);
       justDrewCircle = true;
       trkHigh = null;
       trkHighBar = null;
@@ -529,28 +561,29 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
     if (justDrewCircle) {
       if (inputs.detectBullishPattern) {
         const r = checkPattern(cr, [2, -2, 2, -2], (p) => p[2]! < p[0]! && p[3]! > p[1]!);
-        if (r.ok) drawSetup("Bullish Reversal", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor);
+        if (r.ok) drawSetup("Bullish Reversal", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor,"bull-reversal",i);
       }
       if (inputs.detectBullishRev_HL) {
-        const r = checkPattern(cr, [2, -2, 2, -2], (p) => p[2]! >= p[0]! && p[3]! >= p[1]!);
-        if (r.ok) drawSetup("Bullish Reversal", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor);
+        const r = checkPattern(cr, [2, -2, 2, -2], (p) => p[2]! >= p[0]! - Math.max(0,trace?.epsilon??0) && p[3]! >= p[1]! - Math.max(0,trace?.epsilon??0));
+        if (r.ok) drawSetup("Bullish Reversal", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor,"bull-hl-reversal",i);
       }
       if (inputs.detectBullishCont) {
         const r = checkPattern(cr, [2, -2, 2, -2], (p) => p[2]! > p[0]! && p[3]! > p[1]!);
-        if (r.ok) drawSetup("Bullish Continuation", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor);
+        if (r.ok) drawSetup("Bullish Continuation", r.i0, r.i1, r.i2, r.i3, true, inputs.bullishSetupCircleColor,"bull-continuation",i);
       }
       if (inputs.detectBearishPattern) {
         const r = checkPattern(cr, [-2, 2, -2, 2], (p) => p[2]! > p[0]! && p[3]! < p[1]!);
-        if (r.ok) drawSetup("Bearish Reversal", r.i0, r.i1, r.i2, r.i3, false, inputs.bearishSetupCircleColor);
+        if (r.ok) drawSetup("Bearish Reversal", r.i0, r.i1, r.i2, r.i3, false, inputs.bearishSetupCircleColor,"bear-reversal",i);
       }
       if (inputs.detectBearishCont) {
         const r = checkPattern(cr, [-2, 2, -2, 2], (p) => p[2]! < p[0]! && p[3]! < p[1]!);
-        if (r.ok) drawSetup("Bearish Continuation", r.i0, r.i1, r.i2, r.i3, false, inputs.bearishSetupCircleColor);
+        if (r.ok) drawSetup("Bearish Continuation", r.i0, r.i1, r.i2, r.i3, false, inputs.bearishSetupCircleColor,"bear-continuation",i);
       }
     }
 
     if (bullBOS && lastSH != null && lastSHBar != null) {
       const isMss = mssPlusNow;
+      trace?.emit({kind:"break",direction:1,mss:isMss,pivotTime:bars[lastSHBar]!.time,price:lastSH,time:bar.time,index:i});
       if (!inputs.rangesOnly) {
         out.push({
           kind: "line",
@@ -573,6 +606,7 @@ export function computeOrcaAnalysis(bars: readonly OrcaBar[], inputs: OrcaInputs
 
     if (bearBOS && lastSL != null && lastSLBar != null) {
       const isMss = mssMinusNow;
+      trace?.emit({kind:"break",direction:-1,mss:isMss,pivotTime:bars[lastSLBar]!.time,price:lastSL,time:bar.time,index:i});
       if (!inputs.rangesOnly) {
         out.push({
           kind: "line",
@@ -870,6 +904,7 @@ export async function paintOrcaOnChart(
               text: label,
               textcolor: stroke,
               fontsize: 11,
+              ...(cmd.extendRight !== undefined ? {extendRight:cmd.extendRight,extendLeft:false}:{}),
               horzLabelsAlign: cmd.hAlign ?? "left",
               vertLabelsAlign: "middle",
             },
@@ -939,16 +974,16 @@ export async function paintOrcaOnChart(
             shape: "text",
             text: label,
             overrides: {
-              color: "#FFFFFF",
-              fontsize: 12,
-              bold: true,
-              fillBackground: true,
+              color: cmd.plainLabel ? stroke : "#FFFFFF",
+              fontsize: cmd.plainLabel ? (cmd.fontSize ?? 12) : 12,
+              bold: !cmd.plainLabel,
+              fillBackground: !cmd.plainLabel,
               backgroundColor: bg,
               drawBorder: false,
               borderColor: bg,
               borderWidth: 0,
               horzLabelsAlign: "center",
-              vertLabelsAlign: "middle",
+              vertLabelsAlign: cmd.plainLabel ? (cmd.vAlign ?? "middle") : "middle",
             },
           },
         );

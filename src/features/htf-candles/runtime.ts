@@ -6,6 +6,7 @@
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
 import type { DrawCmd } from "@/features/pine/orca-runtime";
 import { clColor } from "@/features/sessions/runtime";
+import { nyLocalSec, nyWallToUtc } from "@/features/fractal-time/ict-time";
 
 export type HtfPreset = "5" | "15" | "30" | "60" | "240" | "1D" | "1W" | "1M";
 export type DailyOpenMode = "exchange" | "midnight" | "830" | "930";
@@ -43,6 +44,8 @@ export interface HtfCandlesOptions {
   readonly showGroupBackdrop: boolean;
   readonly dailyOpenMode: DailyOpenMode;
   readonly timezoneOffset: number;
+  /** Verified broker NY rollover hour, when available. */
+  readonly sessionOpenHour?: number | null;
   readonly bodyTransparency: number;
 }
 
@@ -150,25 +153,51 @@ function localParts(utcSec: number, offsetHours: number): {
   return { dayKey, mins, weekday: d.getUTCDay() };
 }
 
-function bucketKey(
-  utcSec: number,
-  htf: HtfPreset,
-  dailyOpenMode: DailyOpenMode,
-  timezoneOffset: number,
-): number {
-  const step = htfSeconds(htf);
-  if (htf === "1D") {
-    const { dayKey, mins } = localParts(utcSec, timezoneOffset);
-    if (dailyOpenMode === "exchange") return Math.floor(utcSec / 86_400);
-    const openMin =
-      dailyOpenMode === "830" ? 8 * 60 + 30 : dailyOpenMode === "930" ? 9 * 60 + 30 : 0;
-    return mins < openMin ? dayKey - 1 : dayKey;
+const DAY = 86_400;
+const dayStart = (sec: number) => Math.floor(sec / DAY) * DAY;
+
+/** Real calendar boundaries, not arithmetic YYYYMMDD or fixed 30-day months. */
+function periodBounds(
+  utcSec: number, htf: HtfPreset, mode: DailyOpenMode, offsetHours: number,
+  sessionOpenHour?: number | null,
+): { start: number; end: number } {
+  const broker = sessionOpenHour != null && Number.isFinite(sessionOpenHour);
+  if (htf === "240" && broker) {
+    const local=nyLocalSec(utcSec);
+    const originDay=dayStart(local-sessionOpenHour!*3600);
+    const origin=nyWallToUtc(originDay,sessionOpenHour!*60);
+    const step=4*3600;
+    const start=origin+Math.floor((utcSec-origin)/step)*step;
+    const nextOrigin=nyWallToUtc(originDay+DAY,sessionOpenHour!*60);
+    return {start,end:Math.min(start+step,nextOrigin)};
   }
+  if (htf !== "1D" && htf !== "1W" && htf !== "1M") {
+    const step = htfSeconds(htf);
+    const start = Math.floor(utcSec / step) * step;
+    return {start,end:start+step};
+  }
+  const exactExchange = mode === "exchange" && broker;
+  const offset = mode === "exchange" ? 0 : offsetHours*3600;
+  const local = exactExchange ? nyLocalSec(utcSec) : utcSec+offset;
+  const openMin = exactExchange ? sessionOpenHour!*60 : mode === "830" ? 510 : mode === "930" ? 570 : 0;
+  // Broker evening opens the following trading date. Explicit clock modes
+  // use the calendar date on which the selected opening occurs.
+  const day = dayStart(local-openMin*60) + (exactExchange ? DAY : 0);
+  const toUTC = (labelDay:number) => exactExchange
+    ? nyWallToUtc(labelDay-DAY,openMin)
+    : labelDay + openMin*60-offset;
+  if (htf === "1D") return {start:toUTC(day),end:toUTC(day+DAY)};
+  const d = new Date(day*1000);
   if (htf === "1W") {
-    const { dayKey, weekday } = localParts(utcSec, timezoneOffset);
-    return dayKey - weekday;
+    // Exchange trading week begins Monday (Sunday evening). Explicit
+    // calendar mode keeps the existing Sunday convention.
+    const delta=exactExchange?(d.getUTCDay()+6)%7:d.getUTCDay();
+    const startDay=day-delta*DAY;
+    return {start:toUTC(startDay),end:toUTC(startDay+7*DAY)};
   }
-  return Math.floor(utcSec / step) * step;
+  const startDay=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1)/1000;
+  const nextDay=Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)/1000;
+  return {start:toUTC(startDay),end:toUTC(nextDay)};
 }
 
 export function aggregateHtfBars(
@@ -176,13 +205,15 @@ export function aggregateHtfBars(
   htf: HtfPreset,
   dailyOpenMode: DailyOpenMode,
   timezoneOffset: number,
+  sessionOpenHour?: number | null,
 ): HtfBar[] {
   if (bars.length === 0) return [];
   const out: HtfBar[] = [];
   let cur: HtfBar | null = null;
   let key = Number.NaN;
   for (const b of bars) {
-    const k = bucketKey(b.time, htf, dailyOpenMode, timezoneOffset);
+    if (![b.time,b.open,b.high,b.low,b.close].every(Number.isFinite) || b.high < b.low) continue;
+    const k = periodBounds(b.time, htf, dailyOpenMode, timezoneOffset, sessionOpenHour).start;
     if (!cur || k !== key) {
       if (cur) out.push(cur);
       key = k;
@@ -192,7 +223,7 @@ export function aggregateHtfBars(
         high: b.high,
         low: b.low,
         close: b.close,
-        volume: b.volume,
+        volume: Number.isFinite(b.volume) ? Math.max(0,b.volume) : 0,
       };
     } else {
       cur = {
@@ -201,7 +232,7 @@ export function aggregateHtfBars(
         high: Math.max(cur.high, b.high),
         low: Math.min(cur.low, b.low),
         close: b.close,
-        volume: cur.volume + b.volume,
+        volume: cur.volume + (Number.isFinite(b.volume) ? Math.max(0,b.volume) : 0),
       };
     }
   }
@@ -239,9 +270,8 @@ function htfFitsChart(htf: HtfPreset, chartSec: number): boolean {
   return htfSec % chartSec === 0;
 }
 
-function remainingClock(htf: HtfPreset, lastBarTime: number, nowMs: number): string {
-  const step = htfSeconds(htf);
-  const closeAt = (Math.floor(lastBarTime / step) + 1) * step;
+function remainingClock(htf: HtfPreset, lastBarTime: number, nowMs: number, opts: Pick<HtfCandlesOptions,"dailyOpenMode"|"timezoneOffset"|"sessionOpenHour">): string {
+  const closeAt = periodBounds(lastBarTime,htf,opts.dailyOpenMode,opts.timezoneOffset,opts.sessionOpenHour).end;
   let rem = Math.max(0, closeAt - Math.floor(nowMs / 1000));
   const days = Math.floor(rem / 86_400);
   rem -= days * 86_400;
@@ -256,9 +286,9 @@ function remainingClock(htf: HtfPreset, lastBarTime: number, nowMs: number): str
 }
 
 /** `(n/a)` off the live bar, otherwise the time left in this higher-timeframe candle. */
-export function htfRemainText(htf: HtfPreset, lastBarTime: number, live: boolean, nowMs = Date.now()): string {
+export function htfRemainText(htf: HtfPreset, lastBarTime: number, live: boolean, nowMs = Date.now(), opts: Pick<HtfCandlesOptions,"dailyOpenMode"|"timezoneOffset"|"sessionOpenHour"> = HTF_CANDLES_DEFAULTS): string {
   if (!live) return "(n/a)";
-  return `(${remainingClock(htf, lastBarTime, nowMs)})`;
+  return `(${remainingClock(htf, lastBarTime, nowMs, opts)})`;
 }
 
 export interface HtfComputeResult {
@@ -501,7 +531,7 @@ function paintOneGroup(
     hi,
     lo,
     name,
-    timer: htfRemainText(slot.htf, htfBars[n - 1]!.time, live, nowMs),
+    timer: htfRemainText(slot.htf, htfBars[n - 1]!.time, live, nowMs, opts),
   };
 }
 
@@ -569,7 +599,7 @@ export function computeHtfCandles(
   const groups: PaintedGroup[] = [];
   for (const slot of enabled) {
     if (!htfFitsChart(slot.htf, chartIntervalSec)) continue;
-    const all = aggregateHtfBars(chartBars, slot.htf, opts.dailyOpenMode, opts.timezoneOffset);
+    const all = aggregateHtfBars(chartBars, slot.htf, opts.dailyOpenMode, opts.timezoneOffset, opts.sessionOpenHour);
     const n = Math.max(1, Math.min(40, slot.candleCount));
     const slice = all.slice(-n);
     const painted = paintOneGroup(cmds, slice, cursor, step, opts, slot, lastChartTime, live, nowMs);

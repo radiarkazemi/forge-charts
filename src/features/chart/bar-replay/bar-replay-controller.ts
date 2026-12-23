@@ -1,3 +1,4 @@
+import { replayChartSymbol, replaySymbolKey, replayClosedAt, latestClosedReplayIndex } from "@/infrastructure/tradingview/replay-context";
 import { createStore, type Store } from "@/application";
 import {
   formingBarFromOhlc,
@@ -264,11 +265,12 @@ export class BarReplayController {
 
     let ticker = "";
     try {
-      ticker = String(widget.activeChart().symbol() || "");
+      ticker = replayChartSymbol(widget.activeChart());
     } catch {
       /* ignore */
     }
-    datafeed.beginReplay({ ticker: ticker || undefined, resolution });
+    if(!ticker)return;
+    datafeed.beginReplay({ ticker, resolution });
     this.buffer = [];
     this.microBuffer = [];
     const prev = this.state.get();
@@ -445,13 +447,15 @@ export class BarReplayController {
     const savedDrawings = this.captureDrawings(this.widget);
 
     const gen = ++this.resolutionGen;
-    const cursorTime = this.buffer[this.state.get().cursorIndex]?.time;
+    const previousBar=this.buffer[this.state.get().cursorIndex];
+    const cursorTime = previousBar?.time;
+    const closeAt=previousBar?replayClosedAt(previousBar.time,this.state.get().resolution):undefined;
     // The library already reloads the series for the new timeframe. A second
     // reset while that load is in flight is what stuck the chart or sent the
     // replay back to the start. getBars waits for this buffer instead.
     let ok = false;
     try {
-      ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen });
+      ok = await this.rebuildBufferAt(next, cursorTime, { reload: false, applyGen: gen, closeAt });
     } finally {
       if (gen === this.resolutionGen) {
         (this.datafeed as { expectReplayResolution?: (resolution: string | null) => void } | null)?.expectReplayResolution?.(
@@ -462,6 +466,7 @@ export class BarReplayController {
     if (gen !== this.resolutionGen) return;
     if (!ok) {
       (this.datafeed as { releaseReplayWait?: () => void } | null)?.releaseReplayWait?.();
+      this.holdDrawings(this.widget, savedDrawings);
       return;
     }
     this.holdDrawings(this.widget, savedDrawings);
@@ -624,14 +629,15 @@ export class BarReplayController {
   private async rebuildBufferAt(
     resolution: string,
     anchorTimeSec: number | undefined,
-    opts: { resetStart?: boolean; selecting?: boolean; reload?: boolean; applyGen?: number } = {},
+    opts: { resetStart?: boolean; selecting?: boolean; reload?: boolean; applyGen?: number; closeAt?:number } = {},
   ): Promise<boolean> {
     const widget = this.widget;
     const datafeed = this.datafeed;
     if (!widget || !datafeed) return false;
 
     const chart = widget.activeChart();
-    const symbol = chart.symbol();
+    const symbol = replayChartSymbol(chart);
+    if(!symbol)return false;
 
     const stepSec = resolutionToSec(resolution);
     // Cap buffer depth so entering replay stays responsive; still enough for
@@ -680,7 +686,7 @@ export class BarReplayController {
       }
     }
     const openHour = replayOpenHour(symbol, stepSec);
-    this.microResolution = micro.length > 0 ? microRes : null;
+    const nextMicroResolution = micro.length > 0 ? microRes : null;
 
     buffer = densifyReplayBuffer(buffer, micro, stepSec, openHour);
 
@@ -713,18 +719,19 @@ export class BarReplayController {
       }
     }
 
-    let index = nearestBarIndex(buffer, anchor);
-    if (index < 0) index = 0;
-    // Never snap a mid-chart click onto the first buffer bar when the click is
-    // clearly older — that erased all "before selection" candles.
-    if (
-      index === 0 &&
-      buffer.length > 1 &&
-      anchor + stepSec < Number(buffer[0]!.time) - stepSec
-    ) {
-      // Still no coverage: keep index 0 but we already tried older fetch above.
+    const asOf=opts.closeAt??Math.min(Math.floor(Date.now()/1000),replayClosedAt(anchor,resolution));
+    let index=latestClosedReplayIndex(buffer,resolution,asOf);
+    if(index<0){
+      try {
+        const earlier=await datafeed.fetchReplayBufferBefore(symbol,resolution,parentNeed,asOf);
+        buffer=mergeBarsPreferPrimary(buffer,earlier);
+        index=latestClosedReplayIndex(buffer,resolution,asOf);
+      }catch{/* no closed coverage */}
+      if(index<0)return false;
     }
-
+    if(opts.applyGen!=null&&opts.applyGen!==this.resolutionGen)return false;
+    if(replayChartSymbol(chart)!==symbol || this.widget!==widget)return false;
+    if(index<0)return false;
     let startIndex = index;
     if (!opts.resetStart && prev.startIndex >= 0 && this.buffer[prev.startIndex]) {
       const startTime = Number(this.buffer[prev.startIndex]!.time);
@@ -734,6 +741,7 @@ export class BarReplayController {
 
     this.buffer = [...buffer];
     this.microBuffer = micro;
+    this.microResolution = nextMicroResolution;
     this.formingTarget = null;
     this.formingSubs = [];
     this.patch({
@@ -749,7 +757,7 @@ export class BarReplayController {
     datafeed.setReplayCutoff(buffer[index]!.time);
     datafeed.setReplayClock(buffer[index]!.time);
     try {
-      const ticker = String(widget.activeChart().symbol() || "");
+      const ticker = replayChartSymbol(widget.activeChart());
       datafeed.setReplayPushTarget(ticker || null, resolution);
     } catch {
       datafeed.setReplayPushTarget(null, resolution);
@@ -1124,7 +1132,10 @@ export class BarReplayController {
     this.formingTarget = null;
     this.formingSubs = [];
     this.resolutionGen += 1;
-    const clock = this.buffer[this.state.get().cursorIndex]?.time;
+    const oldWidget=this.widget,oldPane=this.driverPane;
+    const oldBar=this.buffer[this.state.get().cursorIndex];
+    const clock = oldBar?.time;
+    const closeAt=oldBar?replayClosedAt(oldBar.time,this.state.get().resolution):undefined;
     const saved = this.captureDrawings(widget);
     this.widget = widget;
     this.driverPane = index;
@@ -1134,9 +1145,10 @@ export class BarReplayController {
     } catch {
       /* keep the previous resolution */
     }
-    const ok = await this.rebuildBufferAt(resolution, clock, { reload: false });
-    if (this.driverPane !== index) return;
-    if (!ok) return;
+    const gen=this.resolutionGen;
+    const ok = await this.rebuildBufferAt(resolution, clock, { reload: false,closeAt,applyGen:gen });
+    if (this.driverPane !== index || gen!==this.resolutionGen) return;
+    if (!ok){this.widget=oldWidget;this.driverPane=oldPane;this.holdDrawings(widget,saved);this.patch({phase:"ready"});return;}
     this.holdDrawings(widget, saved);
     if (wasPlaying && this.state.get().cursorIndex >= 0) {
       this.patch({ phase: "playing" });
@@ -1147,31 +1159,28 @@ export class BarReplayController {
 
   private chartSymbol(widget: IChartingLibraryWidget | null): string {
     try {
-      return String(widget?.activeChart().symbol() || "");
+      return widget ? replayChartSymbol(widget.activeChart()) : "";
     } catch {
       return "";
     }
   }
 
-  private bareSymbol(symbol: string): string {
-    const cut = symbol.lastIndexOf(":");
-    return (cut >= 0 ? symbol.slice(cut + 1) : symbol).trim().toUpperCase();
+  private sameMarket(a:string,b:string):boolean{
+    const left=replaySymbolKey(a),right=replaySymbolKey(b);
+    return !!left&&left===right;
   }
 
-  /** "US 30" and "US30" are the same market. A different ticker is not. */
-  private sameMarket(a: string, b: string): boolean {
-    const norm = (symbol: string) => this.bareSymbol(symbol).replace(/[^A-Z0-9]/g, "");
-    const left = norm(a);
-    const right = norm(b);
-    return left.length > 0 && left === right;
-  }
-
-  /** End of the candle the replay cursor is on, so other windows do not draw past it. */
+  /** Only the actual virtual clock during formation, never the whole target. */
   private cursorEndSec(): number {
-    const cursor = this.formingTarget ?? this.buffer[this.state.get().cursorIndex];
-    const step = resolutionToSec(this.state.get().resolution);
-    if (!cursor) return Math.floor(Date.now() / 1000);
-    return Number(cursor.time) + Math.max(step, 1);
+    const cursor=this.buffer[this.state.get().cursorIndex];
+    if(!cursor)return 0;
+    const closeAt=replayClosedAt(cursor.time,this.state.get().resolution);
+    const progress=this.state.get().formProgress;
+    if(this.formingTarget) {
+      const elapsed=Math.max(0,Math.floor(progress*resolutionToSec(this.state.get().resolution)));
+      return Math.max(closeAt,this.formingTarget.time+elapsed);
+    }
+    return closeAt;
   }
 
   private sameResolution(a: string, b: string): boolean {
@@ -1181,22 +1190,24 @@ export class BarReplayController {
   private barsForPane(stepSec: number): readonly Bar[] {
     const microStep = this.microResolution ? resolutionToSec(this.microResolution) : 0;
     if (this.microBuffer.length > 0 && microStep > 0 && microStep <= stepSec) return this.microBuffer;
-    return this.buffer;
+    return resolutionToSec(this.state.get().resolution)<=stepSec?this.buffer:[];
   }
 
   private async followerBars(symbol: string, resolution: string): Promise<Bar[]> {
     const step = resolutionToSec(resolution);
     const hour = replayOpenHour(symbol, step);
     const clock = this.cursorEndSec();
-    const built = projectBars(this.barsForPane(step), step, hour, clock, null);
+    const source=this.barsForPane(step);
+    const sourceStep=source===this.microBuffer?resolutionToSec(this.microResolution??resolution):resolutionToSec(this.state.get().resolution);
+    const built = projectBars(source, step, hour, clock, null,sourceStep);
     if (built.length >= 10) return built;
     const datafeed = this.datafeed;
     if (!datafeed) return built;
     try {
       const fetched = await datafeed.fetchReplayBuffer(symbol, resolution, step < 60 ? 12_000 : 5_000);
-      const cut = fetched.filter((bar) => Number(bar.time) < clock);
+      const cut = fetched.filter(bar=>replayClosedAt(bar.time,resolution)<=clock);
       if (cut.length === 0) return built;
-      return densifyReplayBuffer([...cut], this.microBuffer, step, hour).filter((bar) => Number(bar.time) < clock);
+      return densifyReplayBuffer([...cut],this.microResolution && resolutionToSec(this.microResolution)<=step ? this.microBuffer.filter(b=>replayClosedAt(b.time,this.microResolution!)<=clock):[], step, hour).filter(bar=>replayClosedAt(bar.time,resolution)<=clock);
     } catch {
       return built;
     }
@@ -1221,7 +1232,10 @@ export class BarReplayController {
         continue;
       }
       if (this.sameResolution(resolution, driverRes)) continue;
+      const context=this.cursorEndSec();
       const bars = await this.followerBars(symbol, resolution);
+      if(this.chartSymbol(this.widget)!==driverSymbol || this.chartSymbol(widget)!==symbol || this.cursorEndSec()!==context ||
+        String(widget.activeChart().resolution())!==resolution)continue;
       datafeed.setReplaySeries(resolution, bars);
     }
   }
@@ -1272,15 +1286,20 @@ export class BarReplayController {
       }
       if (!resolution || this.sameResolution(resolution, driverRes)) continue;
       const step = resolutionToSec(resolution);
+      const source=this.barsForPane(step);
+      if(!source.length)continue; // a coarser parent is not a finer broker candle
+      const sourceStep=source===this.microBuffer?resolutionToSec(this.microResolution??resolution):resolutionToSec(driverRes);
       const projected = projectBars(
-        this.barsForPane(step),
+        source,
         step,
         replayOpenHour(symbol, step),
         clockSec,
         forming,
+        sourceStep,
+        resolutionToSec(driverRes),
       );
       if (projected.length === 0) continue;
-      const key = `${this.bareSymbol(symbol)}|${resolution.trim().toUpperCase()}`;
+      const key = `${replaySymbolKey(symbol)}|${resolution.trim().toUpperCase()}`;
       const tail = this.followerTail.get(key);
       const fresh = tail == null ? projected.slice(-1) : projected.filter((bar) => bar.time >= tail);
       // A bar that skips ahead of the candle already on screen opens a hole.
@@ -1317,7 +1336,6 @@ export class BarReplayController {
   }
 
   private captureFollowerDrawings(): Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> {
-    const driverBare = this.bareSymbol(this.chartSymbol(this.widget));
     const out: Array<{ widget: IChartingLibraryWidget; drawings: SavedDrawing[] }> = [];
     for (const [index, widget] of this.panes) {
       if (index === this.driverPane || widget === this.widget) continue;
@@ -1393,7 +1411,7 @@ interface DrawingChart {
   getAllShapes?: () => ReadonlyArray<{ id: EntityId }>;
   getShapeById: (id: EntityId) => {
     getPoints?: () => ReadonlyArray<{ time?: number; price?: number }>;
-    setPoints?: (points: ReadonlyArray<{ time: number; price: number }>) => void;
+    setPoints?: (points: Array<{ time: number; price: number }>) => void;
   };
 }
 
@@ -1416,38 +1434,42 @@ function seriesStep(bars: readonly Bar[]): number {
 }
 
 /** Bars of `stepSec` that exist at `clockSec`, built only from prices already reached. */
-function projectBars(
+export function projectBars(
   source: readonly Bar[],
   stepSec: number,
   openHour: number | null,
   clockSec: number,
   forming: Bar | null,
+  sourceStep?:number,
+  formingStep?:number,
 ): Bar[] {
   if (source.length === 0 && !forming) return [];
   if (!(stepSec > 0) || !Number.isFinite(clockSec)) return [];
-  const step = seriesStep(source);
+  const step = sourceStep??seriesStep(source);
   const closed: Bar[] = [];
   let partial: Bar | null = null;
   const price = forming?.close;
   for (const bar of source) {
     if (bar.time >= clockSec) break;
     if (step > 0 && bar.time + step > clockSec) {
+      // No observed partial price means this bar has not closed. Its full
+      // stored high/low/close cannot be included during follower preparation.
       partial =
         price == null
-          ? bar
+          ? null
           : {
               time: bar.time,
               open: bar.open,
               high: Math.max(bar.open, price),
               low: Math.min(bar.open, price),
               close: price,
-              volume: bar.volume,
+              volume: 0,
             };
       break;
     }
     closed.push(bar);
   }
-  if (forming && forming.time <= clockSec) {
+  if (forming && forming.time <= clockSec && stepSec>=(formingStep??step)) {
     const covered =
       closed.some((bar) => bar.time >= forming.time) || (partial != null && partial.time >= forming.time);
     if (!covered) partial = forming;

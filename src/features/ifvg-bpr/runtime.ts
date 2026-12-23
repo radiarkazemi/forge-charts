@@ -188,8 +188,13 @@ export function detectIfvgBpr(bars: readonly IfvgBar[], inputs: IfvgBprInputs): 
   }
 
   const last = bars[bars.length - 1]!;
-  const prev = bars[bars.length - 2]!;
-  const step = Math.max(1, last.time - prev.time);
+  const steps:number[]=[];
+  for(let i=Math.max(1,bars.length-12);i<bars.length;i++){
+    const step=bars[i]!.time-bars[i-1]!.time;
+    if(Number.isFinite(step)&&step>0)steps.push(step);
+  }
+  steps.sort((a,b)=>a-b);
+  const step=steps[Math.floor((steps.length-1)/2)] ?? 60;
   const projected = last.time + step * Math.max(1, inputs.projectBars);
   const endTime = (index: number, mitigated: boolean) =>
     mitigated && index >= 0 ? bars[index]!.time : projected;

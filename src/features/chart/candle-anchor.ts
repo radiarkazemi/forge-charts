@@ -32,9 +32,9 @@ export function candleCenterTime(
 }
 
 /** Text tools default to a top-left anchor. Pin the glyph on the point. */
-export function pinTextOnPoint(
-  chart: { getShapeById?: (id: unknown) => { setProperties?: (props: object) => void } },
-  id: unknown,
+export function pinTextOnPoint<Id>(
+  chart: { getShapeById?: (id: Id) => { setProperties?: (props: object) => void } },
+  id: Id,
   vertLabelsAlign: "middle" | "top" | "bottom" = "middle",
 ): void {
   try {

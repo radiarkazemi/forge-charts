@@ -133,3 +133,10 @@ export function marketTicksChannelFor(symbol: SymbolInfo): string | null {
   if (!ex || !ticker) return null;
   return `forex:${ticker.toLowerCase()}:${ex.toUpperCase()}`;
 }
+
+/** Resolve only within the selected venue, never use EXCHANGE_FALLBACK. */
+export function exactBrokerSymbolFor(symbol: SymbolInfo): string | null {
+  if (!isTvBrokerSymbol(symbol)) return null;
+  const ex=symbol.exchange.toUpperCase(), ticker=symbol.ticker.toUpperCase();
+  return `${ex}:${TICKER_ALIAS[ex]?.[ticker] ?? ticker}`;
+}

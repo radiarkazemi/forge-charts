@@ -62,7 +62,7 @@ export function useWilliamsFractalsStudy(chart: ChartController | null): void {
     minBars: (inputs) => inputs.periods * 2 + 1,
     compute: (bars, inputs) => {
       const cmds = fractalDrawCmds(bars, detectWilliamsFractals(bars, inputs.periods), inputs);
-      const tail = cmds.slice(-3).map((cmd) => `${cmd.kind}:${cmd.t1}:${cmd.p1}`).join(";");
+      const tail = cmds.slice(-3).map((cmd) => cmd.kind === "triangle" ? `triangle:${cmd.points.map(p => `${p.time}:${p.price}`).join(",")}:${cmd.color}` : `${cmd.kind}:${cmd.t1}:${cmd.p1}`).join(";");
       return { cmds, fingerprint: `${cmds.length}|${tail}` };
     },
     paint: (active, cmds, ownerStudyId) =>

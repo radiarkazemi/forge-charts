@@ -27,6 +27,7 @@ import { createForgeTradingAssistantIndicator } from "@/features/chart/forge-tra
 import { createForgeCertaintyIndicator } from "@/features/chart/forge-certainty-indicator";
 import { createFractalIgorIndicator } from "@/features/chart/fractal-igor-indicator";
 import { createRealSwingsIndicator } from "@/features/chart/real-swings-indicator";
+import { createOrcaStructureIndicator } from "@/features/chart/orca-structure-indicator";
 import { createBosMssIndicator } from "@/features/chart/bos-mss-indicator";
 import { createOrderBlockCisdIndicator } from "@/features/chart/order-block-cisd-indicator";
 import { createIfvgBprIndicator } from "@/features/chart/ifvg-bpr-indicator";
@@ -295,7 +296,7 @@ const TIME_FRAMES: TimeFrameItem[] = [
 ];
 
 /** Countdown and the price line. Colors are not pinned: a saved candle or theme must stay. */
-export function pinnedChartOverrides(): NonNullable<ChartingLibraryWidgetOptions["overrides"]> {
+export function pinnedChartOverrides(): Record<string, string | number | boolean> {
   return {
     "mainSeriesProperties.showCountdown": true,
     "mainSeriesProperties.showPriceLine": true,
@@ -455,6 +456,7 @@ export function buildWidgetOptions(input: WidgetOptionsInput): ChartingLibraryWi
       const technicals = [
         createWilliamsFractalsIndicator(pine) as CustomIndicator,
         createZigzagIndicator(pine) as CustomIndicator,
+        createOrcaStructureIndicator(pine) as CustomIndicator,
       ];
       if (!isDevSite()) {
         return Promise.resolve([

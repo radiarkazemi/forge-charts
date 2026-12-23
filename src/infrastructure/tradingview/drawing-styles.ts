@@ -49,10 +49,12 @@ function canonColor(value: string): string {
     return `#${r}${r}${g}${g}${b}${b}`;
   }
   if (/^#[0-9a-f]{6}$/.test(raw)) return raw;
-  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw);
+  if (/^#[0-9a-f]{8}$/.test(raw)) return raw.slice(7) === "ff" ? raw.slice(0, 7) : raw;
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/i.exec(raw);
   if (rgb?.[1] && rgb[2] && rgb[3]) {
     const n = (part: string) => Number(part).toString(16).padStart(2, "0");
-    return `#${n(rgb[1])}${n(rgb[2])}${n(rgb[3])}`;
+    const alpha = rgb[4] == null ? 255 : Math.round(Math.max(0, Math.min(1, Number(rgb[4]))) * 255);
+    return `#${n(rgb[1])}${n(rgb[2])}${n(rgb[3])}${alpha === 255 ? "" : n(String(alpha))}`;
   }
   return raw;
 }
@@ -83,6 +85,7 @@ export function sameDrawingSymbol(left: string, right: string): boolean {
   const a = bare(left);
   const b = bare(right);
   if (!a || !b) return true;
+  if (left.includes(":") && right.includes(":")) return left.trim().toUpperCase() === right.trim().toUpperCase();
   return a === b;
 }
 

@@ -1,3 +1,4 @@
+import { loadNativeMarket } from "./live-market";
 import { describe, expect, it } from "vitest";
 import {
   computeIctConfirmedRanges,
@@ -300,23 +301,8 @@ function assertWickRange(source: readonly OrcaBar[], range: ConfirmedDealingRang
   }
 }
 
-async function loadGold(interval: string, timeframe: string, limit: number): Promise<OrcaBar[]> {
-  const url =
-    `https://forgechart.ir/crypto-chart/history?symbol=xauusd&interval=${interval}` +
-    `&timeframe=${timeframe}&group=1&limit=${limit}`;
-  const response = await fetch(url);
-  expect(response.ok).toBe(true);
-  const body = (await response.json()) as { bars?: number[][] };
-  const parsed = (body.bars ?? [])
-    .map((row) => ({
-      time: Number(row[0]) > 1e12 ? Math.floor(Number(row[0]) / 1000) : Number(row[0]),
-      open: Number(row[1]),
-      high: Number(row[2]),
-      low: Number(row[3]),
-      close: Number(row[4]),
-    }))
-    .filter((bar) => [bar.time, bar.open, bar.high, bar.low, bar.close].every(Number.isFinite))
-    .sort((a, b) => a.time - b.time);
+async function loadGold(interval: string, _timeframe: string, limit: number): Promise<OrcaBar[]> {
+  const parsed = (await loadNativeMarket("XAUUSD", interval, limit)).sort((a, b) => a.time - b.time);
   const out: OrcaBar[] = [];
   for (const bar of parsed) {
     if (out.length > 0 && out[out.length - 1]!.time === bar.time) out[out.length - 1] = bar;

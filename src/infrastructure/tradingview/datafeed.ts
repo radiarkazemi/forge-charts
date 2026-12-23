@@ -1,7 +1,9 @@
+import { replaySymbolKey, replayClosedAt } from "./replay-context";
 import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, SYMBOL_TYPE_LABELS, type Bar, type SymbolInfo } from "@/domain";
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
 import { presentCandleSeries } from "@/infrastructure/market-data/candle-series";
+import { exactBrokerEnabled } from "@/infrastructure/market-data/exact-broker-live";
 import { chartPeriodOpen } from "@/infrastructure/market-data/calendar-bars";
 import { firstHistoryPage, markTfSwitch, monthSeriesBars } from "@/infrastructure/market-data/history-page";
 import { brokerClockReady, brokerNowSec, ensureBrokerClock } from "@/infrastructure/market-data/broker-clock";
@@ -255,6 +257,28 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private readonly subscriptions = new Map<string, Unsubscribe>();
   /** Last bar time the chart actually has, per symbol+resolution. */
   private readonly seriesTail = new Map<string, number>();
+  /** Exact history and reconnect seed per native widget, never per market globally. */
+  private readonly exactPaneSeeds = new Map<string,{ generation:number; historyTail:number; liveTail:number; pending:boolean; historyReady:boolean; historyHead:Bar|null }>();
+  private exactSeedGeneration=0;
+  private readonly exactSeedWaiters = new Map<string,Set<()=>void>>();
+  private exactPaneKey(tailKey:string,scope?:string):string {
+    return (scope??"unscoped")+"|"+tailKey;
+  }
+  private readExactPaneSeed(key:string) {
+    let seed=this.exactPaneSeeds.get(key);
+    if(!seed){
+      seed={generation:++this.exactSeedGeneration,historyTail:0,liveTail:0,pending:false,historyReady:false,historyHead:null};
+      this.exactPaneSeeds.set(key,seed);
+      // Bound inactive bookkeeping across layout/widget changes. A running
+      // callback keeps its own accepted timestamp even if its seed is evicted.
+      if(this.exactPaneSeeds.size>1024){
+        for(const candidate of this.exactPaneSeeds.keys()){
+          if(candidate!==key&&!this.exactSeedWaiters.has(candidate)){this.exactPaneSeeds.delete(candidate);break;}
+        }
+      }
+    }
+    return seed;
+  }
   /** Last bar OHLC, so a live tick updates the candle that is already drawn. */
   private readonly seriesHead = new Map<string, Bar>();
   /** One short 3M/6M/12M page. Later requests reuse it so the chart can open. */
@@ -318,6 +342,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
   /** Enable Bar Replay truncation (mute live, filter getBars). */
   beginReplay(opts?: { ticker?: string; resolution?: string }): void {
+    this.replayEpoch++;
     this.replayActive = true;
     this.replayCutoffSec = null;
     this.replayClockSec = null;
@@ -325,7 +350,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayBufferResolution = null;
     this.replaySeries.clear();
     this.replayAwaitResolution = null;
-    this.replayPushTicker = opts?.ticker ? normalizeTicker(stripExchange(opts.ticker)) : null;
+    this.replayPushTicker = replaySymbolKey(opts?.ticker) || null;
     this.replayPushResolution = opts?.resolution
       ? normalizeReplayResolution(opts.resolution)
       : null;
@@ -341,7 +366,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
   /** Narrow which pane subscriptions receive forming/stepped replay ticks. */
   setReplayPushTarget(ticker: string | null, resolution: string | null): void {
-    this.replayPushTicker = ticker ? normalizeTicker(stripExchange(ticker)) : null;
+    const symbol=replaySymbolKey(ticker)||null;
+    if(this.replayPushTicker!==symbol){this.replaySeries.clear();this.replayBuffer=null;this.replayBufferResolution=null;this.replayEpoch++;}
+    this.replayPushTicker = symbol;
     this.replayPushResolution = resolution ? normalizeReplayResolution(resolution) : null;
   }
 
@@ -369,7 +396,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         ? String(resolution).trim()
         : this.replayBufferResolution;
     if (this.replayBuffer && this.replayBufferResolution) {
-      this.replaySeries.set(normalizeReplayResolution(this.replayBufferResolution), this.replayBuffer);
+      if(this.replayPushTicker)this.replaySeries.set(this.replayPushTicker+"|"+normalizeReplayResolution(this.replayBufferResolution), this.replayBuffer);
     }
     this.replayEpoch += 1;
     this.releaseReplayBufferWait();
@@ -381,7 +408,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
    * for its own series.
    */
   setReplaySeries(resolution: string, bars: readonly Bar[]): void {
-    const key = normalizeReplayResolution(resolution);
+    const key = this.replayPushTicker && normalizeReplayResolution(resolution) ? this.replayPushTicker+"|"+normalizeReplayResolution(resolution) : "";
     if (!key) return;
     if (bars.length === 0) {
       this.replaySeries.delete(key);
@@ -434,6 +461,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     return this.replayCutoffSec;
   }
 
+  getReplayStudyContext(): {active:boolean; closeAt:number|null; now:number|null; key:string} {
+    const closeAt=this.replayActive&&this.replayCutoffSec!=null&&this.replayBufferResolution
+      ? replayClosedAt(this.replayCutoffSec,this.replayBufferResolution):null;
+    return {active:this.replayActive,closeAt,now:closeAt==null?null:Math.max(closeAt,this.replayClockSec??closeAt),
+      key:JSON.stringify([this.replayActive,this.replayPushTicker,this.replayCutoffSec,this.replayBufferResolution,this.replayEpoch])};
+  }
+
   isReplayActive(): boolean {
     return this.replayActive;
   }
@@ -453,33 +487,21 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         : null;
     const tvBar = toTvBar(bar, wantRes ? barStep(wantRes) : 300);
     const wantTicker = this.replayPushTicker;
-    let delivered = 0;
+    if (!wantTicker) return;
     for (const sub of this.barSubs.values()) {
-      if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
+      if (sub.ticker !== wantTicker) continue;
       if (wantRes && normalizeReplayResolution(sub.resolution) !== wantRes) continue;
       try {
         sub.onTick(tvBar);
-        delivered += 1;
       } catch {
         /* ignore */
       }
     }
-    // Resolution pin mismatch (e.g. "30S" vs "30s") used to drop every tick —
-    // fall back to same-ticker subscribers so 30S forming bars are not cut off.
-    // A bar aimed at another pane must not fall through onto the driver.
-    if (delivered === 0 && wantRes && !pinned) {
-      for (const sub of this.barSubs.values()) {
-        if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
-        try {
-          sub.onTick(tvBar);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+
   }
 
   endReplay(): void {
+    this.replayEpoch++;
     this.replayActive = false;
     this.replayCutoffSec = null;
     this.replayClockSec = null;
@@ -512,19 +534,14 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     beforeSec: number,
   ): Promise<readonly Bar[]> {
     // Keep EX:TICKER so broker-specific TV books (CAPITALCOM vs OANDA) are used.
-    const exchange = parseExchangePrefix(ticker);
-    const symbol =
-      this.symbols.findByTicker(ticker, exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
-    if (!symbol) return [];
+    const exact=replaySymbolKey(ticker);
+    if(!exact)return [];
+    const exchange=parseExchangePrefix(exact);
+    const symbol=this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)),exchange) ?? this.symbols.findByTicker(normalizeTicker(stripExchange(exact)),exchange);
+    if(!symbol||replaySymbolKey(symbol.exchange+":"+symbol.ticker)!==exact)return [];
     const to = Number.isFinite(beforeSec) && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60;
-    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
-      from: 0,
-      to,
-      countBack,
-    });
-    return bars;
+    const result = await this.marketData.fetchHistory(symbol, resolution, {from:0,to,countBack});
+    return result.isSynthetic ? [] : result.bars;
   }
 
   /** `countBack` bars before `beforeSec` (newest when omitted) for a study; never touches replay state. */
@@ -535,17 +552,23 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     beforeSec?: number,
   ): Promise<readonly Bar[]> {
     const exchange = parseExchangePrefix(ticker);
-    const symbol =
-      this.symbols.findByTicker(ticker, exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
-    if (!symbol) return [];
-    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
-      from: 0,
-      to: beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60,
-      countBack,
-    });
-    return bars;
+    if (!exchange) return []; // external indicator history never guesses a broker
+    const symbol = this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange);
+    if (!symbol || symbol.exchange.toUpperCase() !== exchange.toUpperCase()) return [];
+    const replay = this.replayActive;
+    const cutoff = this.replayCutoffSec;
+    const driver = this.replayBufferResolution;
+    if (replay && (cutoff == null || !driver)) return [];
+    const replayKey=this.getReplayStudyContext().key;
+    const closeAt = replay ? replayClosedAt(cutoff!,driver!) : Number.POSITIVE_INFINITY;
+    const requestedTo = beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60;
+    const to = Math.min(requestedTo, closeAt);
+    const result = await this.marketData.fetchHistory(symbol, resolution, { from: 0, to, countBack });
+    // Do not let a late response from live or another replay cursor enter a
+    // current computation. Higher-TF bars must already be fully closed.
+    if (this.replayActive !== replay || this.replayCutoffSec !== cutoff || this.replayBufferResolution !== driver || this.getReplayStudyContext().key!==replayKey ||
+        result.isSynthetic) return [];
+    return result.bars.filter(bar => bar.time < to && (!replay || replayClosedAt(bar.time,resolution) <= closeAt));
   }
 
   onReady(callback: OnReadyCallback): void {
@@ -622,7 +645,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     ) {
       return null;
     }
-    const bars = this.replaySeries.get(key);
+    const bars = this.replaySeries.get(this.replayPushTicker+"|"+key);
     return bars && bars.length > 0 ? bars : null;
   }
 
@@ -637,7 +660,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const liveCutoff = this.replayCutoffSec;
     const end = liveCutoff != null && Number.isFinite(liveCutoff) ? liveCutoff : Number.POSITIVE_INFINITY;
     const countBack = Math.max(periodParams.countBack || 300, 1);
-    const upToCutoff = bars.filter((b) => Number(b.time) <= end);
+    const closedUntil=this.getReplayStudyContext().closeAt;
+    const upToCutoff = bars.filter(b=>closedUntil!=null && replayClosedAt(b.time,resolution)<=closedUntil);
 
     let slice: Bar[];
     if (periodParams.firstDataRequest || periodParams.from > end) {
@@ -675,11 +699,27 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     periodParams: PeriodParams,
     onResult: HistoryCallback,
     onError: DatafeedErrorCallback,
+    scope?:string,
   ): Promise<void> {
+    let exactSeedKey:string|undefined;
+    let exactSeedGeneration:number|undefined;
+    let exactHistoryTail=0;
+    let exactHistoryHead:Bar|null=null;
     try {
       const symbol = this.requireSymbol(symbolInfo);
+      const exact=exactBrokerEnabled(symbol,String(resolution));
+      if(exact&&!this.replayActive&&periodParams.firstDataRequest){
+        exactSeedKey=this.exactPaneKey(`${symbol.exchange}:${symbol.ticker}|${resolution}`,scope);
+        exactSeedGeneration=++this.exactSeedGeneration;
+        const previous=this.readExactPaneSeed(exactSeedKey);
+        this.exactPaneSeeds.set(exactSeedKey,{generation:exactSeedGeneration,historyTail:previous.historyTail,
+          liveTail:previous.liveTail,pending:true,historyReady:false,historyHead:previous.historyHead});
+      }
       const cutoff = this.replayCutoffSec;
       const cutoffOn = cutoff != null && Number.isFinite(cutoff);
+      const replayContext=this.getReplayStudyContext();
+      const sameReplayVenue=!!this.replayPushTicker && replaySymbolKey(symbol.exchange+":"+symbol.ticker)===this.replayPushTicker;
+      if(this.replayActive&&!cutoffOn){onResult([],{noData:false});return;}
 
       // Prefer the prefetched replay buffer — providers often only return the
       // latest window, so re-fetching with to=pastCutoff yields empty history.
@@ -687,7 +727,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // here avoids a second history load that leaves the chart spinning or
       // jumps the replay back to the start.
       if (
-        this.replayActive &&
+        this.replayActive && sameReplayVenue &&
         this.replayBufferResolution &&
         !this.replayBufferMatches(String(resolution))
       ) {
@@ -701,7 +741,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           await this.waitForReplayBuffer(String(resolution));
         }
       }
-      if (this.replayActive && this.replayBufferMatches(String(resolution)) && this.replayBuffer) {
+      if (this.replayActive && sameReplayVenue && replaySymbolKey(symbol.exchange+":"+symbol.ticker)===this.replayPushTicker && this.replayBufferMatches(String(resolution)) && this.replayBuffer) {
         if (this.replyFromReplayBars(symbol, String(resolution), periodParams, this.replayBuffer, onResult)) {
           return;
         }
@@ -717,10 +757,11 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const monthBars = monthSeriesBars(stepNow);
       const multiMonth = monthBars > 0;
       const monthKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-      if (multiMonth) {
+      if (multiMonth && !this.replayActive) {
         markTfSwitch(8_000);
         const ready = this.monthPage.get(monthKey);
         if (ready?.length) {
+          if(exactSeedKey){exactHistoryHead=ready[ready.length-1]!;exactHistoryTail=exactHistoryHead.time;}
           onResult(ready.map((bar) => toTvBar(bar, stepNow)), { noData: true });
           return;
         }
@@ -734,12 +775,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         countBack = monthBars;
       }
       if (cutoffOn) {
-        if (from > cutoff!) {
-          to = cutoff! + 1;
+        const replayTo=replayContext.closeAt??cutoff!;
+        if (from > replayTo) {
+          to = replayTo;
           from = 0;
           countBack = Math.max(countBack || 300, 500);
         } else {
-          to = Math.min(to, cutoff! + 1);
+          to = Math.min(to, replayTo);
         }
       }
       if (multiMonth) {
@@ -762,7 +804,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         return run.then((bars) => ({ bars, providerId: "month-page", isSynthetic: false }));
       };
       const { bars, providerId, isSynthetic } = await retryHistory(() =>
-        multiMonth
+        multiMonth && !this.replayActive
           ? loadMonth()
           : this.fetchCovering(
               symbol,
@@ -780,7 +822,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.source.set({ ticker: symbol.ticker, providerId, isSynthetic });
       }
 
-      let filtered = cutoffOn ? bars.filter((b) => Number(b.time) <= cutoff!) : bars;
+      if(this.getReplayStudyContext().key!==replayContext.key){onResult([],{noData:false});return;}
+      let filtered = cutoffOn ? bars.filter(b=>replayClosedAt(b.time,String(resolution)) <= (replayContext.closeAt??cutoff!)) : bars;
       if (filtered.length === 0 && periodParams.firstDataRequest && !cutoffOn && !multiMonth) {
         // The library often asks for "now" while the book is closed. An empty
         // reply with noData stops the chart. One older page still has Friday.
@@ -800,6 +843,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         onResult([], { noData: !periodParams.firstDataRequest });
         return;
       }
+      if(exactSeedKey&&this.exactPaneSeeds.get(exactSeedKey)?.generation!==exactSeedGeneration){
+        onResult([],{noData:false});return;
+      }
       const collapsed = this.closeBarHoles(symbol, resolution, filtered);
       const ready =
         symbol.exchange.toUpperCase() === "TSE"
@@ -812,13 +858,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const step = barStep(resolution);
       const wall = liveBarOpen(symbol, String(resolution), brokerNowSec(), step);
       let painted = ready;
-      if (step < 86_400 && ready.length > 0) {
+      if (!exactBrokerEnabled(symbol, String(resolution)) && step < 86_400 && ready.length > 0) {
         // A bar past the current bucket makes the library drop every live
         // update that follows (30s froze on the previous candle).
         const kept = ready.filter((bar) => bar.time <= wall);
         painted = kept.length > 0 ? kept : [{ ...ready[ready.length - 1]!, time: wall }];
       }
-      if (painted.length > 0) {
+      if (painted.length > 0 && !this.replayActive) {
         const tail = painted[painted.length - 1]!;
         const tailKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
         // The first page is the series the chart actually shows. A live tick
@@ -830,9 +876,10 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           this.seriesHead.set(tailKey, tail);
         }
       }
-      this.noteBrokerBook(`${symbol.exchange}:${symbol.ticker}|${resolution}`, painted);
+      if(!this.replayActive)this.noteBrokerBook(`${symbol.exchange}:${symbol.ticker}|${resolution}`, painted);
       const tvBars = toTvBars(painted, step);
-      if (multiMonth) {
+      if(exactSeedKey && !this.replayActive && painted.length){exactHistoryHead=painted[painted.length-1]!;exactHistoryTail=exactHistoryHead.time;}
+      if (multiMonth && !this.replayActive) {
         this.monthPage.set(monthKey, painted);
         const tail = painted[painted.length - 1]!;
         this.seriesTail.set(monthKey, tail.time);
@@ -843,6 +890,16 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       onResult(tvBars, { noData: multiMonth ? true : false });
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if(exactSeedKey){
+        const seed=this.exactPaneSeeds.get(exactSeedKey);
+        if(seed&&seed.generation===exactSeedGeneration){
+          seed.pending=false;
+          seed.historyReady=exactHistoryTail>0;
+          if(seed.historyReady){seed.historyTail=exactHistoryTail;seed.historyHead=exactHistoryHead;seed.liveTail=0;}
+          for(const wake of this.exactSeedWaiters.get(exactSeedKey)??[])wake();
+        }
+      }
     }
   }
 
@@ -873,9 +930,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (traded >= GAP_RELOAD_SLOTS) break;
     }
     if (traded < GAP_RELOAD_SLOTS) return;
-    // Reloading the pane here refreshed the page and dropped the drawings.
-    void resolution;
-    void resetCache;
+    this.requestResync(symbol, resolution, resetCache);
   }
 
   /**
@@ -889,11 +944,24 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     resetCache: (() => void) | undefined,
   ): void {
     if (this.replayActive || this.gapListeners.size === 0) return;
-    // The broker candle is already applied on the next tick. Reloading the
-    // whole chart made a glitch look like a page refresh.
-    void symbol;
-    void resolution;
-    void resetCache;
+    // Only notify an explicitly registered gap consumer. Never reload the
+    // document or remount the widget: that can discard unsaved drawings.
+    const ticker = `${symbol.exchange}:${symbol.ticker}`;
+    const key = `${ticker}|${resolution}`;
+    const now = Date.now();
+    const previous = this.gapReloadAt.get(key);
+    if (previous != null && now >= previous && now - previous < GAP_RELOAD_COOLDOWN_MS) return;
+    this.gapReloadAt.set(key, now);
+    const requestedBy = [...this.gapListeners];
+    globalThis.setTimeout(() => {
+      if (this.replayActive) return;
+      const listeners = requestedBy.filter(listener => this.gapListeners.has(listener));
+      if (!listeners.length) return;
+      try { resetCache?.(); } catch { /* the widget may have been disposed */ }
+      for (const listener of listeners) {
+        try { listener({ ticker, resolution }); } catch { /* other panes still need the notice */ }
+      }
+    }, GAP_RELOAD_DELAY_MS);
   }
 
   subscribeBars(
@@ -902,23 +970,29 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     onTick: SubscribeBarsCallback,
     listenerGuid: string,
     onResetCacheNeeded?: () => void,
+    scope?:string,
   ): void {
     this.unsubscribeBars(listenerGuid);
+    let subscribed = true;
+    const resetIfSubscribed = () => { if (subscribed) onResetCacheNeeded?.(); };
     const symbol = this.requireSymbol(symbolInfo);
     const resKey = String(resolution);
 
     // Keep every pane’s callback so multipane layouts don’t steal replay ticks.
     this.barSubs.set(listenerGuid, {
-      ticker: symbol.ticker,
+      ticker: replaySymbolKey(symbol.exchange+":"+symbol.ticker),
       resolution: resKey,
       onTick,
     });
 
     const step = barStep(resolution);
+    const exactBroker = exactBrokerEnabled(symbol, resKey);
     const daily = step >= 86_400;
     const multiMonth = monthSeriesBars(step) > 0;
     const tailKey = `${symbol.exchange}:${symbol.ticker}|${resKey}`;
-    let chartTime = this.seriesTail.get(tailKey) ?? 0;
+    const paneSeedKey=this.exactPaneKey(tailKey,scope);
+    let ownSeed=exactBroker?this.readExactPaneSeed(paneSeedKey):undefined;
+    let chartTime = ownSeed ? Math.max(ownSeed.historyTail,ownSeed.liveTail) : this.seriesTail.get(tailKey) ?? 0;
     let lastSent = 0;
     const seeded = this.seriesHead.get(tailKey);
     let forming: Bar | null = seeded && seeded.time === chartTime ? { ...seeded } : null;
@@ -966,9 +1040,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // A broker update can shorten the wick that was touching the previous
       // candle. Pull this candle back to that close while it is still the
       // last bar. The chart does not reload.
-      const safe = joinLiveCandle(previousSessionBar(paintedByTime.values(), raw.time, step), raw, step);
+      const safe = exactBroker ? raw : joinLiveCandle(previousSessionBar(paintedByTime.values(), raw.time, step), raw, step);
       try {
-        const canonical = canonicalizeBar(symbol, resolution, safe);
+        const canonical = exactBroker ? safe : canonicalizeBar(symbol, resolution, safe);
         const packed =
           symbol.exchange.toUpperCase() === "TSE"
             ? this.packTseLive(symbol, resKey, canonical, step)
@@ -980,12 +1054,105 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.noteBrokerBar(tailKey, safe);
         this.seriesTail.set(tailKey, safe.time);
         this.seriesHead.set(tailKey, safe);
+        if(exactBroker&&ownSeed===this.exactPaneSeeds.get(paneSeedKey)){
+          ownSeed!.liveTail=Math.max(ownSeed!.liveTail,safe.time);
+        }
       } catch {
         /* drop corrupt realtime bars instead of crashing the widget */
       }
     };
+    const initialExact = new Map<number,Bar>();
+    let pendingGeneration=0;
+    let flushTimer:ReturnType<typeof setTimeout>|null=null;
+    const reserveExact=(bar:Bar,gen:number)=>{
+      if(pendingGeneration!==gen){
+        initialExact.clear();
+        if(flushTimer!=null)globalThis.clearTimeout(flushTimer);
+        flushTimer=null;
+        pendingGeneration=gen;
+      }
+      initialExact.set(bar.time,bar);
+      while(initialExact.size>12)initialExact.delete(initialExact.keys().next().value!);
+    };
+    const syncOwnSeed=()=>{
+      const seed=this.readExactPaneSeed(paneSeedKey);
+      if(ownSeed!==seed){
+        ownSeed=seed;
+        // A new first-page reset can seed a later edge; never rewind a
+        // live callback even if the vendor retains this subscription.
+        if(!seed.pending)chartTime=Math.max(chartTime,lastSent,seed.historyTail,seed.liveTail);
+      }
+      return seed;
+    };
+    const deliverExact = (bar:Bar) => {
+      if(!subscribed||this.replayActive)return;
+      const seed=syncOwnSeed();
+      if(seed.pending||flushTimer!=null || (initialExact.has(seed.historyTail)&&bar.time>seed.historyTail)){
+        reserveExact(bar,seed.generation);
+        // reserveExact may have cancelled an earlier generation's timer.
+        if(!seed.pending&&flushTimer==null)flushInitial();
+        return;
+      }
+      if(initialExact.has(bar.time))initialExact.delete(bar.time);
+      if(lastSent===0)chartTime=Math.max(chartTime,seed.historyTail,seed.liveTail);
+      if(multiMonth&&chartTime<=0)return;
+      // Never use another listener's global seriesTail; this chart has its
+      // own right edge and must receive its own predecessor close.
+      if(bar.time<Math.max(chartTime,lastSent))return;
+      pushBar(bar);
+    };
+    const flushInitial=()=>{
+      if(!subscribed||this.replayActive||flushTimer!=null)return;
+      const seed=syncOwnSeed();
+      if(seed.pending)return;
+      if(seed.historyReady)chartTime=Math.max(chartTime,lastSent,seed.historyTail);
+      if(seed.generation!==pendingGeneration||!seed.historyReady){
+        initialExact.clear();
+        return;
+      }
+      chartTime=Math.max(chartTime,lastSent,seed.historyTail);
+      for(const time of initialExact.keys())if(time<seed.historyTail||time<lastSent)initialExact.delete(time);
+      const tail=initialExact.get(seed.historyTail);
+      if(tail){
+        // A live provider emits its sealed predecessor before its successor.
+        // Preserve that correction when a delayed history page contains the
+        // earlier draft. Without the successor, retain it until confirmed or
+        // superseded by a fresh source callback.
+        if(![...initialExact.keys()].some(time=>time>seed.historyTail))return;
+        const same=(a:Bar|null,b:Bar)=>a!=null&&a.time===b.time&&a.open===b.open&&a.high===b.high&&a.low===b.low&&a.close===b.close&&a.volume===b.volume;
+        const flat=(b:Bar)=>b.open===b.high&&b.high===b.low&&b.low===b.close;
+        if(same(seed.historyHead,tail)||
+           (seed.historyHead&&!flat(seed.historyHead)&&flat(tail))){
+          // This is a repeated old draft, not the new closed correction.
+          // Keep the newer native history rather than repainting it flat.
+          initialExact.delete(seed.historyTail);
+        }
+      }
+      if(!initialExact.size)return;
+      // Separate vendor/browser tasks after onResult, and between bars, just
+      // as the exact rollover provider separates predecessor/successor.
+      flushTimer=globalThis.setTimeout(()=>{
+        flushTimer=null;
+        if(!subscribed||this.replayActive){initialExact.clear();return;}
+        const current=syncOwnSeed();
+        if(current.pending||current.generation!==pendingGeneration){initialExact.clear();return;}
+        const [bar]=[...initialExact.values()].sort((a,b)=>a.time-b.time);
+        if(!bar)return;
+        initialExact.delete(bar.time);
+        deliverExact(bar);
+        flushInitial();
+      },50);
+    };
+    if(exactBroker){
+      const waiters=this.exactSeedWaiters.get(paneSeedKey)??new Set();
+      waiters.add(flushInitial);this.exactSeedWaiters.set(paneSeedKey,waiters);
+    }
     const unsubscribe = this.marketData.subscribe(symbol, resolution, (bar) => {
       if (this.replayActive) return;
+      if (exactBroker) {
+        deliverExact(bar);
+        return;
+      }
       // A tick before the quarter page arrives opens a candle the history then
       // cannot replace, and the 3M chart stays on the loading screen.
       if (multiMonth && (this.seriesTail.get(tailKey) ?? 0) <= 0) return;
@@ -1017,7 +1184,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       if (!daily && chartTime > 0 && bar.time > 0 && bar.time < chartTime && bar.high > bar.low) {
         const booked = this.brokerBooks.get(tailKey)?.get(bar.time) ?? paintedByTime.get(bar.time);
         if (booked && candleDrifted(booked, bar)) {
-          this.requestResync(symbol, resKey, onResetCacheNeeded);
+          this.requestResync(symbol, resKey, resetIfSubscribed);
           return;
         }
         if (chartTime - bar.time <= step * 2 && paintedByTime.has(bar.time)) return;
@@ -1054,7 +1221,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         else if (!daily && delta > step) {
           const fillSeconds = step < 60 && delta <= step * 3;
           if (!fillSeconds) {
-            this.reportGap(symbol, resKey, chartTime, target, step, onResetCacheNeeded);
+            this.reportGap(symbol, resKey, chartTime, target, step, resetIfSubscribed);
             // The forming candle is the one open on the clock. Holding the
             // expired history bar leaves the countdown with nothing to draw.
             if (target !== wall) target = chartTime;
@@ -1133,21 +1300,28 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const scheduleAudit = (delay: number) => {
       auditTimer = globalThis.setTimeout(() => {
         if (auditStopped || this.replayActive) return;
-        void this.auditBrokerBook(symbol, resKey, step, onResetCacheNeeded);
+        void this.auditBrokerBook(symbol, resKey, step, resetIfSubscribed);
         scheduleAudit(90_000);
       }, delay);
     };
     // 1m through 12h. Daily already uses the session open. A chart left open
     // through a spike keeps the live wick until this reload.
-    if (typeof globalThis.window !== "undefined" && step >= 60 && step < 86_400 && !multiMonth) {
+    if (!exactBroker && typeof globalThis.window !== "undefined" && step >= 60 && step < 86_400 && !multiMonth) {
       scheduleAudit(25_000);
     }
 
     this.subscriptions.set(listenerGuid, () => {
+      subscribed = false;
       auditStopped = true;
       globalThis.clearTimeout(auditTimer);
       clearSeal();
       pendingNext = null;
+      initialExact.clear();
+      if(flushTimer!=null)globalThis.clearTimeout(flushTimer);
+      flushTimer=null;
+      const waiters=this.exactSeedWaiters.get(paneSeedKey);
+      waiters?.delete(flushInitial);
+      if(waiters?.size===0)this.exactSeedWaiters.delete(paneSeedKey);
       unsubscribe();
       this.barSubs.delete(listenerGuid);
     });
@@ -1257,6 +1431,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   dispose(): void {
     for (const unsubscribe of this.subscriptions.values()) unsubscribe();
     this.subscriptions.clear();
+    this.exactPaneSeeds.clear();
+    this.exactSeedWaiters.clear();
     for (const timer of this.quoteTimers.values()) clearInterval(timer);
     this.quoteTimers.clear();
   }
@@ -1363,8 +1539,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private requireSymbol(symbolInfo: LibrarySymbolInfo): SymbolInfo {
     const ticker = normalizeTicker(stripExchange(symbolInfo.ticker ?? symbolInfo.name));
     const exchange = symbolInfo.exchange || parseExchangePrefix(symbolInfo.ticker ?? symbolInfo.name);
-    const symbol =
-      (exchange ? this.symbols.findByTicker(ticker, exchange) : undefined) ?? this.symbols.findByTicker(ticker);
+    const exact = exchange ? this.symbols.findByTicker(ticker,exchange) : undefined;
+    if(this.replayActive&&(!exact||!exchange))throw new Error(`Exact replay symbol unavailable: ${ticker}`);
+    const symbol=exact??this.symbols.findByTicker(ticker);
     if (!symbol) throw new Error(`Unknown symbol: ${ticker}`);
     return symbol;
   }

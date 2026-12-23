@@ -1,3 +1,4 @@
+import { resolvedDrawingSymbol } from "@/infrastructure/tradingview/local-save-load-adapter";
 import {
   AlertService,
   MarketDataService,
@@ -144,8 +145,10 @@ export function createServices(
   // Remember the last charted symbol/interval for the next session.
   disposers.push(
     chart.state.subscribe(() => {
-      const { symbol, interval, ready } = chart.state.get();
-      if (ready) settings.rememberChart(symbol, interval);
+      const { interval, ready } = chart.state.get();
+      const api = chart.getWidget()?.activeChart();
+      const exact = api ? resolvedDrawingSymbol(api) : "";
+      if (ready && exact) settings.rememberChart(exact, interval);
     }),
   );
   // Settings / watchlist / layout changes also belong in the cloud profile.

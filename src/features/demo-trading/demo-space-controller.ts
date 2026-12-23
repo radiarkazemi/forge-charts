@@ -1,3 +1,4 @@
+import { replayChartSymbol } from "@/infrastructure/tradingview/replay-context";
 import { createStore, type Store } from "@/application";
 import { formingBarFromOhlc, type Bar } from "@/domain";
 import type { TradingViewDatafeed } from "@/infrastructure/tradingview/datafeed";
@@ -110,11 +111,11 @@ export class DemoSpaceController {
       /* ignore */
     }
 
-    let symbol = "XAUUSD";
+    let symbol = "";
     let resolution = "5";
     try {
       const chart = widget.activeChart();
-      symbol = chart.symbol();
+      symbol = replayChartSymbol(chart);
       resolution = String(chart.resolution());
     } catch {
       /* ignore */
@@ -123,8 +124,9 @@ export class DemoSpaceController {
     const stepMs = resolutionToStepMs(resolution);
     const barSec = resolutionToSec(resolution);
 
-    datafeed.beginReplay();
-    let buffer = await datafeed.fetchReplayBuffer(bare, resolution, 12_000);
+    if(!symbol){this.patch({active:false,loading:false,error:"Exact broker unavailable for demo space"});return;}
+    datafeed.beginReplay({ticker:symbol,resolution});
+    let buffer = await datafeed.fetchReplayBuffer(symbol, resolution, 12_000);
     if (buffer.length === 0) {
       try {
         const exported = await widget.activeChart().exportData({
@@ -155,7 +157,7 @@ export class DemoSpaceController {
 
     this.buffer = [...buffer];
     const closed = buffer[index]!;
-    datafeed.setReplayBuffer(buffer);
+    datafeed.setReplayBuffer(buffer,resolution);
     // History only through the last *closed* bar; forming bar comes via ticks.
     datafeed.setReplayCutoff(closed.time);
     datafeed.setReplayClock(closed.time);

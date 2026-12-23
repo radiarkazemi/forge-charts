@@ -71,9 +71,9 @@ export function intervalFromLabel(text: string): Interval | null {
     if (row.match.test(label)) return row.value;
   }
   const seconds = /^(\d+)\s*(s|sec|secs|second|seconds)\b/i.exec(label);
-  if (seconds) return `${Number(seconds[1])}S`;
+  if (seconds?.[1]) return `${Number(seconds[1])}S`;
   const tagged = /^(\d+)([SDWM])$/i.exec(label);
-  if (tagged) return `${tagged[1]}${tagged[2].toUpperCase()}`;
+  if (tagged?.[1] && tagged[2]) return `${tagged[1]}${tagged[2].toUpperCase()}`;
   return null;
 }
 
@@ -86,7 +86,7 @@ export function canonicalInterval(raw: string): Interval | null {
   if (mapped) return mapped;
   if (!isIntervalValue(value)) return null;
   const tagged = /^(\d+)([SDWM])$/i.exec(value);
-  if (tagged) return `${tagged[1]}${tagged[2].toUpperCase()}`;
+  if (tagged?.[1] && tagged[2]) return `${tagged[1]}${tagged[2].toUpperCase()}`;
   return value;
 }
 
