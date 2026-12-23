@@ -6,6 +6,8 @@ import {barsFromChartExport,paintOrcaOnChart,type DrawCmd} from "@/features/pine
 import {selectOrcaClosedBars} from "@/features/orca-structure/runtime";
 import {analyzeOriginalOrca,originalOrcaDraws,validOriginalOrcaHtf,ORIGINAL_ORCA_DEFAULTS as D,type OriginalOrcaInputs} from "@/features/orca-structure/original-runtime";
 import {intervalSeconds} from "@/domain";
+import {EDITED_ORCA_DEFAULTS as E,editedOrcaEnabledTfs,editedOrcaClosedBars,alignEditedErlEvents,analyzeEditedOrca,type EditedOrcaInputs,type EditedErlTf,type EditedErlEvent} from "@/features/orca-structure/edited-runtime";
+import {editedOrcaCommands,paintEditedOrcaCommand,reconcileEditedOrca,type EditedPaintEntry} from "@/features/orca-structure/edited-paint";
 import type {OrcaBar} from "@/features/pine/orca-runtime";
 import type {OrcaTraceEvent} from "@/features/pine/orca-runtime";
 import {readStylePlot} from "./study-style-plots";
@@ -56,26 +58,153 @@ function readInputs(api:StudyApi,chart:IChartWidgetApi):OriginalOrcaInputs {
     showBullSetup:visible(bull),showBearSetup:visible(bear),showFib618:visible(f618),showFib786:visible(f786),showLiquidityPlus:visible(plus),showLiquidityMinus:visible(minus),
   };
 }
+/** Read additive edited inputs and retain saved legacy values without using
+ * them in authoritative edited calculations. */
+export function readEditedOrcaInputs(api:StudyApi):{legacyMode:boolean;inputs:EditedOrcaInputs}{
+  const m=new Map((api.getInputValues?.()??[]).map(v=>[String(v.id),v.value]));
+  const bool=(k:string,f:boolean)=>{const v=m.get(k);if(typeof v==="boolean")return v;if(v===1||v==="1"||v==="true")return true;if(v===0||v==="0"||v==="false")return false;return f;};
+  const num=(k:string,f:number)=>{const v=m.get(k);const n=Number(v);return v==null||v===""||!Number.isFinite(n)?f:n;};
+  const choose=<T extends string>(k:string,allowed:readonly T[],f:T):T=>allowed.includes(m.get(k) as T)?m.get(k) as T:f;
+  const read=(id:string,color:string,transparency=0,width=1)=>readStylePlot(api,id,{color,visible:true,transparency,linewidth:width,linestyle:0});
+  const visible=(v:ReturnType<typeof read>)=>v.visible&&v.transparency<100;
+  const bos=read("orca_bos",E.bosColor,0,2),mss=read("orca_mss",E.mssColor,0,2);
+  const bull=read("orca_edited_bull_circle",E.bullCircleColor),bear=read("orca_edited_bear_circle",E.bearCircleColor);
+  const premium=read("orca_edited_premium",E.premiumColor,85),discount=read("orca_edited_discount",E.discountColor,85);
+  const eq=read("orca_edited_eq",E.eqColor),liq=read("orca_edited_liquidity",E.liqZoneColor,0,2),erl=read("orca_edited_erl",E.erlColor,20);
+  return {legacyMode:bool("legacyMode",false),inputs:{
+    ...E,swingStrength:num("swingStrength",E.swingStrength),breakOnWick:bool("breakOnWick",E.breakOnWick),
+    showStructLines:bool("showStructLines",E.showStructLines),showEditedBos:visible(bos),showEditedMss:visible(mss),
+    bosColor:bos.color,mssColor:mss.color,structWidth:num("structWidth",E.structWidth),
+    showCircles:bool("showCircles",E.showCircles),showBullCircle:visible(bull),showBearCircle:visible(bear),
+    circleSizeStr:choose("circleSizeStr",["Tiny","Small","Normal","Large","Huge"],E.circleSizeStr),
+    bullCircleColor:bull.color,bearCircleColor:bear.color,showDealingRange:bool("showDealingRange",E.showDealingRange),
+    premiumColor:premium.color,premiumAlpha:visible(premium)?(100-premium.transparency)/100:0,
+    discountColor:discount.color,discountAlpha:visible(discount)?(100-discount.transparency)/100:0,
+    showEQ:bool("showEQ",E.showEQ)&&visible(eq),eqColor:eq.color,showZoneLabels:bool("showZoneLabels",E.showZoneLabels),
+    maxDealingRanges:num("maxDealingRanges",E.maxDealingRanges),
+    showLiquidityZone:bool("showLiquidityZone",E.showLiquidityZone)&&visible(liq),liqZoneColor:liq.color,
+    liqZoneStyleStr:choose("liqZoneStyleStr",["Solid","Dashed","Dotted"],E.liqZoneStyleStr),
+    showERL:bool("showERL",E.showERL)&&visible(erl),erl1:bool("erl1",E.erl1),erl5:bool("erl5",E.erl5),
+    erl15:bool("erl15",E.erl15),erl60:bool("erl60",E.erl60),erl240:bool("erl240",E.erl240),
+    erlColor:erl.color,erlTransparency:erl.transparency,maxERL:num("maxERL",E.maxERL),
+    textSizeStr:choose("textSizeStr",["Tiny","Small","Normal","Large"],E.textSizeStr),
+  }};
+}
+interface EditedHistoryCache {at:number;bars:readonly OrcaBar[];historyAt?:number}
+const mergeEditedSource=(a:readonly OrcaBar[],b:readonly OrcaBar[]):OrcaBar[]=>[...new Map([...a,...b].map(x=>[x.time,x])).values()].sort((x,y)=>x.time-y.time);
+/** Exact broker native paging, bounded and cached. Initial load at most four
+ * pages, progressive older coverage one page/minute; latest refresh small.
+ * A stale chart context stops paging and cannot populate the new chart. */
+export async function fetchEditedOrcaErl(
+  closed:readonly OrcaBar[],exact:string,chartRes:string,inputs:EditedOrcaInputs,asOf:number,
+  fetchHistory:(symbol:string,tf:string,count:number,before:number)=>Promise<readonly OrcaBar[]>,
+  cache:Map<string,EditedHistoryCache>,
+  control:{cacheOnly?:boolean;fresh?:()=>boolean}={},
+):Promise<{events:EditedErlEvent[];diagnostics:string[]}>{
+  if(!closed.length||!exact.includes(":"))return {events:[],diagnostics:["ERL exact source unavailable"]};
+  const fresh=control.fresh??(()=>true);
+  const sourceResults=await Promise.all(editedOrcaEnabledTfs(inputs).map(async(tf:EditedErlTf)=>{
+    const step=intervalSeconds(tf),chartStep=intervalSeconds(chartRes);
+    let source:readonly OrcaBar[]=[];
+    const key=JSON.stringify([exact,tf]);
+    const wantFrom=closed[0]!.time-(2*Math.max(1,inputs.swingStrength)+2)*step;
+    if(step===chartStep)source=closed;
+    else {
+      const prior=cache.get(key);
+      source=prior?.bars??[];
+      let checkedAt=prior?.at??0,historyAt=prior?.historyAt??0;
+      const load=async(before:number,count:number)=>{
+        if(!fresh())return [];
+        const raw=await fetchHistory(exact,tf,count,before);
+        return fresh()?editedOrcaClosedBars(raw,tf,asOf):[];
+      };
+      if(!control.cacheOnly&&fresh()){
+        try {
+          if(!prior||Date.now()-checkedAt>=30_000){
+            const latestCount=prior&&source.length?Math.max(100,Math.min(1000,Math.ceil((asOf-source.at(-1)!.time)/step)+2*Math.max(1,inputs.swingStrength)+10)):1000;
+            const latest=await load(asOf+1,latestCount);
+            if(!fresh())return {events:[],diagnostic:null};
+            source=mergeEditedSource(source,latest).slice(-20_000);
+            checkedAt=Date.now();
+          }
+          // Page backwards only when the chart's requested older coverage is
+          // genuinely missing. The provider may cap each page at 1000.
+          const pageBudget=!prior?3:Date.now()-historyAt>=60_000?1:0;
+          for(let page=0;page<pageBudget&&fresh()&&source.length&&source[0]!.time>wantFrom&&source.length<20_000;page++){
+            const oldest=source[0]!.time;
+            const older=await load(oldest,1000);
+            historyAt=Date.now();
+            if(!fresh())return {events:[],diagnostic:null};
+            if(!older.some(b=>b.time<oldest))break;
+            source=mergeEditedSource(source,older).slice(-20_000);
+          }
+          if(fresh())cache.set(key,{at:checkedAt,bars:source,historyAt});
+        }catch{/* preserve exact cached bars; missing source is disclosed */}
+      }
+    }
+    const label="ERL "+tf;
+    const diagnostic=!source.length?label+(control.cacheOnly?" loading":" unavailable"):
+      step!==chartStep&&source[0]!.time>wantFrom?label+" partial history":null;
+    return {events:alignEditedErlEvents(closed,chartRes,source,tf,inputs.swingStrength),diagnostic};
+  }));
+  return {events:sourceResults.flatMap(r=>r.events),diagnostics:sourceResults.flatMap(r=>r.diagnostic?[r.diagnostic]:[])};
+}
 export function useOrcaStructureStudy(chart:ChartController|null):void{
  const{ready,symbol,interval}=useBoundChartState(chart);const{barReplay,datafeed}=useServices();
  useEffect(()=>{if(!chart||!ready)return;const widget=chart.getWidget();if(!widget)return;let cancelled=false,generation=0,busy=false,pending=false,mutedUntil=0;let timer:ReturnType<typeof setTimeout>|null=null;let ids:EntityId[]=[];let paintedChart:IChartWidgetApi|null=null;let lastFingerprint="";let lastIdentity:string|null=null;let retryPaintAfter=0;
+ let editedMode:boolean|null=null;
+ const editedShapes=new Map<string,EditedPaintEntry>();
+ const editedCache=new Map<string,EditedHistoryCache>();
  let htfCache:{key:string;at:number;bars:readonly OrcaBar[]}|null=null;
  // Orca MVP is deliberately live-only, including on v149 exact replay, pending a separate causal replay review.
- const replayBlocked=()=>barReplay.state.get().active||datafeed.isReplayActive();const getActive=()=>{try{return widget.activeChart()??null}catch{return null}};const visible=(api:IChartWidgetApi,id:EntityId)=>{try{return studyIsVisible(api.getStudyById(id))}catch{return false}};const mute=()=>{mutedUntil=Date.now()+500;markChartPaintBusy(700)};const remove=(owner:IChartWidgetApi|null,current:readonly EntityId[])=>{if(!owner||!current.length)return;mute();for(const id of current){try{owner.removeEntity(id,{disableUndo:true})}catch{/* destroyed */}}};const clear=()=>{remove(paintedChart,ids);ids=[];paintedChart=null;lastFingerprint=""};const find=(api:IChartWidgetApi):EntityId|null=>{try{return api.getAllStudies().find(s=>match(`${s.name??""} ${s.id??""}`))?.id??null}catch{return null}};
+ const replayBlocked=()=>barReplay.state.get().active||datafeed.isReplayActive();const getActive=()=>{try{return widget.activeChart()??null}catch{return null}};const visible=(api:IChartWidgetApi,id:EntityId)=>{try{return studyIsVisible(api.getStudyById(id))}catch{return false}};const mute=()=>{mutedUntil=Date.now()+500;markChartPaintBusy(700)};const remove=(owner:IChartWidgetApi|null,current:readonly EntityId[])=>{if(!owner||!current.length)return;mute();for(const id of current){try{owner.removeEntity(id,{disableUndo:true})}catch{/* destroyed */}}};const clear=()=>{remove(paintedChart,[...ids,...[...editedShapes.values()].map(e=>e.id)]);ids=[];editedShapes.clear();paintedChart=null;lastFingerprint=""};const find=(api:IChartWidgetApi):EntityId|null=>{try{return api.getAllStudies().find(s=>match(`${s.name??""} ${s.id??""}`))?.id??null}catch{return null}};
  function schedule(delay=250){if(cancelled)return;if(timer!=null)clearTimeout(timer);timer=setTimeout(()=>{timer=null;void repaint()},delay)}
  async function repaint(){if(cancelled)return;if(replayBlocked()||isTfSwitching()){generation++;clear();return}if(busy){pending=true;return}const active=getActive();if(!active)return;const studyId=find(active),identity=orcaPaneIdentity(active);if(!studyId||!identity||!visible(active,studyId)){generation++;clear();return}if(identity!==lastIdentity){clear();lastIdentity=identity}const gen=++generation;busy=true;
  const fresh=()=>{if(cancelled||gen!==generation||replayBlocked()||isTfSwitching()||chart?.getWidget()!==widget)return false;try{const now=getActive();return now===active&&orcaPaneIdentity(now)===identity&&find(now)===studyId&&visible(now,studyId)}catch{return false}};
  const createdIds:EntityId[]=[];
  try {
-   const inputs=readInputs(active.getStudyById(studyId) as StudyApi,active);
+   const api=active.getStudyById(studyId) as StudyApi;
+   const edited=readEditedOrcaInputs(api);
+   const useEdited=!edited.legacyMode;
+   if(editedMode!==useEdited){clear();editedMode=useEdited;}
    const raw=await active.exportData({includeTime:true,includeSeries:true,includedStudies:[]});
    if(!fresh())return;
    const now=Math.floor(Date.now()/1000);
+   const chartRes=String(active.resolution());
+   const exact=resolvedDrawingSymbol(active);
+   if(useEdited){
+     if(!exact)return;
+     // Use full exported chart history, not the previously simplified cap.
+     const closed=editedOrcaClosedBars(barsFromChartExport(raw),chartRes,now);
+     if(!closed.length)return;
+     const fetch=(symbol:string,tf:string,count:number,before:number)=>datafeed.fetchStudyHistory(symbol,tf,count,before);
+     const render=async(source:{events:EditedErlEvent[];diagnostics:string[]})=>{
+       if(!fresh())return;
+       const state=analyzeEditedOrca(closed,edited.inputs,source.events);
+       let visibleRight:number|undefined;
+       try {visibleRight=active.getVisibleRange().to;}catch{/* native closed right edge fallback */}
+       const cmds=editedOrcaCommands(state,edited.inputs,chartRes,visibleRight,source.diagnostics);
+       const fingerprint=JSON.stringify([identity,studyId,edited.inputs,cmds]);
+       if(!fresh()||fingerprint===lastFingerprint)return;
+       paintedChart=active;
+       const complete=await reconcileEditedOrca(cmds,editedShapes,
+         cmd=>{mute();return paintEditedOrcaCommand(active,cmd,studyId);},
+         id=>remove(active,[id]),fresh);
+       if(!fresh())return;
+       lastFingerprint=complete?fingerprint:"";
+       retryPaintAfter=complete?0:Date.now()+5000;
+     };
+     // Show CTF structure/DR and available exact cached ERL immediately.
+     // External native history can finish later without blanking the chart.
+     await render(await fetchEditedOrcaErl(closed,exact,chartRes,edited.inputs,now,fetch,editedCache,{cacheOnly:true,fresh}));
+     if(!fresh())return;
+     await render(await fetchEditedOrcaErl(closed,exact,chartRes,edited.inputs,now,fetch,editedCache,{fresh}));
+     return;
+   }
+   const inputs=readInputs(api,active);
    const closed=selectOrcaClosedBars(barsFromChartExport(raw).slice(-1201),now,null);
    const state=analyzeOriginalOrca(closed,inputs);
    let htfExtremes:Extract<OrcaTraceEvent,{kind:"extreme"}>[]=[];
-   const exact=resolvedDrawingSymbol(active);
-   const chartRes=String(active.resolution());
    const selected=validOriginalOrcaHtf(chartRes,inputs.selectedHTF);
    if(inputs.showHTFSelectedCircles&&exact&&selected){
      let higher:readonly OrcaBar[]=[];
@@ -118,9 +247,9 @@ export function useOrcaStructureStudy(chart:ChartController|null):void{
  }catch(error){remove(active,createdIds);if(!cancelled)console.warn("[forge-orca] overlay unavailable",error);}
  finally{busy=false;if(pending&&!cancelled){pending=false;schedule(100);}}}
 
- const onReplay=barReplay.state.subscribe(()=>{if(replayBlocked()){generation++;clear();return}schedule(300)});const invalidate=()=>{generation++;clear();lastIdentity=null;htfCache=null;retryPaintAfter=0;schedule()};const onStudy=()=>{if(Date.now()<mutedUntil)return;const active=getActive(),id=active?find(active):null;if(!active||!id||!visible(active,id)){generation++;clear()}schedule()};const onSettings=(...args:unknown[])=>{if(Date.now()<mutedUntil)return;const active=getActive();if(active&&String(find(active))===String(args[0]??"")){generation++;clear();schedule()}};const onLoaded=()=>schedule();const subscribedChart=getActive();
- try{widget.subscribe("study_event",onStudy as never);widget.subscribe("study_properties_changed",onSettings as never);subscribedChart?.onDataLoaded()?.subscribe(null,onLoaded);subscribedChart?.onSymbolChanged()?.subscribe(null,invalidate);subscribedChart?.onIntervalChanged()?.subscribe(null,invalidate)}catch{/* optional CL subscriptions */}
- const poll=setInterval(()=>{if(replayBlocked()){if(ids.length>0){generation++;clear()}return}const active=getActive();if(!active)return;const currentIdentity=orcaPaneIdentity(active),id=find(active);if(!id||!visible(active,id)){if(ids.length>0||lastFingerprint){generation++;clear()}return}if(currentIdentity!==lastIdentity){generation++;clear();lastIdentity=currentIdentity}if(!lastFingerprint&&Date.now()>=retryPaintAfter)schedule(0)},1500);const refresh=setInterval(()=>{if(!replayBlocked())void repaint()},15000);schedule(150);
- return()=>{cancelled=true;generation++;clear();onReplay();if(timer!=null)clearTimeout(timer);clearInterval(poll);clearInterval(refresh);try{widget.unsubscribe("study_event",onStudy as never);widget.unsubscribe("study_properties_changed",onSettings as never);subscribedChart?.onDataLoaded()?.unsubscribe(null,onLoaded);subscribedChart?.onSymbolChanged()?.unsubscribe(null,invalidate);subscribedChart?.onIntervalChanged()?.unsubscribe(null,invalidate)}catch{/* ignore destroyed chart */}};
+ const onReplay=barReplay.state.subscribe(()=>{if(replayBlocked()){generation++;clear();return}schedule(300)});const invalidate=()=>{generation++;clear();lastIdentity=null;htfCache=null;editedCache.clear();retryPaintAfter=0;schedule()};const onStudy=()=>{if(Date.now()<mutedUntil)return;const active=getActive(),id=active?find(active):null;if(!active||!id||!visible(active,id)){generation++;clear()}schedule()};const onSettings=(...args:unknown[])=>{const active=getActive();if(active&&String(find(active))===String(args[0]??"")){generation++;clear();schedule()}};const onLoaded=()=>schedule();const onVisible=()=>{if(editedMode===true)schedule(400)};const subscribedChart=getActive();
+ try{widget.subscribe("study_event",onStudy as never);widget.subscribe("study_properties_changed",onSettings as never);subscribedChart?.onDataLoaded()?.subscribe(null,onLoaded);subscribedChart?.onSymbolChanged()?.subscribe(null,invalidate);subscribedChart?.onIntervalChanged()?.subscribe(null,invalidate);subscribedChart?.onVisibleRangeChanged()?.subscribe(null,onVisible)}catch{/* optional CL subscriptions */}
+ const poll=setInterval(()=>{if(replayBlocked()){if(ids.length>0||editedShapes.size>0){generation++;clear()}return}const active=getActive();if(!active)return;const currentIdentity=orcaPaneIdentity(active),id=find(active);if(!id||!visible(active,id)){if(ids.length>0||editedShapes.size>0||lastFingerprint){generation++;clear()}return}if(currentIdentity!==lastIdentity){generation++;clear();lastIdentity=currentIdentity}if(!lastFingerprint&&Date.now()>=retryPaintAfter)schedule(0)},1500);const refresh=setInterval(()=>{if(!replayBlocked())void repaint()},15000);schedule(150);
+ return()=>{cancelled=true;generation++;clear();onReplay();if(timer!=null)clearTimeout(timer);clearInterval(poll);clearInterval(refresh);try{widget.unsubscribe("study_event",onStudy as never);widget.unsubscribe("study_properties_changed",onSettings as never);subscribedChart?.onDataLoaded()?.unsubscribe(null,onLoaded);subscribedChart?.onSymbolChanged()?.unsubscribe(null,invalidate);subscribedChart?.onIntervalChanged()?.unsubscribe(null,invalidate);subscribedChart?.onVisibleRangeChanged()?.unsubscribe(null,onVisible)}catch{/* ignore destroyed chart */}};
  },[chart,ready,symbol,interval,barReplay,datafeed]);
 }
