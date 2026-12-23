@@ -16,23 +16,12 @@ import {
   parseOrcaInputs,
 } from "@/features/pine/orca-runtime";
 import { resolvePineStudy } from "@/features/pine/pine-runner";
-import { FTA_STUDY_ID } from "@/features/chart/forge-trading-assistant-indicator";
-import { CERTAINTY_STUDY_ID } from "@/features/chart/forge-certainty-indicator";
-import { DEALING_RANGES_STUDY_ID } from "@/features/chart/dealing-ranges-indicator";
-import { HTF_CANDLES_STUDY_ID } from "@/features/chart/htf-candles-indicator";
-import { IRL_ERL_STUDY_ID } from "@/features/chart/irl-erl-indicator";
-import { REPLAY_MENTOR_STUDY_ID } from "@/features/chart/replay-mentor-indicator";
-import { SESSIONS_STUDY_ID } from "@/features/chart/sessions-indicator";
-import { FRACTAL_TIME_STUDY_ID } from "@/features/chart/fractal-time-indicator";
-import { WILLIAMS_FRACTALS_STUDY_ID } from "@/features/chart/williams-fractals-indicator";
-import { ZIGZAG_STUDY_ID } from "@/features/chart/zigzag-indicator";
-import { SWEEP_SETUP_STUDY_ID } from "@/features/chart/sweep-setup-indicator";
-import { SI_STUDY_ID } from "@/features/chart/structure-intelligence-indicator";
-import { WATERMARK_STUDY_ID } from "@/features/chart/watermark-indicator";
-import { isVipForgeIndicator } from "@/features/chart/forge-indicators-catalog";
+import { createCatalogStudy, studyValueFingerprint } from "./indicator-study-actions";
+import { isVipForgeIndicator, studyIdForName } from "@/features/chart/forge-indicators-catalog";
+import { resolvedDrawingSymbol } from "@/infrastructure/tradingview/local-save-load-adapter";
 import { isDevSite } from "@/dev-site";
 import { allowNativeIndicatorsOnce } from "@/features/chart/indicators-intercept";
-import { invalidateChartExportCache } from "@/features/chart/chart-export-cache";
+import { invalidateChartExportCache, unbindChartStudyReplayContext } from "@/features/chart/chart-export-cache";
 import { cappedMultiMonthRange, markTfSwitch, multiMonthViewport } from "@/infrastructure/market-data/history-page";
 import {
   isTextMenuDrawingTool,
@@ -42,6 +31,9 @@ import { isOpenEndedDrawingTool } from "@/features/chart/open-ended-draw-tools";
 
 export interface ChartState {
   readonly symbol: string;
+  /** Exact resolved venue for indicator hooks; bare symbol remains for quote UI. */
+  readonly studySymbol?: string;
+  readonly studyEpoch?: number;
   readonly interval: Interval;
   readonly ready: boolean;
   readonly error: string | null;
@@ -156,16 +148,19 @@ export class ChartController {
     };
 
     const syncSymbol = () => {
-      const ext = chart.symbolExt();
-      const ticker = stripExchange(ext?.ticker ?? ext?.name ?? chart.symbol());
       const previous = this.state.get().symbol;
-      this.patch({ symbol: ticker });
+      let ticker = previous;
+      try { const ext = chart.symbolExt(); ticker = stripExchange(ext?.ticker ?? ext?.name ?? chart.symbol()); }
+      catch { /* native transition, exact context invalidated below */ }
+      invalidateChartExportCache(chart);
+      this.patch({ symbol: ticker, studySymbol: resolvedDrawingSymbol(chart) });
       forceCountdown();
       this.syncHooks.onSymbolChanged?.(ticker, previous);
     };
     chart.onSymbolChanged().subscribe(null, syncSymbol);
     chart.onIntervalChanged().subscribe(null, (interval) => {
       markTfSwitch();
+      invalidateChartExportCache(chart);
       const previous = this.state.get().interval;
       this.patch({ interval });
       forceCountdown();
@@ -190,7 +185,12 @@ export class ChartController {
     }
     this.pinMultiMonth(String(chart.resolution()));
 
-    this.patch({ ready: true, error: null, symbol: stripExchange(chart.symbol()), interval: chart.resolution() });
+    this.patch({ ready: true, error: null, symbol: stripExchange(chart.symbol()), studySymbol: resolvedDrawingSymbol(chart), interval: chart.resolution() });
+    try { chart.onDataLoaded().subscribe(null, () => {
+      invalidateChartExportCache(chart);
+      const exact = resolvedDrawingSymbol(chart);
+      if (exact !== this.state.get().studySymbol) this.patch({ studySymbol: exact });
+    }); } catch { /* older chart builds */ }
 
     forceCountdown();
     try {
@@ -346,8 +346,9 @@ export class ChartController {
     this.drawingBridge = null;
     this.mouseDownBridge = null;
     this.studyBridge = null;
+    try { const api = this.widget?.activeChart(); if (api) unbindChartStudyReplayContext(api); } catch { /* chart teardown */ }
     this.widget = null;
-    this.patch({ ready: false });
+    this.patch({ ready: false, studySymbol: "" });
   }
 
   fail(message: string): void {
@@ -363,16 +364,30 @@ export class ChartController {
     return this.widget;
   }
 
+  /** A replay seek/backwards or mode switch invalidates all overlay painters. */
+  invalidateStudyContext(): void {
+    const api = this.activeChart();
+    if (api) invalidateChartExportCache(api);
+    this.patch({ studyEpoch: (this.state.get().studyEpoch ?? 0) + 1 });
+  }
+
   setSymbol(ticker: string): void {
     const chart = this.activeChart();
     if (!chart) return;
-    void chart.setSymbol(ticker);
+    invalidateChartExportCache(chart);
+    markTfSwitch();
+    this.patch({ studySymbol: "" });
+    const restoreExact = () => {
+      if (chart === this.activeChart()) this.patch({ studySymbol: resolvedDrawingSymbol(chart) });
+    };
+    void Promise.resolve(chart.setSymbol(ticker)).then(restoreExact,restoreExact);
   }
 
   setInterval(interval: Interval): void {
     markTfSwitch();
-    invalidateChartExportCache();
-    void this.activeChart()?.setResolution(interval as ResolutionString, { doNotActivateChart: true });
+    const api = this.activeChart();
+    if (api) invalidateChartExportCache(api);
+    void api?.setResolution(interval as ResolutionString, { doNotActivateChart: true });
   }
 
   /**
@@ -381,7 +396,8 @@ export class ChartController {
    */
   restoreInterval(interval: Interval): void {
     markTfSwitch();
-    invalidateChartExportCache();
+    const api = this.activeChart();
+    if (api) invalidateChartExportCache(api);
     this.patch({ interval });
     void this.activeChart()?.setResolution(interval as ResolutionString, { doNotActivateChart: true });
   }
@@ -864,29 +880,12 @@ export class ChartController {
   }
 
   private resolveStudyCreateName(displayName: string): string {
-    const name = displayName.trim();
-    if (!name) return name;
-    // Custom indicators must be recreated with their metainfo id, not the
-    // friendly display name (createStudy("Dealing Ranges") fails silently).
-    if (/dealing\s*ranges/i.test(name)) return DEALING_RANGES_STUDY_ID;
-    if (/irl\s*\/\s*erl|irl\s*·\s*erl/i.test(name)) return IRL_ERL_STUDY_ID;
-    if (/^watermark$/i.test(name) || /forge\s*watermark/i.test(name)) return WATERMARK_STUDY_ID;
-    if (/forge\s*structure\s*intelligence|forge\s*si/i.test(name)) return SI_STUDY_ID;
-    if (/forge\s*sessions|sessions\s*\[luxalgo\]/i.test(name)) return SESSIONS_STUDY_ID;
-    if (/fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment|time\s*fractal\s*season/i.test(name)) return FRACTAL_TIME_STUDY_ID;
-    if (/ny\s*sweep\s*setup/i.test(name)) return SWEEP_SETUP_STUDY_ID;
-    if (/williams\s*fractals?/i.test(name)) return WILLIAMS_FRACTALS_STUDY_ID;
-    if (/zig\s*zag/i.test(name)) return ZIGZAG_STUDY_ID;
-    if (/forge\s*trading\s*assistant|forge\s*ta\b/i.test(name)) return FTA_STUDY_ID;
-    if (/forge\s*certainty/i.test(name)) return CERTAINTY_STUDY_ID;
-    if (/forge\s*replay\s*mentor|replay\s*mentor/i.test(name)) return REPLAY_MENTOR_STUDY_ID;
-    if (/ict\s*htf\s*candles/i.test(name)) return HTF_CANDLES_STUDY_ID;
-    return name;
+    return studyIdForName(displayName);
   }
 
-  private readStudyInputs(entityId: EntityId): Record<string, unknown> {
+  private readStudyInputs(entityId: EntityId): Record<string, unknown> | null {
     const chart = this.activeChart();
-    if (!chart) return {};
+    if (!chart) return null;
     try {
       const study = chart.getStudyById(entityId);
       const inputs: Record<string, unknown> = {};
@@ -897,7 +896,7 @@ export class ChartController {
       }
       return inputs;
     } catch {
-      return {};
+      return null;
     }
   }
 
@@ -906,6 +905,8 @@ export class ChartController {
     readonly name: string;
     readonly inputs: Record<string, unknown>;
     readonly forceOverlay?: boolean;
+    readonly visible?: boolean;
+    readonly styleFingerprint?: string;
   } | null {
     const chart = this.activeChart();
     if (!chart) return null;
@@ -915,9 +916,13 @@ export class ChartController {
         .find((s: { id?: string | EntityId; name?: string }) => String(s.id) === String(entityId));
       const displayName = (info?.name || "").trim();
       if (!displayName) return null;
+      const inputs = this.readStudyInputs(entityId);
+      if (!inputs) return null;
+      const api = chart.getStudyById(entityId);
       return {
-        name: this.resolveStudyCreateName(displayName),
-        inputs: this.readStudyInputs(entityId),
+        name: this.resolveStudyCreateName(displayName), inputs,
+        visible: api.isVisible(),
+        styleFingerprint: studyValueFingerprint(api.getStyleValues()),
       };
     } catch {
       return null;
@@ -929,6 +934,8 @@ export class ChartController {
     readonly name: string;
     readonly inputs: Record<string, unknown>;
     readonly forceOverlay?: boolean;
+    readonly visible?: boolean;
+    readonly styleFingerprint?: string;
   }> {
     const chart = this.activeChart();
     if (!chart) return [];
@@ -937,15 +944,15 @@ export class ChartController {
         readonly name: string;
         readonly inputs: Record<string, unknown>;
         readonly forceOverlay?: boolean;
+        readonly visible?: boolean;
+        readonly styleFingerprint?: string;
       }> = [];
       for (const s of chart.getAllStudies()) {
         const id = (s as { id?: EntityId }).id;
         const displayName = String((s as { name?: string }).name ?? "").trim();
         if (!id || !displayName) continue;
-        out.push({
-          name: this.resolveStudyCreateName(displayName),
-          inputs: this.readStudyInputs(id),
-        });
+        const snap = this.snapshotStudy(id);
+        if (snap) out.push(snap);
       }
       return out;
     } catch {
@@ -961,6 +968,8 @@ export class ChartController {
     readonly name: string;
     readonly inputs: Record<string, unknown>;
     readonly forceOverlay?: boolean;
+    readonly visible?: boolean;
+    readonly styleFingerprint?: string;
   } | null {
     const snap = this.snapshotStudy(entityId);
     if (!snap) return null;
@@ -1077,51 +1086,31 @@ export class ChartController {
   }
 
   /** Create a study from a migrated snapshot. */
-  createStudyFromSnapshot(
+  async createStudyFromSnapshot(
     name: string,
     inputs: Record<string, unknown>,
     forceOverlay = false,
-  ): void {
+    visible?: boolean,
+    styleFingerprint?: string,
+  ): Promise<EntityId | null> {
     const chart = this.activeChart();
-    if (!chart) return;
-    if (!isDevSite() && isVipForgeIndicator(name)) return;
-    const fallback =
-      name.includes("@")
-        ? (name.split("@")[0] ?? name)
-        : /dealing\s*ranges/i.test(name)
-          ? DEALING_RANGES_STUDY_ID
-          : /irl\s*\/\s*erl|irl\s*·\s*erl/i.test(name)
-            ? IRL_ERL_STUDY_ID
-            : /^watermark$/i.test(name) || /forge\s*watermark/i.test(name)
-              ? WATERMARK_STUDY_ID
-            : /forge\s*structure\s*intelligence|forge\s*si/i.test(name)
-              ? SI_STUDY_ID
-              : /forge\s*sessions|sessions\s*\[luxalgo\]/i.test(name)
-                ? SESSIONS_STUDY_ID
-              : /fractal\s*(&|and)?\s*time|fractal\s*time\s*alignment/i.test(name)
-                ? FRACTAL_TIME_STUDY_ID
-              : /ny\s*sweep\s*setup/i.test(name)
-                ? SWEEP_SETUP_STUDY_ID
-              : /williams\s*fractals?/i.test(name)
-                ? WILLIAMS_FRACTALS_STUDY_ID
-              : /zig\s*zag/i.test(name)
-                ? ZIGZAG_STUDY_ID
-                : /forge\s*trading\s*assistant|forge\s*ta\b/i.test(name)
-                  ? FTA_STUDY_ID
-                  : /forge\s*certainty/i.test(name)
-                    ? CERTAINTY_STUDY_ID
-                    : /forge\s*replay\s*mentor|replay\s*mentor/i.test(name)
-                      ? REPLAY_MENTOR_STUDY_ID
-                      : /ict\s*htf\s*candles/i.test(name)
-                        ? HTF_CANDLES_STUDY_ID
-                        : null;
-    void chart
-      .createStudy(name, forceOverlay, false, inputs as never)
-      .catch(() => {
-        if (!fallback || fallback === name) return null;
-        return chart.createStudy(fallback, forceOverlay, false, inputs as never);
-      })
-      .catch(() => null);
+    const result = await createCatalogStudy(chart, name, undefined, inputs, forceOverlay);
+    if (!result.ok || !chart) return null;
+    try {
+      if (chart !== this.activeChart()) throw new Error("Pane changed");
+      const api = chart.getStudyById(result.id);
+      if (visible !== undefined) api.setVisible(visible);
+      const actual = Object.fromEntries(api.getInputValues().map(item=>[String(item.id),(item as {value?:unknown}).value]));
+      if (Object.entries(inputs).some(([key,value])=>studyValueFingerprint(actual[key])!==studyValueFingerprint(value))) throw new Error("Study input mismatch");
+      // Native library exposes no generic setStyleValues. Do not silently
+      // migrate a customized style into defaults; preserve source if mismatch.
+      if (styleFingerprint !== undefined && styleFingerprint !== studyValueFingerprint(api.getStyleValues())) throw new Error("Study style mismatch");
+      if (visible !== undefined && visible !== api.isVisible()) throw new Error("Study visibility mismatch");
+      return result.id;
+    } catch {
+      try { chart.removeEntity(result.id,{disableUndo:true}); } catch { /* old pane gone */ }
+      return null;
+    }
   }
 
   /** Open the library Object Tree (layers) for drawings / studies. */
@@ -1162,27 +1151,7 @@ export class ChartController {
    * Tries studyId first, then optional display-name fallback.
    */
   async addIndicator(studyId: string, displayName?: string): Promise<boolean> {
-    const chart = this.activeChart();
-    if (!chart) return false;
-    if (!isDevSite() && (isVipForgeIndicator(studyId) || (displayName != null && isVipForgeIndicator(displayName)))) {
-      return false;
-    }
-    const tryCreate = async (name: string) => {
-      try {
-        const id = await chart.createStudy(name, false, false);
-        return id != null;
-      } catch {
-        return false;
-      }
-    };
-    if (await tryCreate(studyId)) return true;
-    if (displayName && displayName !== studyId && (await tryCreate(displayName))) return true;
-    // Custom studies sometimes accept the bare prefix before @.
-    if (studyId.includes("@")) {
-      const bare = studyId.split("@")[0]!;
-      if (await tryCreate(bare)) return true;
-    }
-    return false;
+    return (await createCatalogStudy(this.activeChart(), studyId, displayName)).ok;
   }
 
   /** Open the compare / add-symbol dialog on the active chart. */

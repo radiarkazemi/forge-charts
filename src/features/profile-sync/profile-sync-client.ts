@@ -280,7 +280,7 @@ async function pushRemote(
       const typed = key as keyof typeof keys;
       if (local.keys[typed] !== undefined) keys[typed] = local.keys[typed];
     }
-    keys["forge.tv.charts"] = mergeNamedLayouts(local.keys["forge.tv.charts"], remote["forge.tv.charts"], dirty);
+    keys["forge.tv.charts"] = mergeNamedLayouts(local.keys["forge.tv.charts"], remote["forge.tv.charts"], dirty, true);
     keys["forge.tv.studyTemplates"] = mergeNamedStudyTemplates(local.keys["forge.tv.studyTemplates"], remote["forge.tv.studyTemplates"], dirty);
     keys["forge.tv.chartTemplates"] = mergeNamedChartTemplates(local.keys["forge.tv.chartTemplates"], remote["forge.tv.chartTemplates"], dirty);
     const l = local.keys["forge.settings.v1"] as Record<string, unknown> | undefined;

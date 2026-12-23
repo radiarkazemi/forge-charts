@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches the Indicators “Dealing Ranges” study and paints multi-TF
  * Orca dealing ranges with ICT halves (0–0.5 green · 0.5–1 red · EQ mid).
@@ -82,8 +83,8 @@ const FRAME_TTL_MS = 60_000;
 /** Chart-timeframe history for the last three results; the chart itself keeps about 1,200 candles. */
 const SIGNAL_HISTORY_BARS = 5_000;
 
-const frameCache = new Map<string, { at: number; bars: OrcaBar[] }>();
-const frameInflight = new Map<string, Promise<OrcaBar[]>>();
+const frameCaches = new WeakMap<TradingViewDatafeed, { cache: Map<string,{ at:number;bars:OrcaBar[] }>; inflight: Map<string,Promise<OrcaBar[]>> }>();
+
 
 /** ITF / HTF candles from the datafeed; the chart only holds the execution timeframe. */
 function loadFrameBars(
@@ -92,7 +93,12 @@ function loadFrameBars(
   frame: FractalFrame,
   count = frame.sec >= 86_400 ? 200 : 500,
 ): Promise<OrcaBar[]> {
-  const key = `${symbol}|${frame.resolution}|${count}`;
+  const scope = frameCaches.get(datafeed) ?? {cache:new Map(),inflight:new Map()};
+  frameCaches.set(datafeed,scope);
+  const frameCache = scope.cache, frameInflight = scope.inflight;
+  const replayContext = () => datafeed.getReplayStudyContext().key;
+  const replay = replayContext();
+  const key = `${symbol}|${frame.resolution}|${count}|${replay}`;
   const hit = frameCache.get(key);
   const ttl = count > 1_000 ? 5 * FRAME_TTL_MS : FRAME_TTL_MS;
   if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.bars);
@@ -101,11 +107,15 @@ function loadFrameBars(
   const job = datafeed
     .fetchStudyHistory(symbol, frame.resolution, count)
     .then((rows) => {
+      if (replayContext() !== replay) return [];
       const bars = rows.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
-      if (bars.length) frameCache.set(key, { at: Date.now(), bars });
+      if (bars.length) {
+        frameCache.set(key, { at: Date.now(), bars });
+        if (frameCache.size > 64) frameCache.delete(frameCache.keys().next().value!);
+      }
       return bars.length ? bars : (hit?.bars ?? []);
     })
-    .catch(() => hit?.bars ?? [])
+    .catch(() => replayContext() === replay ? hit?.bars ?? [] : [])
     .finally(() => frameInflight.delete(key));
   frameInflight.set(key, job);
   return job;
@@ -206,7 +216,7 @@ function useRangeStudy(
   spec: RangeStudySpec,
   publishProfile = false,
 ): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const { datafeed } = useServices();
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
@@ -219,8 +229,8 @@ function useRangeStudy(
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -238,7 +248,7 @@ function useRangeStudy(
       mutePaintEvents();
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -470,7 +480,7 @@ function useRangeStudy(
         const itf = frames ? timelineOf(itfBars, frames.itf) : null;
         const htf = frames ? timelineOf(htfBars, frames.htf) : null;
         const timeCmds = timeOn ? goldTimeDrawCmds(bars, chartSec) : [];
-        const signals = signalsOn
+        const signals = signalsOn && itf && htf
           ? detectGoldSignals(historyOn ? mergeBars(olderBars, bars) : bars, String(interval), { chartSec, itf, htf })
           : [];
         const signalCmds = signalsOn ? signalDrawCmds(signals, historyOn) : [];
@@ -599,7 +609,7 @@ function useRangeStudy(
           mutePaintEvents();
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -614,7 +624,7 @@ function useRangeStudy(
         mutePaintEvents();
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -731,7 +741,9 @@ function useRangeStudy(
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -749,5 +761,5 @@ function useRangeStudy(
       lastFpRef.current = "";
       if (spec.structure && publishProfile) clearGoldHud();
     };
-  }, [chart, ready, symbol, interval, spec, publishProfile, datafeed]);
+  }, [chart, ready, symbol, studyEpoch, interval, spec, publishProfile, datafeed]);
 }

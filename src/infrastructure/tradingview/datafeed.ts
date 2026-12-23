@@ -1,3 +1,4 @@
+import { replaySymbolKey, replayClosedAt } from "./replay-context";
 import { normalizeTicker, parseInterval, intervalSeconds, isMarketSessionOpen, SYMBOL_TYPE_LABELS, type Bar, type SymbolInfo } from "@/domain";
 import { createStore, type MarketDataService, type Store, type SymbolRepository, type Unsubscribe } from "@/application";
 import { EXCHANGE_PRIORITY } from "@/infrastructure/symbols/static-symbol-repository";
@@ -319,6 +320,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
   /** Enable Bar Replay truncation (mute live, filter getBars). */
   beginReplay(opts?: { ticker?: string; resolution?: string }): void {
+    this.replayEpoch++;
     this.replayActive = true;
     this.replayCutoffSec = null;
     this.replayClockSec = null;
@@ -326,7 +328,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     this.replayBufferResolution = null;
     this.replaySeries.clear();
     this.replayAwaitResolution = null;
-    this.replayPushTicker = opts?.ticker ? normalizeTicker(stripExchange(opts.ticker)) : null;
+    this.replayPushTicker = replaySymbolKey(opts?.ticker) || null;
     this.replayPushResolution = opts?.resolution
       ? normalizeReplayResolution(opts.resolution)
       : null;
@@ -342,7 +344,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
   /** Narrow which pane subscriptions receive forming/stepped replay ticks. */
   setReplayPushTarget(ticker: string | null, resolution: string | null): void {
-    this.replayPushTicker = ticker ? normalizeTicker(stripExchange(ticker)) : null;
+    const symbol=replaySymbolKey(ticker)||null;
+    if(this.replayPushTicker!==symbol){this.replaySeries.clear();this.replayBuffer=null;this.replayBufferResolution=null;this.replayEpoch++;}
+    this.replayPushTicker = symbol;
     this.replayPushResolution = resolution ? normalizeReplayResolution(resolution) : null;
   }
 
@@ -370,7 +374,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         ? String(resolution).trim()
         : this.replayBufferResolution;
     if (this.replayBuffer && this.replayBufferResolution) {
-      this.replaySeries.set(normalizeReplayResolution(this.replayBufferResolution), this.replayBuffer);
+      if(this.replayPushTicker)this.replaySeries.set(this.replayPushTicker+"|"+normalizeReplayResolution(this.replayBufferResolution), this.replayBuffer);
     }
     this.replayEpoch += 1;
     this.releaseReplayBufferWait();
@@ -382,7 +386,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
    * for its own series.
    */
   setReplaySeries(resolution: string, bars: readonly Bar[]): void {
-    const key = normalizeReplayResolution(resolution);
+    const key = this.replayPushTicker && normalizeReplayResolution(resolution) ? this.replayPushTicker+"|"+normalizeReplayResolution(resolution) : "";
     if (!key) return;
     if (bars.length === 0) {
       this.replaySeries.delete(key);
@@ -435,6 +439,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     return this.replayCutoffSec;
   }
 
+  getReplayStudyContext(): {active:boolean; closeAt:number|null; now:number|null; key:string} {
+    const closeAt=this.replayActive&&this.replayCutoffSec!=null&&this.replayBufferResolution
+      ? replayClosedAt(this.replayCutoffSec,this.replayBufferResolution):null;
+    return {active:this.replayActive,closeAt,now:closeAt==null?null:Math.max(closeAt,this.replayClockSec??closeAt),
+      key:JSON.stringify([this.replayActive,this.replayPushTicker,this.replayCutoffSec,this.replayBufferResolution,this.replayEpoch])};
+  }
+
   isReplayActive(): boolean {
     return this.replayActive;
   }
@@ -454,33 +465,21 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         : null;
     const tvBar = toTvBar(bar, wantRes ? barStep(wantRes) : 300);
     const wantTicker = this.replayPushTicker;
-    let delivered = 0;
+    if (!wantTicker) return;
     for (const sub of this.barSubs.values()) {
-      if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
+      if (sub.ticker !== wantTicker) continue;
       if (wantRes && normalizeReplayResolution(sub.resolution) !== wantRes) continue;
       try {
         sub.onTick(tvBar);
-        delivered += 1;
       } catch {
         /* ignore */
       }
     }
-    // Resolution pin mismatch (e.g. "30S" vs "30s") used to drop every tick —
-    // fall back to same-ticker subscribers so 30S forming bars are not cut off.
-    // A bar aimed at another pane must not fall through onto the driver.
-    if (delivered === 0 && wantRes && !pinned) {
-      for (const sub of this.barSubs.values()) {
-        if (wantTicker && normalizeTicker(stripExchange(sub.ticker)) !== wantTicker) continue;
-        try {
-          sub.onTick(tvBar);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+
   }
 
   endReplay(): void {
+    this.replayEpoch++;
     this.replayActive = false;
     this.replayCutoffSec = null;
     this.replayClockSec = null;
@@ -513,19 +512,14 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     beforeSec: number,
   ): Promise<readonly Bar[]> {
     // Keep EX:TICKER so broker-specific TV books (CAPITALCOM vs OANDA) are used.
-    const exchange = parseExchangePrefix(ticker);
-    const symbol =
-      this.symbols.findByTicker(ticker, exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
-    if (!symbol) return [];
+    const exact=replaySymbolKey(ticker);
+    if(!exact)return [];
+    const exchange=parseExchangePrefix(exact);
+    const symbol=this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)),exchange) ?? this.symbols.findByTicker(normalizeTicker(stripExchange(exact)),exchange);
+    if(!symbol||replaySymbolKey(symbol.exchange+":"+symbol.ticker)!==exact)return [];
     const to = Number.isFinite(beforeSec) && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60;
-    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
-      from: 0,
-      to,
-      countBack,
-    });
-    return bars;
+    const result = await this.marketData.fetchHistory(symbol, resolution, {from:0,to,countBack});
+    return result.isSynthetic ? [] : result.bars;
   }
 
   /** `countBack` bars before `beforeSec` (newest when omitted) for a study; never touches replay state. */
@@ -536,17 +530,23 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     beforeSec?: number,
   ): Promise<readonly Bar[]> {
     const exchange = parseExchangePrefix(ticker);
-    const symbol =
-      this.symbols.findByTicker(ticker, exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange) ??
-      this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)));
-    if (!symbol) return [];
-    const { bars } = await this.marketData.fetchHistory(symbol, resolution, {
-      from: 0,
-      to: beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60,
-      countBack,
-    });
-    return bars;
+    if (!exchange) return []; // external indicator history never guesses a broker
+    const symbol = this.symbols.findByTicker(normalizeTicker(stripExchange(ticker)), exchange);
+    if (!symbol || symbol.exchange.toUpperCase() !== exchange.toUpperCase()) return [];
+    const replay = this.replayActive;
+    const cutoff = this.replayCutoffSec;
+    const driver = this.replayBufferResolution;
+    if (replay && (cutoff == null || !driver)) return [];
+    const replayKey=this.getReplayStudyContext().key;
+    const closeAt = replay ? replayClosedAt(cutoff!,driver!) : Number.POSITIVE_INFINITY;
+    const requestedTo = beforeSec && beforeSec > 0 ? Math.floor(beforeSec) : Math.floor(Date.now() / 1000) + 60;
+    const to = Math.min(requestedTo, closeAt);
+    const result = await this.marketData.fetchHistory(symbol, resolution, { from: 0, to, countBack });
+    // Do not let a late response from live or another replay cursor enter a
+    // current computation. Higher-TF bars must already be fully closed.
+    if (this.replayActive !== replay || this.replayCutoffSec !== cutoff || this.replayBufferResolution !== driver || this.getReplayStudyContext().key!==replayKey ||
+        result.isSynthetic) return [];
+    return result.bars.filter(bar => bar.time < to && (!replay || replayClosedAt(bar.time,resolution) <= closeAt));
   }
 
   onReady(callback: OnReadyCallback): void {
@@ -623,7 +623,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     ) {
       return null;
     }
-    const bars = this.replaySeries.get(key);
+    const bars = this.replaySeries.get(this.replayPushTicker+"|"+key);
     return bars && bars.length > 0 ? bars : null;
   }
 
@@ -638,7 +638,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
     const liveCutoff = this.replayCutoffSec;
     const end = liveCutoff != null && Number.isFinite(liveCutoff) ? liveCutoff : Number.POSITIVE_INFINITY;
     const countBack = Math.max(periodParams.countBack || 300, 1);
-    const upToCutoff = bars.filter((b) => Number(b.time) <= end);
+    const closedUntil=this.getReplayStudyContext().closeAt;
+    const upToCutoff = bars.filter(b=>closedUntil!=null && replayClosedAt(b.time,resolution)<=closedUntil);
 
     let slice: Bar[];
     if (periodParams.firstDataRequest || periodParams.from > end) {
@@ -681,6 +682,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const symbol = this.requireSymbol(symbolInfo);
       const cutoff = this.replayCutoffSec;
       const cutoffOn = cutoff != null && Number.isFinite(cutoff);
+      const replayContext=this.getReplayStudyContext();
+      const sameReplayVenue=!!this.replayPushTicker && replaySymbolKey(symbol.exchange+":"+symbol.ticker)===this.replayPushTicker;
+      if(this.replayActive&&!cutoffOn){onResult([],{noData:false});return;}
 
       // Prefer the prefetched replay buffer — providers often only return the
       // latest window, so re-fetching with to=pastCutoff yields empty history.
@@ -688,7 +692,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       // here avoids a second history load that leaves the chart spinning or
       // jumps the replay back to the start.
       if (
-        this.replayActive &&
+        this.replayActive && sameReplayVenue &&
         this.replayBufferResolution &&
         !this.replayBufferMatches(String(resolution))
       ) {
@@ -702,7 +706,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           await this.waitForReplayBuffer(String(resolution));
         }
       }
-      if (this.replayActive && this.replayBufferMatches(String(resolution)) && this.replayBuffer) {
+      if (this.replayActive && sameReplayVenue && replaySymbolKey(symbol.exchange+":"+symbol.ticker)===this.replayPushTicker && this.replayBufferMatches(String(resolution)) && this.replayBuffer) {
         if (this.replyFromReplayBars(symbol, String(resolution), periodParams, this.replayBuffer, onResult)) {
           return;
         }
@@ -718,7 +722,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
       const monthBars = monthSeriesBars(stepNow);
       const multiMonth = monthBars > 0;
       const monthKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
-      if (multiMonth) {
+      if (multiMonth && !this.replayActive) {
         markTfSwitch(8_000);
         const ready = this.monthPage.get(monthKey);
         if (ready?.length) {
@@ -735,12 +739,13 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         countBack = monthBars;
       }
       if (cutoffOn) {
-        if (from > cutoff!) {
-          to = cutoff! + 1;
+        const replayTo=replayContext.closeAt??cutoff!;
+        if (from > replayTo) {
+          to = replayTo;
           from = 0;
           countBack = Math.max(countBack || 300, 500);
         } else {
-          to = Math.min(to, cutoff! + 1);
+          to = Math.min(to, replayTo);
         }
       }
       if (multiMonth) {
@@ -763,7 +768,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         return run.then((bars) => ({ bars, providerId: "month-page", isSynthetic: false }));
       };
       const { bars, providerId, isSynthetic } = await retryHistory(() =>
-        multiMonth
+        multiMonth && !this.replayActive
           ? loadMonth()
           : this.fetchCovering(
               symbol,
@@ -781,7 +786,8 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         this.source.set({ ticker: symbol.ticker, providerId, isSynthetic });
       }
 
-      let filtered = cutoffOn ? bars.filter((b) => Number(b.time) <= cutoff!) : bars;
+      if(this.getReplayStudyContext().key!==replayContext.key){onResult([],{noData:false});return;}
+      let filtered = cutoffOn ? bars.filter(b=>replayClosedAt(b.time,String(resolution)) <= (replayContext.closeAt??cutoff!)) : bars;
       if (filtered.length === 0 && periodParams.firstDataRequest && !cutoffOn && !multiMonth) {
         // The library often asks for "now" while the book is closed. An empty
         // reply with noData stops the chart. One older page still has Friday.
@@ -819,7 +825,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
         const kept = ready.filter((bar) => bar.time <= wall);
         painted = kept.length > 0 ? kept : [{ ...ready[ready.length - 1]!, time: wall }];
       }
-      if (painted.length > 0) {
+      if (painted.length > 0 && !this.replayActive) {
         const tail = painted[painted.length - 1]!;
         const tailKey = `${symbol.exchange}:${symbol.ticker}|${resolution}`;
         // The first page is the series the chart actually shows. A live tick
@@ -831,9 +837,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
           this.seriesHead.set(tailKey, tail);
         }
       }
-      this.noteBrokerBook(`${symbol.exchange}:${symbol.ticker}|${resolution}`, painted);
+      if(!this.replayActive)this.noteBrokerBook(`${symbol.exchange}:${symbol.ticker}|${resolution}`, painted);
       const tvBars = toTvBars(painted, step);
-      if (multiMonth) {
+      if (multiMonth && !this.replayActive) {
         this.monthPage.set(monthKey, painted);
         const tail = painted[painted.length - 1]!;
         this.seriesTail.set(monthKey, tail.time);
@@ -923,7 +929,7 @@ export class TradingViewDatafeed implements IBasicDataFeed {
 
     // Keep every pane’s callback so multipane layouts don’t steal replay ticks.
     this.barSubs.set(listenerGuid, {
-      ticker: symbol.ticker,
+      ticker: replaySymbolKey(symbol.exchange+":"+symbol.ticker),
       resolution: resKey,
       onTick,
     });
@@ -1389,8 +1395,9 @@ export class TradingViewDatafeed implements IBasicDataFeed {
   private requireSymbol(symbolInfo: LibrarySymbolInfo): SymbolInfo {
     const ticker = normalizeTicker(stripExchange(symbolInfo.ticker ?? symbolInfo.name));
     const exchange = symbolInfo.exchange || parseExchangePrefix(symbolInfo.ticker ?? symbolInfo.name);
-    const symbol =
-      (exchange ? this.symbols.findByTicker(ticker, exchange) : undefined) ?? this.symbols.findByTicker(ticker);
+    const exact = exchange ? this.symbols.findByTicker(ticker,exchange) : undefined;
+    if(this.replayActive&&(!exact||!exchange))throw new Error(`Exact replay symbol unavailable: ${ticker}`);
+    const symbol=exact??this.symbols.findByTicker(ticker);
     if (!symbol) throw new Error(`Unknown symbol: ${ticker}`);
     return symbol;
   }

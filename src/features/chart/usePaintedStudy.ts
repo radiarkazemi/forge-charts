@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Shared paint loop for overlay studies that draw shapes from exported OHLC.
  */
@@ -40,7 +41,7 @@ export function usePaintedStudy<TInputs>(
   chart: ChartController | null,
   spec: PaintedStudySpec<TInputs>,
 ): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -54,8 +55,8 @@ export function usePaintedStudy<TInputs>(
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -73,7 +74,7 @@ export function usePaintedStudy<TInputs>(
       mutePaintEvents();
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -133,7 +134,7 @@ export function usePaintedStudy<TInputs>(
           mutePaintEvents();
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -147,7 +148,7 @@ export function usePaintedStudy<TInputs>(
         mutePaintEvents();
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -219,6 +220,14 @@ export function usePaintedStudy<TInputs>(
         }
         return;
       }
+      const first = findStudyIds()[0];
+      try {
+        if (!first || !studyIsVisible(widget.activeChart()?.getStudyById(first))) {
+          if (entityIdsRef.current.length) { genRef.current += 1; clearDrawings(); }
+          lastKeyRef.current = ""; lastFpRef.current = "";
+          return;
+        }
+      } catch { clearDrawings(); lastKeyRef.current = ""; lastFpRef.current = ""; return; }
       if (lastKeyRef.current === "") void repaint();
     }, STUDY_PRESENCE_POLL_MS);
     const livePoll = window.setInterval(() => {
@@ -243,7 +252,9 @@ export function usePaintedStudy<TInputs>(
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -266,5 +277,5 @@ export function usePaintedStudy<TInputs>(
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

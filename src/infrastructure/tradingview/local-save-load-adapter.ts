@@ -1,3 +1,5 @@
+import { productRestoreWithoutVip, preserveVipStudies, containsVipStudy, siteChartAutosaveKey } from "@/features/chart/indicator-study-actions";
+import { isDevSite } from "@/dev-site";
 import type { KeyValueStorage } from "@/application";
 import { markProfileFieldDirty } from "@/application/profile-dirty";
 import type {
@@ -457,7 +459,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     const list = this.charts();
     const found = list.find((chart) => String(chart.id) === String(current.id));
     if (found?.content && found.content !== "{}" && found.content !== "null" && found.name === current.name) return;
-    const autosave = libraryChartState(this.storage.get<unknown>("forge.tv.autosave.v3", undefined));
+    const autosave = libraryChartState(this.storage.get<unknown>(siteChartAutosaveKey(isDevSite()), undefined));
     if (!autosave) return;
     let content = "";
     try {
@@ -578,10 +580,24 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       if (!placeholder) this.storage.set(CURRENT_LAYOUT_KEY, { id, name });
       return id;
     }
+    let protectedContent = content;
+    if (!isDevSite() && existing?.content) {
+      const prior=libraryChartState(existing.content);
+      if (prior && containsVipStudy(prior)) {
+        const next=libraryChartState(content);
+        const merged=next && preserveVipStudies(prior,next);
+        if(!merged) {
+          if(!explicit) return existing.id ?? id;
+          throw new Error("Cannot safely save this changed layout in Product. Save a copy or edit it in Development.");
+        }
+        protectedContent=JSON.stringify(merged);
+      }
+    }
     const carried = existing as (ChartData & { forgeLayout?: unknown }) | undefined;
     const incoming = chartData as ChartData & { forgeLayout?: unknown };
     const record: ChartData & { forgeLayout?: unknown } = {
       ...chartData,
+      content: protectedContent,
       id,
       name,
       timestamp: Math.round(Date.now() / 1000),
@@ -606,17 +622,18 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     const chart = this.charts().find((c) => String(c.id) === String(chartId));
     if (!chart) throw new Error(`Chart ${chartId} not found`);
     const state = libraryChartState(chart.content);
-    const raw = state ? JSON.stringify(state) : chart.content;
+    const raw = state ? JSON.stringify(productRestoreWithoutVip(state,isDevSite()).value) : chart.content;
     return packLibrarySessionJson(raw);
   }
 
   /* ── study templates ───────────────────────────────────────────────── */
 
   async getAllStudyTemplates(): Promise<StudyTemplateMetaInfo[]> {
-    return this.studyTemplates().map(({ name }) => ({ name }));
+    return this.studyTemplates().filter(t=>isDevSite() || !containsVipStudy(t.content)).map(({ name }) => ({ name }));
   }
 
   async removeStudyTemplate({ name }: StudyTemplateMetaInfo): Promise<void> {
+    if (!isDevSite() && containsVipStudy(this.studyTemplates().find(t=>t.name===name)?.content)) throw new Error("This study template requires the development chart.");
     this.storage.set(
       KEYS.studyTemplates,
       this.studyTemplates().filter((t) => t.name !== name),
@@ -628,6 +645,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   async saveStudyTemplate(template: StudyTemplateData): Promise<void> {
     const content = typeof template.content === "string" ? template.content.trim() : "";
     if (!content || content === "{}" || content === "null") return;
+    if (!isDevSite() && (containsVipStudy(content) || containsVipStudy(this.studyTemplates().find(t=>t.name===template.name)?.content))) throw new Error("This study template requires the development chart.");
     this.storage.set(KEYS.studyTemplates, [...this.studyTemplates().filter((t) => t.name !== template.name), template]);
     markProfileFieldDirty(this.storage, "studyTemplate:" + template.name);
     this.onChange?.();
@@ -636,6 +654,10 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   async getStudyTemplateContent({ name }: StudyTemplateMetaInfo): Promise<string> {
     const template = this.studyTemplates().find((t) => t.name === name);
     if (!template) throw new Error(`Study template "${name}" not found`);
+    if (!isDevSite()) {
+      const parsed = JSON.parse(template.content);
+      if (productRestoreWithoutVip(parsed,false).removed) throw new Error("This study template requires the development chart.");
+    }
     return template.content;
   }
 

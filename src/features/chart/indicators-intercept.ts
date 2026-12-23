@@ -9,6 +9,7 @@
 
 import type { IChartingLibraryWidget } from "@/infrastructure/tradingview";
 import { isDevSite } from "@/dev-site";
+import { createCatalogStudy } from "./indicator-study-actions";
 import { indicatorsForThisSite, type ForgeIndicatorEntry } from "./forge-indicators-catalog";
 
 const ROOT_ID = "forge-indicators-overlay";
@@ -45,11 +46,12 @@ function isIndicatorsAction(id: string): boolean {
   return t.includes("insertindicator") || t === "indicators" || t === "openindicators";
 }
 
-function isIndicatorsControl(el: Element | null): boolean {
+export function isIndicatorsControl(el: Element | null): boolean {
   if (!el) return false;
   let node: Element | null = el;
   for (let i = 0; i < 8 && node; i += 1) {
-    if (!(node instanceof HTMLElement)) {
+    const HTMLElementCtor: typeof HTMLElement | undefined = node.ownerDocument.defaultView?.HTMLElement;
+    if (!HTMLElementCtor || !(node instanceof HTMLElementCtor)) {
       node = node.parentElement;
       continue;
     }
@@ -94,7 +96,7 @@ function removeNativeDialogs(doc: Document): void {
   );
   for (const el of candidates) {
     if (el.id === ROOT_ID || el.closest(`#${ROOT_ID}`)) continue;
-    if (!looksLikeNativeIndicatorsDialog(el) && !/SCRIPT NAME/i.test(el.textContent || "")) {
+    if (!looksLikeNativeIndicatorsDialog(el)) {
       // Still remove outer shells that wrap an indicators dialog child.
       if (!el.querySelector?.('[data-name="indicators-dialog"]')) continue;
     }
@@ -388,7 +390,7 @@ function paintList(listEl: HTMLElement, nav: NavId, q: string): void {
   }
   if (
     builtin.length &&
-    (nav === "technicals" || nav === "top" || nav === "trending" || nav === "editorsPicks" || q.trim())
+    (nav === "favorites" || nav === "technicals" || nav === "top" || nav === "trending" || nav === "editorsPicks" || q.trim())
   ) {
     parts.push(`<div class="fi-sec">TECHNICALS</div>`);
     parts.push(builtin.map((e) => rowHtml(e, q)).join(""));
@@ -396,27 +398,27 @@ function paintList(listEl: HTMLElement, nav: NavId, q: string): void {
   listEl.innerHTML = parts.length ? parts.join("") : `<div class="fi-empty">No indicators found</div>`;
 }
 
-async function addStudy(widget: IChartingLibraryWidget, studyId: string, name: string): Promise<void> {
-  try {
-    const chart = widget.activeChart();
-    const overlay = /@tv-basicstudies-1$/i.test(studyId);
-    const tryCreate = async (id: string) => {
-      try {
-        const entity = await chart.createStudy(id, overlay, false);
-        return entity != null;
-      } catch {
-        return false;
-      }
-    };
-    if (await tryCreate(studyId)) return;
-    if (name !== studyId && (await tryCreate(name))) return;
-    if (studyId.includes("@")) {
-      const bare = studyId.split("@")[0]!;
-      await tryCreate(bare);
-    }
-  } catch {
-    /* chart not ready */
+async function addStudyFromRow(doc: Document, root: HTMLElement, widget: IChartingLibraryWidget, row: HTMLElement): Promise<void> {
+  const name = row.dataset.studyId;
+  if (!name || row.dataset.loading) return;
+  row.dataset.loading = "1";
+  row.setAttribute("aria-busy","true");
+  let result;
+  try { result = await createCatalogStudy(widget.activeChart(), name, row.dataset.studyName); }
+  catch { result = {ok:false as const,message:"Chart not ready. Try again."}; }
+  if (!root.isConnected || doc.getElementById(ROOT_ID) !== root) return;
+  delete row.dataset.loading;
+  row.removeAttribute("aria-busy");
+  if (result.ok) { closeOverlay(doc); return; }
+  let feedback = root.querySelector<HTMLElement>(".fi-feedback");
+  if (!feedback) {
+    feedback = doc.createElement("div");
+    feedback.className = "fi-feedback";
+    feedback.setAttribute("role","alert");
+    feedback.style.cssText="padding:8px 14px;color:#e67e22;font-size:13px;";
+    root.querySelector(".fi-head")?.after(feedback);
   }
+  feedback.textContent = result.message;
 }
 
 function closeOverlay(doc: Document): void {
@@ -574,8 +576,7 @@ function openOverlay(doc: Document, widget: IChartingLibraryWidget): void {
     }
     const row = t.closest(".fi-row") as HTMLElement | null;
     if (row?.dataset.studyId) {
-      void addStudy(widget, row.dataset.studyId, row.dataset.studyName || row.dataset.studyId);
-      closeOverlay(doc);
+      void addStudyFromRow(doc, root, widget, row);
     }
   };
 
@@ -640,8 +641,7 @@ function openDesktopOverlay(doc: Document, widget: IChartingLibraryWidget, root:
     }
     const row = t.closest(".fi-row") as HTMLElement | null;
     if (row?.dataset.studyId) {
-      void addStudy(widget, row.dataset.studyId, row.dataset.studyName || row.dataset.studyId);
-      closeOverlay(doc);
+      void addStudyFromRow(doc, root, widget, row);
       return;
     }
     if (t.classList.contains("fi-full")) {
@@ -664,22 +664,22 @@ function openDesktopOverlay(doc: Document, widget: IChartingLibraryWidget, root:
 }
 
 type ExecFn = (id: string, ...rest: unknown[]) => unknown;
-const patched = new WeakSet<object>();
+type Patched = { original: ExecFn; wrapper: ExecFn };
 
-function patchExecuteAction(chart: object, widget: IChartingLibraryWidget, getDoc: () => Document | null): void {
+function patchExecuteAction(chart: object, widget: IChartingLibraryWidget, getDoc: () => Document | null, patched: Map<object,Patched>): void {
   if (patched.has(chart)) return;
   const rec = chart as { executeActionById?: ExecFn };
   if (typeof rec.executeActionById !== "function") return;
-  const original = rec.executeActionById.bind(chart);
-  rec.executeActionById = ((id: string, ...rest: unknown[]) => {
+  const original = rec.executeActionById;
+  const wrapper: ExecFn = function(this: unknown, id: string, ...rest: unknown[]) {
     if (isIndicatorsAction(String(id)) && forgeReplaceAllowed()) {
       const doc = getDoc();
-      if (doc) openOverlay(doc, widget);
-      return undefined;
+      if (doc) { openOverlay(doc, widget); return undefined; }
     }
-    return original(id, ...rest);
-  }) as ExecFn;
-  patched.add(chart);
+    return original.apply(this ?? chart, [id,...rest]);
+  };
+  rec.executeActionById = wrapper;
+  patched.set(chart,{original,wrapper});
 }
 
 /**
@@ -690,6 +690,7 @@ export function mountIndicatorsIntercept(widget: IChartingLibraryWidget): () => 
   let mo: MutationObserver | null = null;
   let poll = 0;
   let attachedDoc: Document | null = null;
+  const patched = new Map<object,Patched>();
 
   const getDoc = () => {
     try {
@@ -706,7 +707,7 @@ export function mountIndicatorsIntercept(widget: IChartingLibraryWidget): () => 
       doc.querySelectorAll<HTMLElement>(
         '[data-name="indicators-dialog"], [data-dialog-name*="Indicator"], [role="dialog"], [class*="tv-dialog"]',
       ),
-    ).some((el) => looksLikeNativeIndicatorsDialog(el) || /SCRIPT NAME/i.test(el.textContent || ""));
+    ).some(looksLikeNativeIndicatorsDialog);
     if (!hit) return;
     openOverlay(doc, widget);
   };
@@ -735,6 +736,7 @@ export function mountIndicatorsIntercept(widget: IChartingLibraryWidget): () => 
       attachedDoc.removeEventListener("pointerdown", onPointer, true);
       attachedDoc.removeEventListener("mousedown", onPointer, true);
       mo?.disconnect();
+      closeOverlay(attachedDoc);
     }
     attachedDoc = doc;
     doc.addEventListener("click", onPointer, true);
@@ -748,12 +750,12 @@ export function mountIndicatorsIntercept(widget: IChartingLibraryWidget): () => 
     if (disposed) return;
     try {
       const chart = widget.activeChart?.() as object | null;
-      if (chart) patchExecuteAction(chart, widget, getDoc);
+      if (chart) patchExecuteAction(chart, widget, getDoc, patched);
     } catch {
       /* ignore */
     }
     try {
-      patchExecuteAction(widget as unknown as object, widget, getDoc);
+      patchExecuteAction(widget as unknown as object, widget, getDoc, patched);
     } catch {
       /* ignore */
     }
@@ -762,12 +764,18 @@ export function mountIndicatorsIntercept(widget: IChartingLibraryWidget): () => 
   };
 
   tick();
-  for (const d of [100, 400, 1000, 2500, 5000]) window.setTimeout(tick, d);
+  const kickoffs = [100, 400, 1000, 2500, 5000].map(d=>window.setTimeout(tick,d));
   poll = window.setInterval(tick, 5000);
 
   return () => {
     disposed = true;
     window.clearInterval(poll);
+    for (const timer of kickoffs) window.clearTimeout(timer);
+    for (const [object,entry] of patched) {
+      const api = object as {executeActionById?: ExecFn};
+      try { if (api.executeActionById === entry.wrapper) api.executeActionById = entry.original; } catch { /* widget gone */ }
+    }
+    patched.clear();
     if (attachedDoc) {
       attachedDoc.removeEventListener("click", onPointer, true);
       attachedDoc.removeEventListener("pointerdown", onPointer, true);

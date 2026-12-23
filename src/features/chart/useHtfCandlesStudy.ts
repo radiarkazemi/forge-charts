@@ -1,3 +1,5 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
+import { brokerIntradayOpenHour } from "@/infrastructure/market-data/broker-session";
 /**
  * Watches Indicators “ICT HTF Candles” and paints Fadi-style side HTF candles.
  */
@@ -63,7 +65,7 @@ function intervalToSeconds(interval: string): number {
 }
 
 export function useHtfCandlesStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -75,8 +77,8 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -91,7 +93,7 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
       entityIdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -168,6 +170,11 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
           showInterval: bool("candleTime", false),
           showGroupBackdrop: bool("showGroupBackdrop", HTF_CANDLES_DEFAULTS.showGroupBackdrop),
           dailyOpenMode,
+          ...(() => {
+            const [exchange,ticker] = symbol.split(":");
+            const hour = exchange && ticker ? brokerIntradayOpenHour(exchange,ticker) : null;
+            return dailyOpenMode === "exchange" && hour != null ? {sessionOpenHour:hour} : {};
+          })(),
           timezoneOffset: Math.max(
             -12,
             Math.min(14, Math.floor(num("timezoneOffset", HTF_CANDLES_DEFAULTS.timezoneOffset))),
@@ -306,7 +313,7 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
         if (cancelled || myGen !== genRef.current) {
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -319,7 +326,7 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
         lastFpRef.current = fp;
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -412,7 +419,9 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -429,5 +438,5 @@ export function useHtfCandlesStudy(chart: ChartController | null): void {
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

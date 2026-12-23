@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Paints Order Block boxes and the dashed CISD line when the study is on the chart.
  * Paint-then-swap so a live candle does not flash the zones off.
@@ -38,7 +39,7 @@ function fingerprint(cmds: readonly ObCisdDrawCmd[]): string {
 }
 
 export function useOrderBlockCisdStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -50,8 +51,8 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -69,7 +70,7 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
       mutePaintEvents();
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -185,7 +186,7 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
           mutePaintEvents();
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -199,7 +200,7 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
         mutePaintEvents();
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -312,7 +313,9 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -335,5 +338,5 @@ export function useOrderBlockCisdStudy(chart: ChartController | null): void {
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

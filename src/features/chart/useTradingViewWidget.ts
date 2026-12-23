@@ -1,3 +1,4 @@
+import { productRestoreWithoutVip, siteChartAutosaveKey } from "./indicator-study-actions";
 import { useEffect, useEffectEvent, type RefObject } from "react";
 import type { ChartLayoutId, KeyValueStorage, ThemeMode, UserProfile } from "@/application";
 import type { Interval } from "@/domain";
@@ -141,7 +142,7 @@ export interface TradingViewWidgetDeps {
 }
 
 /** Bump when autosave recovery needs a clean slate for all browsers. */
-const AUTOSAVE_KEY = "forge.tv.autosave.v3";
+const AUTOSAVE_KEY = siteChartAutosaveKey(isDevSite());
 /** Save, and turning Autosave on, asks every layer to write the drawings it has. */
 const FLUSH_LAYER_DRAWINGS_EVENT = "forge:flush-layer-drawings";
 const LEGACY_AUTOSAVE_KEYS = [
@@ -191,6 +192,13 @@ function readAutosave(storage: KeyValueStorage): object | undefined {
       /* ignore */
     }
     return bak;
+  }
+  // Existing shared account snapshots are a read-only cold seed in Product.
+  if (!isDevSite()) {
+    for (const key of ["forge.tv.autosave.v3", "forge.tv.autosave.v3.bak"]) {
+      const state=libraryChartState(storage.get(key,undefined));
+      if(state) return productRestoreWithoutVip(state,false).value;
+    }
   }
   return undefined;
 }
@@ -280,7 +288,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
     const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
     const autosaveKey = isPrimary ? AUTOSAVE_KEY : `${AUTOSAVE_KEY}.pane.${paneIndex}`;
     const rememberChart = (state: object): object => {
-      const safe = packSavedChartState(state) ?? state;
+      const safe = productRestoreWithoutVip(packSavedChartState(state) ?? state,isDevSite()).value;
       storage.set(autosaveKey, safe);
       // The chart snapshot is not what the library paints on the next open
       // when chart properties still hold the default green and red. Keep the
@@ -333,7 +341,7 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
         symbol: initial.symbol,
         interval: initial.interval,
         theme: initial.theme,
-        savedState: isPrimary ? opened : undefined,
+        savedState: isPrimary ? productRestoreWithoutVip(opened, isDevSite()).value : undefined,
         isMobile,
         secondaryPane: !isPrimary,
         hideHeader,
@@ -1199,10 +1207,10 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               const chosen = !requested || /^(layout|untitled|unnamed|radiar|forge|save|saved)$/i.test(requested)
                 ? realProfile || requested || "Layout"
                 : requested;
-              const layoutId = layouts.rememberLayout(chosen);
+              const layoutId = layouts.currentLayoutId();
               window.dispatchEvent(new CustomEvent(FLUSH_LAYER_DRAWINGS_EVENT));
-              layouts.markExplicitSave();
               chartWidget.save((state) => {
+                layouts.markExplicitSave();
                 const symbolInterval = chartWidget.symbolInterval();
                 const account = storage.get<{
                   chartLayout?: string;
@@ -1223,9 +1231,9 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                       layoutSync: account.layoutSync,
                     },
                   } as never)
-                  .then(() => notifyProfileDirty?.());
+                  .then(() => notifyProfileDirty?.())
+                  .catch(error=>window.alert(error instanceof Error ? error.message : "Could not safely save layout."));
               });
-              chartWidget.saveChartToServer(undefined, undefined, { chartName: chosen });
             },
             currentLayoutName: () => layouts.currentLayoutName(),
             currentLayoutId: () => layouts.currentLayoutId(),
@@ -1241,7 +1249,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
                     resolution: symbolInterval.interval,
                     timestamp: Math.round(Date.now() / 1000),
                   })
-                  .then(() => notifyProfileDirty?.());
+                  .then(() => notifyProfileDirty?.())
+                  .catch(error=>window.alert(error instanceof Error ? error.message : "Could not safely copy layout."));
               });
             },
             onLoadLayout: (id) => {
@@ -1261,8 +1270,8 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
               if (!chart) return;
               const state = libraryChartState(chart.content);
               if (state) {
-                storage.set("forge.tv.autosave.v3", state);
-                storage.set("forge.tv.autosave.v3.bak", state);
+                storage.set(AUTOSAVE_KEY, productRestoreWithoutVip(state,isDevSite()).value);
+                storage.set(AUTOSAVE_BAK_KEY, productRestoreWithoutVip(state,isDevSite()).value);
               }
               if (chart.forgeLayout) {
                 const current = storage.get<Record<string, unknown>>("forge.settings.v1", {});
@@ -1327,8 +1336,15 @@ export function useTradingViewWidget(containerRef: RefObject<HTMLDivElement | nu
             },
             onApplyStudyTemplate: (name) => {
               void layouts.getStudyTemplateContent({ name }).then((content) => {
-                chartWidget.activeChart().applyStudyTemplate(JSON.parse(content) as object);
-              });
+                const template = JSON.parse(content) as object;
+                // Don't auto-apply a partial template that could replace
+                // existing Product studies. Keep the saved original untouched.
+                if (productRestoreWithoutVip(template, isDevSite()).removed) {
+                  window.alert("This template contains development-only indicators. Open Dev to use it.");
+                  return;
+                }
+                chartWidget.activeChart().applyStudyTemplate(template);
+              }).catch(() => window.alert("Could not load indicator template."));
             },
             themeLabel: initial.theme === "dark" ? "Dark" : "Light",
             alertCount: initial.alertCount,

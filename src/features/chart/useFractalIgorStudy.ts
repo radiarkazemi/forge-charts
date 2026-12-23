@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “Fractal (igor-T)” and paints swing high/low H/L markers.
  * Colors / visibility / size come from the Style tab (getStyleValues).
@@ -59,7 +60,7 @@ function fingerprint(cmds: readonly FractalDrawCmd[]): string {
 }
 
 export function useFractalIgorStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -71,8 +72,8 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -90,7 +91,7 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
       mutePaintEvents();
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -239,7 +240,7 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
           mutePaintEvents();
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -253,7 +254,7 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
         mutePaintEvents();
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -364,7 +365,9 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -387,5 +390,5 @@ export function useFractalIgorStudy(chart: ChartController | null): void {
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

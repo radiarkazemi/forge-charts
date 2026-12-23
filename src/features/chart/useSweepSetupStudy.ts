@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “NY Sweep Setup” and paints the London sweep trades and panel.
  */
@@ -25,8 +26,8 @@ const SETUP_OLDER_PAGES = 3;
 const SETUP_TTL_MS = 60_000;
 const SETUP_OLDER_TTL_MS = 30 * 60_000;
 type SetupCache = { at: number; olderAt: number; bars: IctBar[] };
-const setupCache = new Map<string, SetupCache>();
-const setupInflight = new Map<string, Promise<IctBar[] | null>>();
+const setupScopes = new WeakMap<TradingViewDatafeed,{cache:Map<string,SetupCache>;inflight:Map<string,Promise<IctBar[]|null>>}>();
+
 
 const toIct = (b: { time: number; open: number; high: number; low: number; close: number }): IctBar => ({
   time: b.time,
@@ -42,12 +43,19 @@ const toIct = (b: { time: number; open: number; high: number; low: number; close
  * newest page is refetched each minute.
  */
 function loadSetupBars(datafeed: TradingViewDatafeed, symbol: string): Promise<IctBar[] | null> {
-  const hit = setupCache.get(symbol);
+  const scope = setupScopes.get(datafeed) ?? {cache:new Map(),inflight:new Map()};
+  setupScopes.set(datafeed,scope);
+  const setupCache=scope.cache,setupInflight=scope.inflight;
+  const replayContext=()=>datafeed.getReplayStudyContext().key;
+  const context=replayContext();
+  const key= symbol+"|"+context;
+  const hit = setupCache.get(key);
   if (hit && Date.now() - hit.at < SETUP_TTL_MS) return Promise.resolve(hit.bars);
-  const running = setupInflight.get(symbol);
+  const running = setupInflight.get(key);
   if (running) return running;
   const job = (async () => {
     const newest = (await datafeed.fetchStudyHistory(symbol, "5", SETUP_PAGE)).map(toIct);
+    if (replayContext()!==context) return null;
     if (!newest.length) return hit?.bars ?? null;
     let older = hit?.bars ?? [];
     let olderAt = hit?.olderAt ?? 0;
@@ -68,12 +76,14 @@ function loadSetupBars(datafeed: TradingViewDatafeed, symbol: string): Promise<I
     for (const b of older) byTime.set(b.time, b);
     for (const b of newest) byTime.set(b.time, b);
     const bars = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-6_000);
-    setupCache.set(symbol, { at: Date.now(), olderAt, bars });
+    if (replayContext()!==context) return null;
+    setupCache.set(key, { at: Date.now(), olderAt, bars });
+    if (setupCache.size > 12) setupCache.delete(setupCache.keys().next().value!);
     return bars;
   })()
-    .catch(() => hit?.bars ?? null)
-    .finally(() => setupInflight.delete(symbol));
-  setupInflight.set(symbol, job);
+    .catch(() => replayContext()===context ? hit?.bars ?? null : null)
+    .finally(() => setupInflight.delete(key));
+  setupInflight.set(key, job);
   return job;
 }
 
@@ -87,7 +97,7 @@ function bool(map: Map<string, unknown>, id: string, fallback: boolean): boolean
 
 export function useSweepSetupStudy(chart: ChartController | null): void {
   const { chart: primaryChart, datafeed } = useServices();
-  const { ready, symbol } = useBoundChartState(chart);
+  const { ready, symbol, studyEpoch } = useBoundChartState(chart);
   const isPrimaryPane = chart != null && chart === primaryChart;
   const idsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
@@ -100,6 +110,7 @@ export function useSweepSetupStudy(chart: ChartController | null): void {
     const widget = chart.getWidget();
     const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let timer: number | undefined;
@@ -108,7 +119,7 @@ export function useSweepSetupStudy(chart: ChartController | null): void {
     const removeAll = (ids: readonly EntityId[]) => {
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -181,9 +192,15 @@ export function useSweepSetupStudy(chart: ChartController | null): void {
         }
         const [bars, loaded] = await Promise.all([loadSetupBars(datafeed, symbol), exportChartBarsCached(api, 5_000)]);
         if (cancelled) return;
-        const chartFrom = loaded[0]?.time ?? Number.POSITIVE_INFINITY;
-        const scan = bars && bars.length ? scanSweepSetups(bars) : null;
-        const { cmds, panel } = computeSweepSetupDraws(scan, opts, bars == null, chartFrom);
+        if (!loaded.length) {
+          clear(); lastKeyRef.current="";
+          if (isPrimaryPane && opts.showPanel) publishSweepPanel({...computeSweepSetupDraws(null,opts,false).panel,subtitle:"Exact chart data unavailable"});
+          return;
+        }
+        const chartFrom = loaded[0]!.time;
+        const scan = bars && bars.length ? scanSweepSetups(bars, datafeed.getReplayStudyContext().now ?? Math.floor(Date.now()/1000)) : null;
+        const { cmds, panel } = computeSweepSetupDraws(scan, opts, false, chartFrom);
+        if (!bars?.length) panel.subtitle = "Exact M5 history unavailable";
         if (isPrimaryPane) publishSweepPanel(opts.showPanel ? panel : null);
         const key = JSON.stringify({ symbol, res, studyId, cmds });
         if (key === lastKeyRef.current) return;
@@ -233,7 +250,9 @@ export function useSweepSetupStudy(chart: ChartController | null): void {
       if (!findStudyId() && (idsRef.current.length || lastKeyRef.current)) void repaint();
     }, STUDY_PRESENCE_POLL_MS);
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), schedule);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       window.clearTimeout(timer);
       window.clearInterval(live);
@@ -247,5 +266,5 @@ export function useSweepSetupStudy(chart: ChartController | null): void {
       }
       clear();
     };
-  }, [chart, ready, symbol, isPrimaryPane, datafeed]);
+  }, [chart, ready, symbol, studyEpoch, isPrimaryPane, datafeed]);
 }

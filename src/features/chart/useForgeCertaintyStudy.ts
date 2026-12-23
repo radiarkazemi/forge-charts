@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “Forge Certainty” and paints strict SI+DR signals
  * with Long/Short Position boxes, arrows, and score pills.
@@ -39,7 +40,7 @@ function fingerprint(
 }
 
 export function useForgeCertaintyStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -50,8 +51,8 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -61,7 +62,7 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
       entityIdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -268,7 +269,7 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
         if (cancelled || myGen !== genRef.current) {
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -281,7 +282,7 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
         lastFpRef.current = fp;
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -395,7 +396,9 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -418,5 +421,5 @@ export function useForgeCertaintyStudy(chart: ChartController | null): void {
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

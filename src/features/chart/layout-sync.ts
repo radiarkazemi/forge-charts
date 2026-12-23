@@ -1,3 +1,4 @@
+import { migrateStudySafely } from "./indicator-study-actions";
 import { resolvedDrawingSymbol } from "@/infrastructure/tradingview/local-save-load-adapter";
 import type { Interval } from "@/domain";
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
@@ -1438,11 +1439,37 @@ class LayoutSyncBus {
     const source = this.panes.get(0);
     if (!source?.controller.isReady) return;
 
+    const originWidgetAtEvent=source.controller.getWidget();
+    const getApi=(w:ReturnType<ChartController["getWidget"]>): IChartWidgetApi|undefined=>{
+      try{return w?.activeChart();}catch{return undefined;}
+    };
+    const originApiAtEvent=getApi(originWidgetAtEvent);
+    const context=(api:IChartWidgetApi|undefined):string|null=>{
+      try {
+        const symbol=api && resolvedDrawingSymbol(api);
+        const interval=api && String(api.resolution());
+        return symbol && interval ? JSON.stringify([symbol,interval]) : null;
+      } catch {return null;}
+    };
+    const sourceContextAtEvent=context(originApiAtEvent);
+    const targetAtEvent=this.headerTargetPane();
+    const syncAtEvent=this.flags.indicators;
+    const destAtEvent=targetAtEvent>0 ? this.panes.get(targetAtEvent) : undefined;
+    const destWidgetAtEvent=destAtEvent?.controller.getWidget();
+    const destApiAtEvent=destWidgetAtEvent ? getApi(destWidgetAtEvent) : undefined;
+    const destContextAtEvent=context(destApiAtEvent);
+    if(!sourceContextAtEvent || (!syncAtEvent && targetAtEvent>0 && !destContextAtEvent)) return;
     // Let CL finish initializing the study before we read inputs / remove it.
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 80);
     });
 
+    if (this.migratingStudy || this.locked || this.panes.get(0) !== source ||
+      source.controller.getWidget()!==originWidgetAtEvent || getApi(originWidgetAtEvent)!==originApiAtEvent || context(originApiAtEvent)!==sourceContextAtEvent ||
+      this.headerTargetPane()!==targetAtEvent || this.flags.indicators!==syncAtEvent ||
+      (!syncAtEvent && targetAtEvent>0 && (this.panes.get(targetAtEvent)!==destAtEvent ||
+        destAtEvent?.controller.getWidget()!==destWidgetAtEvent || !destWidgetAtEvent ||
+        getApi(destWidgetAtEvent)!==destApiAtEvent || context(destApiAtEvent)!==destContextAtEvent))) return;
     this.migratingStudy = true;
     try {
       if (this.flags.indicators) {
@@ -1450,7 +1477,7 @@ class LayoutSyncBus {
         if (!snap) return;
         for (const { index, controller } of this.panes.values()) {
           if (index === 0 || index >= this.activeCount || !controller.isReady) continue;
-          controller.createStudyFromSnapshot(snap.name, snap.inputs, snap.forceOverlay);
+          await controller.createStudyFromSnapshot(snap.name, snap.inputs, snap.forceOverlay,snap.visible,snap.styleFingerprint);
         }
         return;
       }
@@ -1459,9 +1486,22 @@ class LayoutSyncBus {
       if (target <= 0 || target >= this.activeCount) return;
       const dest = this.panes.get(target);
       if (!dest?.controller.isReady) return;
-      const snap = source.controller.takeStudyForMigrate(entityId);
-      if (!snap) return;
-      dest.controller.createStudyFromSnapshot(snap.name, snap.inputs, snap.forceOverlay);
+      const originWidget=source.controller.getWidget(), destWidget=dest.controller.getWidget();
+      const destApi=getApi(destWidget);
+      const destContext=context(destApi);
+      if(!destContext || !destApi) return;
+      await migrateStudySafely({
+        snapshot: ()=>source.controller.snapshotStudy(entityId),
+        create: snap=>dest.controller.createStudyFromSnapshot(snap.name,snap.inputs,snap.forceOverlay,snap.visible,snap.styleFingerprint),
+        current: ()=>this.panes.get(0)===source && this.panes.get(target)===dest &&
+          source.controller.getWidget()===originWidget && dest.controller.getWidget()===destWidget &&
+          getApi(originWidget)===originApiAtEvent && getApi(destWidget)===destApi &&
+          context(originApiAtEvent)===sourceContextAtEvent && context(destApi)===destContext &&
+          !this.flags.indicators && this.headerTargetPane()===target && target<this.activeCount &&
+          Boolean(source.controller.snapshotStudy(entityId)),
+        remove: ()=>source.controller.removeEntity(entityId),
+        rollback: id=>{try {destApi?.removeEntity(id,{disableUndo:true});}catch{/* old chart gone */}},
+      });
     } finally {
       this.migratingStudy = false;
     }
@@ -1483,7 +1523,7 @@ class LayoutSyncBus {
         );
         for (const snap of snaps) {
           if (existing.has(snap.name.toLowerCase())) continue;
-          controller.createStudyFromSnapshot(snap.name, snap.inputs, snap.forceOverlay);
+          await controller.createStudyFromSnapshot(snap.name, snap.inputs, snap.forceOverlay,snap.visible,snap.styleFingerprint);
         }
       }
     } finally {

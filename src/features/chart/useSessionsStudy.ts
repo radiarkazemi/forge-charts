@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “Forge Sessions” and paints LuxAlgo-style session zones.
  */
@@ -126,7 +127,7 @@ function defaultOpts(): SessionsOptions {
 
 export function useSessionsStudy(chart: ChartController | null): void {
   const { chart: primaryChart } = useServices();
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const isPrimaryPane = chart != null && chart === primaryChart;
   const stableIdsRef = useRef<EntityId[]>([]);
   const liveIdsRef = useRef<EntityId[]>([]);
@@ -144,8 +145,8 @@ export function useSessionsStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -170,7 +171,7 @@ export function useSessionsStudy(chart: ChartController | null): void {
       liveCmdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -320,7 +321,7 @@ export function useSessionsStudy(chart: ChartController | null): void {
       mutePaintEvents();
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -649,7 +650,9 @@ export function useSessionsStudy(chart: ChartController | null): void {
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -679,5 +682,5 @@ export function useSessionsStudy(chart: ChartController | null): void {
       lastStableFpRef.current = "";
       lastLiveFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval, isPrimaryPane]);
+  }, [chart, ready, symbol, studyEpoch, interval, isPrimaryPane]);
 }

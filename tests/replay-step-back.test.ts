@@ -104,7 +104,7 @@ describe("replay step back", () => {
     const base = 1_700_000_000 - (1_700_000_000 % 900);
     const five = [0, 1, 2, 3, 4, 5].map((i) => candle(base + i * 300, 100 + i));
     const fifteen = [0, 1, 2, 3].map((i) => candle(base + i * 900, 200 + i));
-    const hour = [0, 1, 2].map((i) => candle(base + i * 3600, 300 + i));
+    const hour = [-1, 0, 1, 2].map((i) => candle(base + i * 3600, 300 + i));
     const reloads: number[] = [];
     const resolutions: string[] = [];
     let releaseFifteen: ((bars: Bar[]) => void) | null = null;

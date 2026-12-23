@@ -1,3 +1,5 @@
+import { isDevSite } from "@/dev-site";
+import { containsVipStudy, preserveVipStudies, productRestoreWithoutVip, siteChartAutosaveKey } from "@/features/chart/indicator-study-actions";
 /**
  * Pack / unpack the per-account chart state that must look identical on every PC.
  */
@@ -160,6 +162,8 @@ export function mergeNamedStudyTemplates(local: unknown, remote: unknown, dirty:
   for (const field of Object.keys(dirty)) {
     if (!field.startsWith("studyTemplate:")) continue;
     const name = field.slice("studyTemplate:".length);
+    // A Product template collision cannot erase a hidden remote Dev study.
+    if (!isDevSite() && containsVipStudy(asRecord(right.get(name))?.content)) continue;
     if (left.has(name)) out.set(name, left.get(name));
     else out.delete(name);
   }
@@ -265,7 +269,7 @@ export function mergeSavedCharts(local: unknown, remote: unknown): SavedChartRec
   return [...byKey.values()];
 }
 
-export function mergeNamedLayouts(local: unknown, remote: unknown, dirty: ProfileDirty): SavedChartRecord[] {
+export function mergeNamedLayouts(local: unknown, remote: unknown, dirty: ProfileDirty, strictProductSave=false): SavedChartRecord[] {
   const key = (chart: SavedChartRecord) => chart.name?.trim().toLowerCase() || String(chart.id ?? "");
   const left = new Map(asCharts(local).map(c => [key(c), c]));
   const right = new Map(asCharts(remote).map(c => [key(c), c]));
@@ -274,7 +278,34 @@ export function mergeNamedLayouts(local: unknown, remote: unknown, dirty: Profil
     if (!field.startsWith("namedLayout:")) continue;
     const name = field.slice("namedLayout:".length).trim().toLowerCase();
     const chosen = left.get(name);
-    if (chosen && chartContent(chosen).length > 2) merged.set(name, chosen);
+    if (chosen && chartContent(chosen).length > 2) {
+      // The GET/CAS winner owns the exact hidden VIP state, even if Product
+      // opened before Dev changed or deleted it. Rebase only the visible edit.
+      const current=right.get(name) ?? (chosen.id!=null ? [...right.values()].find(c=>c.id!=null && String(c.id)===String(chosen.id)):undefined);
+      if (!isDevSite() && current) {
+        const original=libraryChartState(current.content);
+        const edited=libraryChartState(chosen.content);
+        if (original && edited && (containsVipStudy(original) || containsVipStudy(edited))) {
+          const clean=productRestoreWithoutVip(edited,false).value;
+          const rebased=preserveVipStudies(original,clean);
+          if(!rebased) {
+            if(strictProductSave) throw new Error("Cannot safely merge the Development studies into this changed Product layout. Save a copy or edit it in Development.");
+            // Keep the unacknowledged local intent for the strict push to
+            // reject; replacing it here would silently mark the edit saved.
+            merged.set(name,chosen);
+            continue;
+          }
+          merged.set(name,{...chosen,content:JSON.stringify(rebased)});
+          continue;
+        }
+        if(original && containsVipStudy(original) && !edited) {
+          if(strictProductSave) throw new Error("Cannot safely merge an incomplete Product layout.");
+          merged.set(name,chosen);
+          continue;
+        }
+      }
+      merged.set(name, chosen);
+    }
     else if (!chosen) merged.delete(name);
   }
   // Existing named chart body never replaced with an empty copy.
@@ -371,7 +402,7 @@ export function mergeAccountLayout(
     : localSettings;
   // Existing device arrangements never get replaced by another viewport's
   // routine drawing/profile update. Cold devices can seed the account layout.
-  const hasDeviceView = Boolean(dirty.layout || storage.get("forge.tv.autosave.v3", undefined) ||
+  const hasDeviceView = Boolean(dirty.layout || storage.get(siteChartAutosaveKey(isDevSite()), undefined) || storage.get("forge.tv.autosave.v3", undefined) ||
     previous || readLayoutStamp(storage.get(LAYOUT_STAMP_KEY, 0)));
   const layoutSide = hasDeviceView ? localSettings : remoteSettings;
   const base = preferRemoteBase ? { ...localSettings, ...remoteSettings } : { ...remoteSettings, ...localSettings };

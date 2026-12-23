@@ -20,10 +20,12 @@ export function useBoundChartState(chart: ChartController | null): {
   readonly ready: boolean;
   readonly symbol: string;
   readonly interval: Interval;
+  readonly studyEpoch: number;
 } {
   const store = chart?.state ?? IDLE_CHART_STATE;
   const ready = useStore(store, (s) => s.ready);
-  const symbol = useStore(store, (s) => s.symbol);
+  const symbol = useStore(store, (s) => s.studySymbol ?? "");
   const interval = useStore(store, (s) => s.interval);
-  return { ready: Boolean(chart) && ready, symbol, interval };
+  const studyEpoch = useStore(store, (s) => s.studyEpoch ?? 0);
+  return { ready: Boolean(chart) && ready && Boolean(symbol), symbol, interval, studyEpoch };
 }

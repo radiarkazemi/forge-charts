@@ -1,3 +1,6 @@
+import { siteChartAutosaveKey, productRestoreWithoutVip } from "./indicator-study-actions";
+import { bindChartStudyReplayContext, notifyStudyReplayAdvance } from "./chart-export-cache";
+import { isDevSite } from "@/dev-site";
 import { useEffect, useMemo, useRef } from "react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
@@ -24,6 +27,7 @@ import { useForgeCertaintyStudy } from "./useForgeCertaintyStudy";
 import { useFractalIgorStudy } from "./useFractalIgorStudy";
 import { useWilliamsFractalsStudy } from "./useWilliamsFractalsStudy";
 import { useZigzagStudy } from "./useZigzagStudy";
+import { useOrcaStructureStudy } from "./useOrcaStructureStudy";
 import { useRealSwingsStudy } from "./useRealSwingsStudy";
 import { useBosMssStudy } from "./useBosMssStudy";
 import { useOrderBlockCisdStudy } from "./useOrderBlockCisdStudy";
@@ -204,7 +208,9 @@ export function TradingViewChart({
     const bare = symbolForPane.includes(":")
       ? symbolForPane.slice(symbolForPane.lastIndexOf(":") + 1)
       : symbolForPane;
-    if (current !== bare && current !== symbolForPane) {
+    const requested = symbolForPane.trim().toUpperCase();
+    const exact = controller.state.get().studySymbol;
+    if (requested.includes(":") ? exact !== requested : current.toUpperCase() !== bare.toUpperCase()) {
       controller.setSymbol(symbolForPane);
     }
   }, [controller, ready, symbolForPane]);
@@ -263,8 +269,8 @@ export function TradingViewChart({
         widget.saveChartToServer(
           () => {
             widget.save((state) => {
-              storage.set("forge.tv.autosave.v3", state);
-              storage.set("forge.tv.autosave.v3.bak", state);
+              storage.set(siteChartAutosaveKey(isDevSite()), productRestoreWithoutVip(state,isDevSite()).value);
+              storage.set(siteChartAutosaveKey(isDevSite(),0,true), productRestoreWithoutVip(state,isDevSite()).value);
               notifyProfileDirty();
             });
           },
@@ -295,6 +301,14 @@ export function TradingViewChart({
       api.updateProfile(activeProfile(settings.settings.get()));
     },
     onWidgetReady: (widget) => {
+      const api = widget.activeChart();
+      bindChartStudyReplayContext(api, () => {
+        const replay = barReplay.state.get();
+        const native=datafeed.getReplayStudyContext();
+        return { active: replay.active || native.active, cutoff: datafeed.getReplayCutoff(),
+          resolution: replay.resolution, cursor: replay.cursorIndex, phase: replay.phase, formProgress: replay.formProgress,
+          closeAt:native.closeAt,datafeedKey:native.key };
+      });
       barReplay.registerPane(paneIndex, widget);
       if (isPrimary) {
         barReplay.attach(widget, datafeed);
@@ -302,27 +316,57 @@ export function TradingViewChart({
     },
   });
 
+  useEffect(() => {
+    if (!ready) return;
+    let prev = barReplay.state.get();
+    let lastForward = 0;
+    let forwardTimer: number | undefined;
+    const advance = () => {
+      const api = controller.getWidget()?.activeChart();
+      if (api) notifyStudyReplayAdvance(api);
+      lastForward = Date.now();
+    };
+    const stop = barReplay.state.subscribe(() => {
+      const current = barReplay.state.get();
+      const changed = current.cursorIndex !== prev.cursorIndex;
+      const unsafe = current.active !== prev.active || current.phase === "selecting" && prev.phase !== "selecting" ||
+        current.resolution !== prev.resolution || (current.active && changed && current.cursorIndex < prev.cursorIndex);
+      if (unsafe || current.active && changed && current.phase === "ready") {
+        window.clearTimeout(forwardTimer);
+        controller.invalidateStudyContext();
+      } else if (current.active && changed && current.phase === "playing") {
+        window.clearTimeout(forwardTimer);
+        const wait = Math.max(0, 900 - (Date.now() - lastForward));
+        forwardTimer = window.setTimeout(advance, wait);
+      }
+      prev = current;
+    });
+    return () => { stop(); window.clearTimeout(forwardTimer); };
+  }, [ready, controller, barReplay]);
+
   useChartAlertLines(isPrimary ? controller : null, alerts);
   // Each pane paints against its own widget — required after Indicators migrate /
   // Indicators-sync clones studies onto secondaries (and avoids 4× primary work).
-  useDealingRangesStudy(controller);
-  useGoldForgeStudy(controller, isPrimary);
-  useStructureIntelligenceStudy(controller);
+  const vipController = isDevSite() ? controller : null;
+  useDealingRangesStudy(vipController);
+  useGoldForgeStudy(vipController, isPrimary);
+  useStructureIntelligenceStudy(vipController);
   useSessionsStudy(controller);
-  useFractalTimeStudy(controller);
-  useSweepSetupStudy(controller);
-  useHtfCandlesStudy(controller);
-  useReplayMentorStudy(controller);
-  useForgeTradingAssistantStudy(controller);
-  useForgeCertaintyStudy(controller);
-  useFractalIgorStudy(controller);
+  useFractalTimeStudy(vipController);
+  useSweepSetupStudy(vipController);
+  useHtfCandlesStudy(vipController);
+  useReplayMentorStudy(vipController);
+  useForgeTradingAssistantStudy(vipController);
+  useForgeCertaintyStudy(vipController);
+  useFractalIgorStudy(vipController);
   useWilliamsFractalsStudy(controller);
   useZigzagStudy(controller);
-  useRealSwingsStudy(controller);
-  useBosMssStudy(controller);
-  useOrderBlockCisdStudy(controller);
-  useIfvgBprStudy(controller);
-  useIrlErlStudy(controller);
+  useRealSwingsStudy(vipController);
+  useBosMssStudy(vipController);
+  useOrcaStructureStudy(controller);
+  useOrderBlockCisdStudy(vipController);
+  useIfvgBprStudy(vipController);
+  useIrlErlStudy(vipController);
   // Global overlay publishers — primary only (secondaries would fight the HUD).
   useWatermarkStudy(isPrimary ? controller : null);
 

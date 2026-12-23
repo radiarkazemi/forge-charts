@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “Forge Trading Assistant” and paints Buy/Sell + TP/SL
  * from the Phase 1 confluence runtime (MSS/BOS · OB/FVG · rejection).
@@ -40,7 +41,7 @@ function fingerprint(
 }
 
 export function useForgeTradingAssistantStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -51,8 +52,8 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -62,7 +63,7 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
       entityIdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -257,7 +258,7 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
         if (cancelled || myGen !== genRef.current) {
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -270,7 +271,7 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
         lastFpRef.current = fp;
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -386,7 +387,9 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -409,5 +412,5 @@ export function useForgeTradingAssistantStudy(chart: ChartController | null): vo
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

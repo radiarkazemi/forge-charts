@@ -37,7 +37,7 @@ function fingerprint(
 
 export function useReplayMentorStudy(chart: ChartController | null): void {
   const { barReplay } = useServices();
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   // Only coarse replay presence in React deps — cursor ticks use store.subscribe
   // so we do NOT tear down / clear drawings on every forming candle update.
   const replayActive = useStore(barReplay.state, (s) => s.active);
@@ -52,8 +52,8 @@ export function useReplayMentorStudy(chart: ChartController | null): void {
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -63,7 +63,7 @@ export function useReplayMentorStudy(chart: ChartController | null): void {
       entityIdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -197,7 +197,7 @@ export function useReplayMentorStudy(chart: ChartController | null): void {
         if (cancelled || myGen !== genRef.current) {
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -210,7 +210,7 @@ export function useReplayMentorStudy(chart: ChartController | null): void {
         lastClosedCursorRef.current = barReplay.state.get().cursorIndex;
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -355,5 +355,5 @@ export function useReplayMentorStudy(chart: ChartController | null): void {
       clearDrawings();
       lastClosedCursorRef.current = -1;
     };
-  }, [chart, barReplay, ready, symbol, interval, replayActive]);
+  }, [chart, barReplay, ready, symbol, studyEpoch, interval, replayActive]);
 }

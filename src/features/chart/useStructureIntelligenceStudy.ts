@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches Indicators “Forge Structure Intelligence” and paints chart-TF
  * zones / confirmations from the TypeScript port of the official Pine v1.
@@ -33,7 +34,7 @@ function zoneModeFrom(n: number): SiInputs["zoneMode"] {
 }
 
 export function useStructureIntelligenceStudy(chart: ChartController | null): void {
-  const { ready, symbol, interval } = useBoundChartState(chart);
+  const { ready, symbol, interval, studyEpoch } = useBoundChartState(chart);
   const entityIdsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
   const lastKeyRef = useRef("");
@@ -44,8 +45,8 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
   useEffect(() => {
     if (!chart || !ready) return;
     const widget = chart.getWidget();
-    const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -55,7 +56,7 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
       entityIdsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -200,7 +201,7 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
         if (cancelled || myGen !== genRef.current) {
           for (const id of ids) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -213,7 +214,7 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
         lastFpRef.current = fp;
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -307,7 +308,9 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
       /* ignore */
     }
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), scheduleRepaint);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       genRef.current += 1;
       window.clearTimeout(studyTimer);
@@ -323,5 +326,5 @@ export function useStructureIntelligenceStudy(chart: ChartController | null): vo
       lastKeyRef.current = "";
       lastFpRef.current = "";
     };
-  }, [chart, ready, symbol, interval]);
+  }, [chart, ready, symbol, studyEpoch, interval]);
 }

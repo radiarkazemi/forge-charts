@@ -1,3 +1,4 @@
+import { subscribeStudyReplayAdvance } from "./chart-export-cache";
 /**
  * Watches “Time Fractal Season” (and a saved Fractal Time Alignment) and paints
  * the handbook season, the sessions, and the macros.
@@ -64,7 +65,7 @@ function oneOf<T extends string>(raw: unknown, allowed: readonly T[], fallback: 
 
 export function useFractalTimeStudy(chart: ChartController | null): void {
   const { chart: primaryChart } = useServices();
-  const { ready, symbol } = useBoundChartState(chart);
+  const { ready, symbol, studyEpoch } = useBoundChartState(chart);
   const isPrimaryPane = chart != null && chart === primaryChart;
   const idsRef = useRef<EntityId[]>([]);
   const busyRef = useRef(false);
@@ -79,6 +80,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
     const widget = chart.getWidget();
     const paneChart = chart;
     if (!widget) return;
+    const owningApi = widget.activeChart();
 
     let cancelled = false;
     let studyTimer: number | undefined;
@@ -96,7 +98,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
       idsRef.current = [];
       for (const id of ids) {
         try {
-          paneChart.removeEntity(id);
+          owningApi.removeEntity(id, {disableUndo:true});
         } catch {
           /* ignore */
         }
@@ -219,7 +221,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         if (cancelled || myGen !== genRef.current) {
           for (const id of next) {
             try {
-              paneChart.removeEntity(id);
+              owningApi.removeEntity(id, {disableUndo:true});
             } catch {
               /* ignore */
             }
@@ -236,7 +238,7 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
         mutePaintEvents();
         for (const id of prev) {
           try {
-            paneChart.removeEntity(id);
+            owningApi.removeEntity(id, {disableUndo:true});
           } catch {
             /* ignore */
           }
@@ -298,7 +300,9 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
       }
     }, STUDY_PRESENCE_POLL_MS);
 
+    const stopReplayAdvance = subscribeStudyReplayAdvance(widget.activeChart(), schedule);
     return () => {
+      stopReplayAdvance();
       cancelled = true;
       window.clearTimeout(studyTimer);
       window.clearInterval(live);
@@ -316,5 +320,5 @@ export function useFractalTimeStudy(chart: ChartController | null): void {
       }
       clearDrawings();
     };
-  }, [chart, ready, symbol, isPrimaryPane]);
+  }, [chart, ready, symbol, studyEpoch, isPrimaryPane]);
 }
