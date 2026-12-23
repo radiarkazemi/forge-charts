@@ -143,7 +143,11 @@ export function pinSavedChartSymbol(saved: object, symbol: string): object {
       const current = typeof state.symbol === "string" ? state.symbol : "";
       // Same market: leave the saved symbol alone. Rewriting FOREXCOM:XAUUSD
       // to XAUUSD made the chart load without the drawings stored for it.
-      if (current && bareTicker(current) === wantedBare) return;
+      if (current && bareTicker(current) === wantedBare) {
+        // A broker-qualified explicit target must not reopen an old broker's
+        // chart (desktop and mobile can have different last-used series).
+        if (!wanted.includes(":") || current === wanted) return;
+      }
       const exchange = current.includes(":") ? current.slice(0, current.indexOf(":")) : "";
       const next = wanted.includes(":") ? wanted : exchange ? `${exchange}:${wantedBare}` : wantedBare;
       state.symbol = next;

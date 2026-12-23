@@ -83,6 +83,7 @@ export function sameDrawingSymbol(left: string, right: string): boolean {
   const a = bare(left);
   const b = bare(right);
   if (!a || !b) return true;
+  if (left.includes(":") && right.includes(":")) return left.trim().toUpperCase() === right.trim().toUpperCase();
   return a === b;
 }
 

@@ -1,3 +1,4 @@
+import { isPortableDrawingRestore } from "./portable-drawing-hydrator";
 import { createStore, type Store, type ThemeMode } from "@/application";
 import type { Interval } from "@/domain";
 import {
@@ -973,7 +974,7 @@ export class ChartController {
 
   /** Drawings created as the linked crosshair — not user drawings. */
   isIgnoredDrawing(id: EntityId | string): boolean {
-    return this.ignoreDrawingEvents || this.ignoredDrawingIds.has(String(id));
+    return this.ignoreDrawingEvents || this.ignoredDrawingIds.has(String(id)) || isPortableDrawingRestore(this.activeChart(), String(id));
   }
 
   /**

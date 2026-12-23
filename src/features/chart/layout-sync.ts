@@ -1,3 +1,4 @@
+import { resolvedDrawingSymbol } from "@/infrastructure/tradingview/local-save-load-adapter";
 import type { Interval } from "@/domain";
 import type { EntityId, IChartWidgetApi } from "@/infrastructure/tradingview";
 import type { ChartController } from "./chart-controller";
@@ -1119,7 +1120,7 @@ class LayoutSyncBus {
     // Copied shapes must not snap every pane’s tool back to Cross.
     markChartPaintBusy(4_000);
     try {
-      const sourceSymbol = this.normalizeSymbol(source.controller.state.get().symbol);
+      const sourceSymbol = resolvedDrawingSymbol(chart);
       for (const { id, snap } of snaps) {
         let group = this.entityToGroup.get(String(id));
         if (!group) {
@@ -1136,8 +1137,9 @@ class LayoutSyncBus {
         for (const { index, controller } of this.panes.values()) {
           if (index === sourceIndex || index >= this.activeCount) continue;
           if (!controller.isReady) continue;
-          const destSymbol = this.normalizeSymbol(controller.state.get().symbol);
-          if (sourceSymbol && destSymbol && sourceSymbol !== destSymbol) continue;
+          const destApi = controller.getWidget()?.activeChart();
+          const destSymbol = destApi ? resolvedDrawingSymbol(destApi) : "";
+          if (!sourceSymbol || destSymbol !== sourceSymbol) continue;
           if (group.entities.has(index)) continue;
           const destChart = controller.getWidget()?.activeChart();
           if (!destChart) continue;
@@ -1260,8 +1262,13 @@ class LayoutSyncBus {
       try {
         for (const [p, eid] of group.entities) {
           if (p === paneIndex) continue;
-          this.mirrorIds.add(String(eid));
-          this.panes.get(p)?.controller.removeEntity(eid);
+          const dest = this.panes.get(p)?.controller;
+          const destChart = dest?.getWidget()?.activeChart();
+          const sourceSymbol = guardChart ? resolvedDrawingSymbol(guardChart) : "";
+          if (sourceSymbol && destChart && resolvedDrawingSymbol(destChart) === sourceSymbol) {
+            this.mirrorIds.add(String(eid));
+            dest?.removeEntity(eid);
+          }
           this.entityToGroup.delete(String(eid));
         }
         const gi = this.groups.indexOf(group);
@@ -1323,12 +1330,13 @@ class LayoutSyncBus {
 
     this.syncingDrawings = true;
     try {
-      const sourceSymbol = this.normalizeSymbol(source.controller.state.get().symbol);
+      const sourceSymbol = resolvedDrawingSymbol(chart);
       for (const { index, controller } of this.panes.values()) {
         if (index === paneIndex || index >= this.activeCount) continue;
         if (!controller.isReady) continue;
-        const destSymbol = this.normalizeSymbol(controller.state.get().symbol);
-        if (sourceSymbol && destSymbol && sourceSymbol !== destSymbol) continue;
+        const destApi = controller.getWidget()?.activeChart();
+        const destSymbol = destApi ? resolvedDrawingSymbol(destApi) : "";
+        if (!sourceSymbol || destSymbol !== sourceSymbol) continue;
 
         const existing = group.entities.get(index);
         const destChart = controller.getWidget()?.activeChart();

@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from profile_summary import summarize_profile  # noqa: E402
 from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 LOG = logging.getLogger("forge.profile_sync")
 
@@ -117,7 +118,7 @@ async def get_profile(request: web.Request) -> web.Response:
         return web.json_response({"error": "unauthorized"}, status=401)
     doc = coll().find_one({"_id": account_key})
     if not doc:
-        return web.json_response({"updatedAt": 0, "payload": None})
+        return web.json_response({"updatedAt": 0, "payload": None, "casVersion": 1})
     # Wrong password / other user's key — never return payload (no account enumeration).
     if doc.get("syncKey") != sync_key:
         return web.json_response({"error": "forbidden"}, status=403)
@@ -128,15 +129,21 @@ async def get_profile(request: web.Request) -> web.Response:
     # The open chart asks this often. meta=1 is the timestamp only, so a quiet
     # account does not ship the whole layout blob on every check.
     if (request.rel_url.query.get("meta") or "") == "1":
-        return web.json_response({"updatedAt": updated_at, "accountKey": account_key})
+        return web.json_response({"updatedAt": updated_at, "accountKey": account_key, "casVersion": 1})
     now_mono = time.monotonic()
     last_full = _last_full.get(account_key, 0.0)
     if now_mono - last_full < _FULL_MIN_SEC:
-        return web.json_response({"updatedAt": updated_at, "payload": None, "accountKey": account_key})
+        if request.headers.get("X-Forge-Profile-CAS") == "1":
+            # Never mistake a throttled body for a missing profile. The new
+            # client waits/retries without PUT; legacy GET behavior stays intact.
+            return web.json_response({"error": "profile_body_throttled"}, status=429,
+                                     headers={"Retry-After": str(max(1, int(_FULL_MIN_SEC - (now_mono-last_full)) + 1))})
+        return web.json_response({"updatedAt": updated_at, "payload": None, "accountKey": account_key, "casVersion": 1})
     _last_full[account_key] = now_mono
     return web.json_response(
         {
             "updatedAt": updated_at,
+            "casVersion": 1,
             "payload": doc.get("payload"),
             "accountKey": account_key,
         }
@@ -175,44 +182,81 @@ async def put_profile(request: web.Request) -> web.Response:
 
     username = str(body.get("username") or "").strip().lower()
     named = bool(USERNAME_RE.match(username)) and hashlib.sha256(username.encode("utf-8")).hexdigest() == account_key
-    client_updated = int(body.get("updatedAt") or 0)
+    expected = body.get("expectedUpdatedAt")
+    has_expected = "expectedUpdatedAt" in body
+    max_revision = 2**53 - 1
+    if has_expected and (type(expected) is not int or not 0 <= expected < max_revision):
+        return web.json_response({"error": "bad_revision"}, status=400)
+    try:
+        client_updated = int(body.get("updatedAt") or 0)
+    except (ValueError, TypeError, OverflowError):
+        return web.json_response({"error": "bad_revision"}, status=400)
+    if not 0 <= client_updated < max_revision:
+        return web.json_response({"error": "bad_revision"}, status=400)
     now = int(time.time() * 1000)
-    if client_updated <= 0:
-        client_updated = now
+    legacy_revision = client_updated or now
 
-    existing = coll().find_one({"_id": account_key})
+    collection = coll()
+    existing = collection.find_one({"_id": account_key})
+
+    def conflict(doc):
+        # Recheck the same account/key before returning any payload, including
+        # after a duplicate-key insert or a failed compare-and-set race.
+        if doc and doc.get("syncKey") != sync_key:
+            return web.json_response({"error": "forbidden"}, status=403)
+        return web.json_response({
+            "error": "stale", "casVersion": 1,
+            "updatedAt": int((doc or {}).get("updatedAt") or 0),
+            "payload": doc.get("payload") if doc else None,
+        }, status=409)
+
     if existing and existing.get("syncKey") and existing.get("syncKey") != sync_key:
         return web.json_response({"error": "forbidden"}, status=403)
-
-    # Last-write-wins: reject stale puts so an old PC cannot clobber a newer one.
-    remote_updated = int((existing or {}).get("updatedAt") or 0)
-    if existing and remote_updated > client_updated:
-        return web.json_response(
-            {
-                "error": "stale",
-                "updatedAt": remote_updated,
-                "payload": existing.get("payload"),
-            },
-            status=409,
-        )
-
+    revision = int((existing or {}).get("updatedAt") or 0)
+    old_payload = (existing or {}).get("payload")
+    cas_required = isinstance(old_payload, dict) and old_payload.get("_forgeCasRequired") is True
+    if cas_required and not has_expected:
+        return web.json_response({"error": "reload_required", "casVersion": 1}, status=428)
+    stale = (expected != revision or (expected == 0 and existing is not None)) if has_expected else (existing is not None and revision > legacy_revision)
+    if stale or revision >= max_revision - 1:
+        return conflict(existing)
+    safe_payload = dict(payload)
+    safe_payload.pop("_forgeCasRequired", None)
+    if has_expected or cas_required:
+        safe_payload["_forgeCasRequired"] = True
     fields = {
         "syncKey": sync_key,
-        "updatedAt": max(client_updated, now),
-        "payload": payload,
-        "bytes": len(encoded),
+        "updatedAt": max(now, revision + 1),
+        "payload": safe_payload,
+        "bytes": len(_json.dumps(safe_payload, separators=(",", ":")).encode("utf-8")),
     }
-    # Only the account whose name hashes to this id may attach it. A later sync
-    # that omits the name leaves the stored one in place.
+    if fields["bytes"] > MAX_PAYLOAD_BYTES:
+        return web.json_response({"error": "payload_too_large"}, status=413)
+    # Preserve the existing name authorization behavior.
     if named:
         fields["username"] = username
-    doc = coll().find_one_and_update(
-        {"_id": account_key},
-        {"$set": fields},
-        upsert=True,
-        return_document=ReturnDocument.AFTER,
-    )
-    return web.json_response({"ok": True, "updatedAt": int(doc.get("updatedAt") or now)})
+    if existing is None:
+        # A concurrent creator must not overwrite the winning account or leak
+        # that account's data when the supplied sync key does not match.
+        try:
+            collection.insert_one({"_id": account_key, **fields})
+        except DuplicateKeyError:
+            return conflict(collection.find_one({"_id": account_key}))
+    else:
+        # Exact revision + existing sync key in the atomic filter. Missing
+        # legacy fields are matched explicitly rather than treated as any value.
+        where = {"_id": account_key}
+        for field in ("updatedAt", "syncKey"):
+            where[field] = existing[field] if field in existing else {"$exists": False}
+        doc = collection.find_one_and_update(
+            where,
+            {"$set": fields},
+            upsert=False,
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            return conflict(collection.find_one({"_id": account_key}))
+    return web.json_response({"ok": True, "updatedAt": fields["updatedAt"], "casVersion": 1})
 
 
 async def caller_role(request: web.Request) -> str | None:

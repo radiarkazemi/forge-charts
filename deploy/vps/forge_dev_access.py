@@ -548,14 +548,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "forbidden"})
         doc = conn.execute("SELECT * FROM profiles WHERE account_key = ?", (account_key,)).fetchone()
         if not doc:
-            return self.send(200, {"updatedAt": 0, "payload": None})
+            return self.send(200, {"updatedAt": 0, "payload": None, "casVersion": 1})
         if not hmac.compare_digest(doc["sync_key"], sync_key):
             return self.send(403, {"error": "forbidden"})
         if query.get("meta") == "1":
-            return self.send(200, {"updatedAt": doc["updated_at"], "accountKey": account_key})
+            return self.send(200, {"updatedAt": doc["updated_at"], "accountKey": account_key, "casVersion": 1})
         self.send(
             200,
-            {"updatedAt": doc["updated_at"], "payload": json.loads(doc["payload"]), "accountKey": account_key},
+            {"updatedAt": doc["updated_at"], "payload": json.loads(doc["payload"]), "accountKey": account_key, "casVersion": 1},
         )
 
     def put_profile(self, conn: sqlite3.Connection) -> None:
@@ -575,21 +575,69 @@ class Handler(BaseHTTPRequestHandler):
         encoded = json.dumps(payload, separators=(",", ":"))
         if len(encoded) > MAX_PAYLOAD_BYTES:
             return self.send(413, {"error": "payload_too_large"})
-        client_updated = int(body.get("updatedAt") or 0) or now_ms()
-        doc = conn.execute("SELECT * FROM profiles WHERE account_key = ?", (account_key,)).fetchone()
-        if doc and doc["updated_at"] > client_updated:
-            return self.send(
-                409, {"error": "stale", "updatedAt": doc["updated_at"], "payload": json.loads(doc["payload"])}
-            )
-        stamp = max(client_updated, now_ms())
-        # The signed-in session proves the account, so a changed password replaces the old sync key.
-        conn.execute(
-            "INSERT INTO profiles (account_key, username, sync_key, updated_at, payload) VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT(account_key) DO UPDATE SET sync_key=excluded.sync_key,"
-            " updated_at=excluded.updated_at, payload=excluded.payload",
-            (account_key, owner["username"], sync_key, stamp, encoded),
-        )
-        self.send(200, {"ok": True, "updatedAt": stamp})
+        # Presence matters: expectedUpdatedAt=0 means create only if absent.
+        expected = body.get("expectedUpdatedAt")
+        has_expected = "expectedUpdatedAt" in body
+        max_revision = 2**53 - 1
+        if has_expected and (type(expected) is not int or not 0 <= expected < max_revision):
+            return self.send(400, {"error": "bad_revision"})
+        try:
+            client_updated = int(body.get("updatedAt") or 0)
+        except (ValueError, TypeError, OverflowError):
+            return self.send(400, {"error": "bad_revision"})
+        if not 0 <= client_updated < max_revision:
+            return self.send(400, {"error": "bad_revision"})
+        # The old endpoint used the client's future timestamp as the revision.
+        # Keep legacy comparison semantics, but stamp exclusively on the server.
+        legacy_revision = client_updated or now_ms()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Recheck the existing authorization under the same transaction:
+            # a revoked session cannot publish while waiting on another write.
+            owner = self.profile_owner(conn, account_key)
+            if not owner:
+                status, result = 403, {"error": "forbidden"}
+            else:
+                doc = conn.execute("SELECT * FROM profiles WHERE account_key = ?", (account_key,)).fetchone()
+                revision = int(doc["updated_at"]) if doc else 0
+                old_payload = json.loads(doc["payload"]) if doc else None
+                cas_required = isinstance(old_payload, dict) and old_payload.get("_forgeCasRequired") is True
+                stale = (expected != revision or (expected == 0 and doc is not None)) if has_expected else (doc is not None and revision > legacy_revision)
+                if cas_required and not has_expected:
+                    status, result = 428, {"error": "reload_required", "casVersion": 1}
+                elif stale:
+                    status, result = 409, {"error": "stale", "updatedAt": revision,
+                                           "payload": old_payload, "casVersion": 1}
+                elif revision >= max_revision - 1:
+                    status, result = 409, {"error": "revision_exhausted", "updatedAt": revision,
+                                           "payload": old_payload, "casVersion": 1}
+                else:
+                    stamp = max(now_ms(), revision + 1)
+                    # Server-owned marker lives in the existing payload; no DB
+                    # schema change. A successful strict CAS opts this account
+                    # in. Ignore any marker supplied directly by a client.
+                    safe_payload = dict(payload)
+                    safe_payload.pop("_forgeCasRequired", None)
+                    if has_expected or cas_required:
+                        safe_payload["_forgeCasRequired"] = True
+                    safe_encoded = json.dumps(safe_payload, separators=(",", ":"))
+                    if len(safe_encoded) > MAX_PAYLOAD_BYTES:
+                        status, result = 413, {"error": "payload_too_large"}
+                    else:
+                        # Preserve existing session-authorized password change behavior.
+                        conn.execute(
+                            "INSERT INTO profiles (account_key, username, sync_key, updated_at, payload) VALUES (?, ?, ?, ?, ?)"
+                            " ON CONFLICT(account_key) DO UPDATE SET sync_key=excluded.sync_key,"
+                            " updated_at=excluded.updated_at, payload=excluded.payload",
+                            (account_key, owner["username"], sync_key, stamp, safe_encoded),
+                        )
+                        status, result = 200, {"ok": True, "updatedAt": stamp, "casVersion": 1}
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        # Release the DB transaction before writing the HTTP response.
+        return self.send(status, result)
 
 
 def main() -> None:

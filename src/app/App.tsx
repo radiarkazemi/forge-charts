@@ -188,7 +188,7 @@ export function App() {
         if (result.settingsChanged) {
           window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: { keepChart: true } }));
         }
-        else if (result.drawingsChanged) window.dispatchEvent(new CustomEvent(DRAWINGS_UPDATED_EVENT));
+        if (result.drawingsChanged) window.dispatchEvent(new CustomEvent(DRAWINGS_UPDATED_EVENT));
       } catch {
         /* offline */
       } finally {

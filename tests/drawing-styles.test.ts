@@ -225,7 +225,7 @@ describe("indicator shapes do not pile up in saved drawings", () => {
     expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toEqual([["mine", null]]);
   });
 
-  it("clears thousands of leftover deletions and keeps the drawings", async () => {
+  it("retains unproven legacy deletions and keeps the drawings", async () => {
     const storage = memory();
     const sources: Array<[string, unknown]> = [["keep", line("keep")]];
     for (let i = 0; i < 5000; i += 1) sources.push([`gone-${i}`, null]);
@@ -235,6 +235,6 @@ describe("indicator shapes do not pile up in saved drawings", () => {
       symbol: "FOREXCOM:XAUUSD",
     });
     expect(loaded?.sources?.get("keep")).toBeTruthy();
-    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toHaveLength(1);
+    expect(bucket(storage, "symbol::FOREXCOM:XAUUSD").sources).toHaveLength(5001);
   });
 });

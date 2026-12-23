@@ -1,4 +1,5 @@
 import type { KeyValueStorage } from "@/application";
+import { markProfileFieldDirty } from "@/application/profile-dirty";
 import type {
   ChartData,
   ChartMetaInfo,
@@ -30,6 +31,8 @@ interface SerializedLineTools {
   sources: Array<[string, unknown]> | null;
   groups: Array<[string, unknown]>;
   symbol?: string;
+  sourceVersions?: Record<string, number>;
+  sourceRevives?: Record<string, number>;
 }
 
 type LineToolStore = Record<string, SerializedLineTools>;
@@ -73,7 +76,7 @@ export function drawingSymbolsMatch(
 
 /** Keep the broker when either side has it. */
 function preferSymbol(toolSymbol: string, stateSymbol: string): string {
-  if (exchangeOf(stateSymbol) && !exchangeOf(toolSymbol)) return stateSymbol;
+  if (exchangeOf(stateSymbol) && !exchangeOf(toolSymbol) && (!toolSymbol || tickerOf(toolSymbol) === tickerOf(stateSymbol))) return stateSymbol;
   if (exchangeOf(toolSymbol) && !exchangeOf(stateSymbol)) return toolSymbol;
   return toolSymbol || stateSymbol;
 }
@@ -82,20 +85,87 @@ function bucketLabel(key: string, bucket: SerializedLineTools): string {
   return drawingSymbolKey(bucket.symbol) || (key.startsWith("symbol::") ? key.slice("symbol::".length) : "");
 }
 
-function bucketsForSymbol(all: LineToolStore, want: string): SerializedLineTools[] {
-  const hits: Array<{ label: string; bucket: SerializedLineTools }> = [];
-  for (const [key, bucket] of Object.entries(all)) {
-    const label = bucketLabel(key, bucket);
-    if (!label || !drawingSymbolsMatch(label, want)) continue;
-    hits.push({ label, bucket });
-  }
-  if (!exchangeOf(want)) {
-    const exchanges = new Set(hits.map((hit) => exchangeOf(hit.label)).filter(Boolean));
-    if (exchanges.size > 1) {
-      return hits.filter((hit) => !exchangeOf(hit.label)).map((hit) => hit.bucket);
+/**
+ * Resolved venue identity, not a guessed default from a bare ticker.
+ * The datafeed exposes a broker-qualified ticker; some CL versions briefly
+ * report the bare name, so accept its explicit exchange only when consistent.
+ */
+export function resolvedDrawingSymbol(chart: {
+  symbol(): string;
+  symbolExt(): { ticker?: string; exchange?: string; name?: string } | null;
+}): string {
+  try {
+    const ext = chart.symbolExt();
+    const ticker = drawingSymbolKey(ext?.ticker);
+    const exchange = drawingSymbolKey(ext?.exchange);
+    const shown = drawingSymbolKey(chart.symbol());
+    if (exchangeOf(ticker)) {
+      if (exchange && exchangeOf(ticker) !== exchange) return "";
+      if (shown && tickerOf(shown) !== tickerOf(ticker)) return "";
+      if (exchangeOf(shown) && shown !== ticker) return "";
+      return ticker;
     }
+    if (!ticker || !exchange || !shown || tickerOf(shown) !== ticker) return "";
+    const exact = exchange + ":" + ticker;
+    return !exchangeOf(shown) || shown === exact ? exact : "";
+  } catch { return ""; }
+}
+
+/** Snapshot only when its identity is consistent with the currently resolved series. */
+export function resolvedLineToolsState(
+  chart: { symbol(): string; symbolExt(): { ticker?: string; exchange?: string; name?: string } | null; getLineToolsState(): LineToolsAndGroupsState },
+): LineToolsAndGroupsState | null {
+  const resolved = resolvedDrawingSymbol(chart);
+  if (!resolved) return null;
+  try {
+    const state = chart.getLineToolsState();
+    const reported = drawingSymbolKey(state.symbol);
+    if (reported && (tickerOf(reported) !== tickerOf(resolved) || (exchangeOf(reported) && resolved !== reported))) return null;
+    return { ...state, symbol: resolved };
+  } catch { return null; }
+}
+
+/**
+ * Account-global, symbol-scoped view. Layout IDs differ across devices.
+ * Keep all original buckets untouched. Only an explicit broker on the source
+ * or a matching native symbol bucket proves ownership. Mixed named layouts
+ * cannot lend their last-used symbol to ambiguous drawings.
+ */
+function portableBuckets(all: LineToolStore, want: string): SerializedLineTools[] {
+  if (!exchangeOf(want)) {
+    // At most an explicitly bare legacy bucket, never bind it across venues.
+    return Object.entries(all).filter(([key, bucket]) => key === symbolBucket(want) && !exchangeOf(bucket.symbol ?? ""))
+      .map(([, bucket]) => bucket);
   }
-  return hits.map((hit) => hit.bucket);
+  const exactId = symbolBucket(want);
+  const entries = Object.entries(all);
+  const proven = (key: string, bucket: SerializedLineTools, value: unknown): boolean => {
+    if (!value || typeof value !== "object") return false;
+    const source = drawingSymbolKey((value as { symbol?: string }).symbol);
+    if (exchangeOf(source)) return source === want;
+    if (source && tickerOf(source) !== tickerOf(want)) return false;
+    // A symbol bucket is a single venue by definition; plain legacy default
+    // storage is also tied to one symbol, unlike a multi-symbol layoutsave.
+    const bucketSymbol = bucketLabel(key, bucket);
+    return key === exactId || (!key.startsWith("layoutsave::") && !key.startsWith("symbol::") && bucketSymbol === want);
+  };
+  const filtered = entries.map(([key, bucket]) => {
+    const sources = (bucket.sources ?? []).filter(([, value]) => value == null
+      ? (key === exactId || (key.startsWith("layoutsave::") && key.endsWith("::"+want)) || (!key.startsWith("layoutsave::") && bucketLabel(key, bucket) === want))
+      : proven(key, bucket, value)).map(([id, value]): [string, unknown] =>
+        [id, value && typeof value === "object" ? { ...value as Record<string, unknown>, symbol: want } : value]);
+    // Keep group metadata if explicitly associated with the venue or used by
+    // a source that is known to belong to it. Do not copy groups blindly.
+    const groupIds = new Set(sources.flatMap(([, value]) => {
+      const group = value && typeof value === "object" ? (value as { groupId?: string }).groupId : undefined;
+      return group ? [group] : [];
+    }));
+    const groups = (bucket.groups ?? []).filter(([id, value]) => key === exactId || groupIds.has(id) || proven(key, bucket, value));
+    return { key, bucket: { sources, groups, symbol: want, sourceVersions: bucket.sourceVersions, sourceRevives: bucket.sourceRevives } satisfies SerializedLineTools };
+  }).filter(({bucket}) => bucket.sources.length || bucket.groups.length);
+  // Symbol copy has the latest geometry/preferences; legacy snapshots fill
+  // gaps, rather than overwriting it. Tombstones always win.
+  return filtered.sort((a,b) => Number(a.key === exactId) - Number(b.key === exactId)).map(e => e.bucket);
 }
 
 /**
@@ -106,34 +176,25 @@ export function refreshLayoutSnapshots(store: LineToolStore, delta: SerializedLi
   const deltaSources = delta.sources ?? [];
   const deltaGroups = delta.groups ?? [];
   if (deltaSources.length === 0 && deltaGroups.length === 0) return store;
-  const sourceIds = new Map(deltaSources);
-  const groupIds = new Map(deltaGroups);
+  const want = drawingSymbolKey(delta.symbol);
+  if (!exchangeOf(want)) return store;
   let changed = false;
   const next: LineToolStore = { ...store };
   for (const [key, bucket] of Object.entries(store)) {
     if (!key.startsWith("layoutsave::")) continue;
-    const sources = new Map(bucket.sources ?? []);
-    const groups = new Map(bucket.groups ?? []);
-    let bucketChanged = false;
-    for (const [id, value] of sourceIds) {
-      if (!sources.has(id)) continue;
-      if (value == null) sources.delete(id);
-      else sources.set(id, value);
-      bucketChanged = true;
-    }
-    for (const [id, value] of groupIds) {
-      if (!groups.has(id)) continue;
-      if (value == null) groups.delete(id);
-      else groups.set(id, value);
-      bucketChanged = true;
-    }
-    if (!bucketChanged) continue;
+    const scoped = key.endsWith("::"+want);
+    const owned = new Map((bucket.sources ?? []).filter(([, value]) =>
+      scoped || (value != null && typeof value === "object" && drawingSymbolKey((value as {symbol?: string}).symbol) === want)));
+    const updates = deltaSources.filter(([id, value]) => owned.has(id) &&
+      (value == null || typeof value === "object" && drawingSymbolKey((value as {symbol?: string}).symbol) === want));
+    const groups = new Set((bucket.groups ?? []).filter(([, value]) => scoped ||
+      (value != null && typeof value === "object" && drawingSymbolKey((value as {symbol?: string}).symbol) === want)).map(([id]) => id));
+    const groupUpdates = deltaGroups.filter(([id]) => groups.has(id));
+    if (!updates.length && !groupUpdates.length) continue;
     changed = true;
-    next[key] = {
-      ...bucket,
-      sources: [...sources.entries()],
-      groups: [...groups.entries()],
-    };
+    next[key] = mergeLineToolBuckets(bucket, {
+      sources: updates, groups: groupUpdates, symbol: bucket.symbol, sourceVersions: delta.sourceVersions, sourceRevives: delta.sourceRevives,
+    });
   }
   return changed ? next : store;
 }
@@ -147,11 +208,9 @@ export function refreshLayoutSnapshots(store: LineToolStore, delta: SerializedLi
 export const MAX_DELETED_PER_BUCKET = 1000;
 
 export function compactLineToolBucket(bucket: SerializedLineTools): SerializedLineTools {
-  const sources = bucket.sources ?? [];
-  let deleted = 0;
-  for (const entry of sources) if (entry[1] == null) deleted += 1;
-  if (deleted <= MAX_DELETED_PER_BUCKET) return bucket;
-  return { ...bucket, sources: sources.filter((entry) => entry[1] != null) };
+  // Legacy nulls have no provenance: removing them can resurrect deleted
+  // user drawings. Keep them until a durable, proven migration exists.
+  return bucket;
 }
 
 export function compactLineToolStore(store: LineToolStore): LineToolStore {
@@ -175,10 +234,27 @@ export function mergeLineToolBuckets(
 ): SerializedLineTools {
   const sources = new Map<string, unknown>();
   const groups = new Map<string, unknown>();
+  const versions: Record<string, number> = {};
+  const revives: Record<string, number> = {};
   const apply = (bucket: SerializedLineTools | undefined, into: Map<string, unknown>, entries: Array<[string, unknown]> | null | undefined) => {
     if (!bucket) return;
     for (const [id, value] of entries ?? []) {
-      if (into.has(id) && into.get(id) == null) continue;
+      if (into === sources) {
+        const version = Number(bucket.sourceVersions?.[id]) || 0;
+        const revive = Number(bucket.sourceRevives?.[id]) || 0;
+        const previous = versions[id] ?? 0;
+        const priorRevive = revives[id] ?? 0;
+        if (into.has(id)) {
+          const priorNull = into.get(id) == null;
+          if (priorNull && value != null && revive <= previous) continue;
+          if (!priorNull && value == null && priorRevive > version) continue;
+          if (priorNull === (value == null) && previous > version) continue;
+          if (value != null && !priorNull && version > 0 && version === previous &&
+              JSON.stringify(value) < JSON.stringify(into.get(id))) continue;
+        }
+        versions[id] = version;
+        revives[id] = value == null ? 0 : Math.max(priorRevive,revive);
+      } else if (into.has(id) && into.get(id) == null) continue;
       into.set(id, value == null ? null : value);
     }
   };
@@ -192,16 +268,36 @@ export function mergeLineToolBuckets(
     sources: byId([...sources.entries()]),
     groups: byId([...groups.entries()]),
     symbol: remote?.symbol || local?.symbol,
+    sourceVersions: Object.fromEntries(Object.entries(versions).filter(([, value]) => value > 0)),
+    sourceRevives: Object.fromEntries(Object.entries(revives).filter(([, value]) => value > 0)),
   });
 }
 
 /** Keep every symbol's drawings from both devices. A deleted drawing stays deleted. */
 export function mergeLineToolStores(local: unknown, remote: unknown): LineToolStore {
-  const left = asLineToolStore(local);
-  const right = asLineToolStore(remote);
+  const preserve = (store: LineToolStore): LineToolStore => {
+    const out = {...store};
+    const symbols = new Set<string>();
+    for (const [key,bucket] of Object.entries(store)) {
+      if (!key.startsWith("layoutsave::")) continue;
+      for (const [,value] of bucket.sources ?? []) {
+        const symbol = value && typeof value === "object" ? drawingSymbolKey((value as {symbol?:string}).symbol) : "";
+        if (exchangeOf(symbol)) symbols.add(symbol);
+      }
+    }
+    for (const symbol of symbols) {
+      const key = symbolBucket(symbol);
+      out[key] = portableBuckets(store,symbol).reduce<SerializedLineTools>((acc,b)=>mergeLineToolBuckets(acc,b),
+        {sources:[],groups:[],symbol});
+    }
+    return out;
+  };
+  const left = preserve(asLineToolStore(local));
+  const right = preserve(asLineToolStore(remote));
   const out: LineToolStore = {};
   for (const key of new Set([...Object.keys(left), ...Object.keys(right)])) {
-    out[key] = mergeLineToolBuckets(left[key], right[key]);
+    const l=left[key], r=right[key];
+    out[key] = !l ? r! : !r || JSON.stringify(l)===JSON.stringify(r) ? l : mergeLineToolBuckets(l,r);
   }
   return out;
 }
@@ -428,10 +524,12 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   }
 
   async removeChart(id: string | number): Promise<void> {
-    this.storage.set(
-      KEYS.charts,
-      this.charts().filter((c) => String(c.id) !== String(id)),
-    );
+    const existing = this.charts().find(c => String(c.id) === String(id));
+    this.storage.set(KEYS.charts, this.charts().filter((c) => String(c.id) !== String(id)));
+    if (existing?.name) {
+      markProfileFieldDirty(this.storage, "namedLayout:" + existing.name);
+      this.onChange?.();
+    }
   }
 
   async saveChart(chartData: ChartData): Promise<string | number> {
@@ -468,6 +566,11 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
         if (name && name !== existing.name) {
           const renamed: ChartData = { ...existing, id: existing.id ?? id, name, timestamp: Math.round(Date.now() / 1000) };
           this.writeChart(renamed);
+          if (explicit) {
+            markProfileFieldDirty(this.storage, "namedLayout:" + existing.name);
+            markProfileFieldDirty(this.storage, "namedLayout:" + name);
+            this.onChange?.();
+          }
           if (!isPlaceholderLayoutName(name)) this.storage.set(CURRENT_LAYOUT_KEY, { id: renamed.id ?? id, name });
         }
         return existing.id ?? id;
@@ -491,6 +594,11 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       this.storage.set(CURRENT_LAYOUT_KEY, { id, name } satisfies CurrentLayout);
     }
     this.rememberLayoutDrawings(id, record.symbol);
+    if (explicit) {
+      if (existing?.name && existing.name !== name) markProfileFieldDirty(this.storage, "namedLayout:" + existing.name);
+      markProfileFieldDirty(this.storage, "namedLayout:" + name);
+      this.onChange?.();
+    }
     return id;
   }
 
@@ -513,12 +621,16 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       KEYS.studyTemplates,
       this.studyTemplates().filter((t) => t.name !== name),
     );
+    markProfileFieldDirty(this.storage, "studyTemplate:" + name);
+    this.onChange?.();
   }
 
   async saveStudyTemplate(template: StudyTemplateData): Promise<void> {
     const content = typeof template.content === "string" ? template.content.trim() : "";
     if (!content || content === "{}" || content === "null") return;
     this.storage.set(KEYS.studyTemplates, [...this.studyTemplates().filter((t) => t.name !== template.name), template]);
+    markProfileFieldDirty(this.storage, "studyTemplate:" + template.name);
+    this.onChange?.();
   }
 
   async getStudyTemplateContent({ name }: StudyTemplateMetaInfo): Promise<string> {
@@ -542,6 +654,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   async removeDrawingTemplate(toolName: string, templateName: string): Promise<void> {
     const all = this.drawingTemplates();
     this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: omitKey(all[toolName] ?? {}, templateName) });
+    markProfileFieldDirty(this.storage, "drawingTemplate:" + JSON.stringify([toolName, templateName]));
     this.onChange?.();
   }
 
@@ -549,6 +662,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     const all = this.drawingTemplates();
     const style = drawingTemplateStyleOnly(content);
     this.storage.set(KEYS.drawingTemplates, { ...all, [toolName]: { ...all[toolName], [templateName]: style } });
+    markProfileFieldDirty(this.storage, "drawingTemplate:" + JSON.stringify([toolName, templateName]));
     this.onChange?.();
   }
 
@@ -564,10 +678,14 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
 
   async saveChartTemplate(newName: string, theme: ChartTemplateContent): Promise<void> {
     this.storage.set(KEYS.chartTemplates, { ...this.chartTemplates(), [newName]: theme });
+    markProfileFieldDirty(this.storage, "chartTemplate:" + newName);
+    this.onChange?.();
   }
 
   async removeChartTemplate(templateName: string): Promise<void> {
     this.storage.set(KEYS.chartTemplates, omitKey(this.chartTemplates(), templateName));
+    markProfileFieldDirty(this.storage, "chartTemplate:" + templateName);
+    this.onChange?.();
   }
 
   /* ── drawings per layout ───────────────────────────────────────────── */
@@ -619,14 +737,16 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     } else {
       for (const [symbol, delta] of bySymbol) {
         const key = symbolBucket(symbol);
-        all[key] = mergeLineToolBuckets(all[key], delta);
+        const edited = this.markEditedVersions(all,delta);
+        all[key] = mergeLineToolBuckets(all[key], edited);
+        Object.assign(all, refreshLayoutSnapshots(all, edited));
       }
       if (looseSources.length) {
         const key = this.lineToolsKey(layoutId, chartId);
-        all[key] = mergeLineToolBuckets(all[key], { sources: looseSources, groups: [], symbol: state.symbol });
+        all[key] = mergeLineToolBuckets(all[key], { sources: looseSources, groups: [], symbol: state.symbol, sourceVersions: serialized.sourceVersions, sourceRevives: serialized.sourceRevives });
       }
     }
-    this.storage.set(KEYS.lineTools, refreshLayoutSnapshots(all, serialized));
+    this.storage.set(KEYS.lineTools, all);
     this.onChange?.();
   }
 
@@ -647,7 +767,8 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       const symbol = preferSymbol(fromTool, drawingSymbolKey(state.symbol));
       if (!symbol) continue;
       const bucket = bySymbol.get(symbol) ?? { sources: [], groups: [], symbol };
-      bucket.sources = [...(bucket.sources ?? []), [id, value ?? null]];
+      const stamped = value && typeof value === "object" ? { ...value as Record<string, unknown>, symbol } : value;
+      bucket.sources = [...(bucket.sources ?? []), [id, stamped ?? null]];
       bySymbol.set(symbol, bucket);
     }
     for (const [id, value] of serialized.groups ?? []) {
@@ -675,92 +796,105 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
       // session boxes on refresh and on the other computer. A real delete
       // already goes through forgetLineTool.
       if (incomingLive === 0 && storedLive > 0) continue;
-      const sourceIds = new Set((incoming.sources ?? []).map(([id]) => id));
-      const kept = new Map(existing?.sources ?? []);
-      const sources: Array<[string, unknown]> = [];
-      for (const [id, value] of incoming.sources ?? []) {
-        if (kept.has(id) && kept.get(id) == null && value != null) {
-          sources.push([id, null]);
-          continue;
-        }
-        sources.push([id, value ?? null]);
-      }
-      // A history reload and a symbol restore both read the chart before every
-      // line is back. Anything missing from that read is still on the symbol.
-      // A real delete is recorded by forgetLineTool.
-      for (const [id, value] of existing?.sources ?? []) {
-        if (sourceIds.has(id)) continue;
-        sources.push([id, value]);
-      }
-      const groupIds = new Set((incoming.groups ?? []).map(([id]) => id));
-      const groups = [...(incoming.groups ?? [])];
-      for (const [id, value] of existing?.groups ?? []) {
-        if (groupIds.has(id)) continue;
-        groups.push([id, value]);
-      }
-      all[key] = { sources, groups, symbol: incoming.symbol || existing?.symbol || symbol };
+      const edited = this.markEditedVersions(all,incoming);
+      all[key] = mergeLineToolBuckets(existing, edited);
+      Object.assign(all, refreshLayoutSnapshots(all, edited));
     }
-    const delta: SerializedLineTools = {
-      sources: serialized.sources ?? [],
-      groups: serialized.groups ?? [],
-      symbol: state.symbol,
-    };
-    this.storage.set(KEYS.lineTools, refreshLayoutSnapshots(all, delta));
+    this.storage.set(KEYS.lineTools, all);
     this.onChange?.();
     return Promise.resolve();
   }
 
-  /** The drawing was removed. Remember that before a stale snapshot can save it again. */
-  forgetLineTool(id: string): void {
-    if (!id) return;
-    this.forgotten.add(id);
-    const all = this.lineToolStore();
-    // Only a saved drawing needs a deletion. Indicator shapes are never saved,
-    // and marking them in every bucket grew the store without bound.
-    let changed = false;
+  /** Resolve older unscoped callers only when the ID has a single proven owner. */
+  private mutationSymbol(all: LineToolStore, id: string, symbol?: string): string {
+    const exact = drawingSymbolKey(symbol);
+    if (exchangeOf(exact)) return exact;
+    const candidates = new Set<string>();
     for (const [key, bucket] of Object.entries(all)) {
-      if (!bucket) continue;
-      const sources = bucket.sources ?? [];
-      const index = sources.findIndex(([sid]) => sid === id);
-      if (index < 0 || sources[index]![1] == null) continue;
-      const next = [...sources];
-      next[index] = [id, null];
-      all[key] = { ...bucket, sources: next };
-      changed = true;
+      for (const [sourceId, value] of bucket.sources ?? []) {
+        if (sourceId !== id) continue;
+        const own = value && typeof value === "object" ? drawingSymbolKey((value as {symbol?:string}).symbol) : "";
+        const label = own || (key.startsWith("symbol::") ? bucketLabel(key, bucket) : "");
+        if (exchangeOf(label)) candidates.add(label);
+      }
     }
-    if (!changed) return;
-    this.storage.set(KEYS.lineTools, all);
+    return candidates.size === 1 ? [...candidates][0]! : "";
+  }
+
+  private scope(symbol: string, id: string): string { return JSON.stringify([symbol, id]); }
+  private versionFor(all: LineToolStore, symbol: string, id: string): number {
+    return Math.max(0, ...portableBuckets(all, symbol).filter(bucket => (bucket.sources ?? []).some(([sid]) => sid === id))
+      .map(bucket => Number(bucket.sourceVersions?.[id]) || 0));
+  }
+  /** Explicit deletion only; native save callbacks can contain transient nulls. */
+  forgetLineTool(id: string, symbol?: string): void {
+    if (!id) return;
+    const all = this.lineToolStore();
+    const want = this.mutationSymbol(all, id, symbol);
+    if (!want) return;
+    const scope = this.scope(want, id);
+    this.forgotten.add(scope);
+    this.editedLineTools.delete(scope);
+    this.revivedLineTools.delete(scope);
+    if (!portableBuckets(all, want).some(bucket => (bucket.sources ?? []).some(([sid,value]) => sid === id && value != null))) return;
+    const delta: SerializedLineTools = { sources: [[id,null]], groups: [], symbol: want,
+      sourceVersions: { [id]: this.versionFor(all, want, id)+1 }};
+    const key = symbolBucket(want);
+    all[key] = mergeLineToolBuckets(all[key], delta);
+    this.storage.set(KEYS.lineTools, refreshLayoutSnapshots(all, delta));
     this.onChange?.();
   }
 
-  /** Ids removed in this session, so a stale snapshot cannot save them again. */
+  private readonly editedLineTools = new Set<string>();
+  private readonly revivedLineTools = new Set<string>();
   private readonly forgotten = new Set<string>();
 
-  private dropUnsavedRemovals(all: LineToolStore, serialized: SerializedLineTools): SerializedLineTools {
-    const known = new Set<string>();
-    for (const bucket of Object.values(all)) {
-      for (const [id] of bucket?.sources ?? []) known.add(id);
-    }
-    const sources = (serialized.sources ?? []).filter(([id, value]) =>
-      value == null ? known.has(id) : !this.forgotten.has(id),
-    );
-    return { ...serialized, sources: serialized.sources ? sources : null };
+  markLineToolEdited(id: string, symbol?: string): void {
+    if (!id) return;
+    const want = this.mutationSymbol(this.lineToolStore(), id, symbol);
+    this.editedLineTools.add(this.scope(want, id));
   }
 
-  /** Undo / a new drawing with the same id may be stored again. */
-  reviveLineTool(id: string): void {
-    if (!id) return;
-    this.forgotten.delete(id);
-    const all = this.lineToolStore();
-    let changed = false;
-    for (const [key, bucket] of Object.entries(all)) {
-      const sources = (bucket.sources ?? []).filter((entry) => !(entry[0] === id && entry[1] == null));
-      if (sources.length === (bucket.sources ?? []).length) continue;
-      changed = true;
-      all[key] = { ...bucket, sources };
+  private markEditedVersions(all: LineToolStore, state: SerializedLineTools): SerializedLineTools {
+    const versions: Record<string, number> = {};
+    const revives: Record<string, number> = {};
+    for (const [id, value] of state.sources ?? []) {
+      if (value == null) continue;
+      const symbol = preferSymbol(typeof value === "object" ? drawingSymbolKey((value as {symbol?:string}).symbol) : "", drawingSymbolKey(state.symbol));
+      if (!exchangeOf(symbol)) continue;
+      const scope = this.scope(symbol,id);
+      const revive = this.revivedLineTools.delete(scope);
+      const edited = this.editedLineTools.delete(scope) || this.editedLineTools.delete(this.scope("", id));
+      if (!edited && !revive) continue;
+      versions[id] = this.versionFor(all, symbol, id)+1;
+      const previousRevive = Math.max(0, ...portableBuckets(all, symbol).filter(b => (b.sources ?? []).some(([sid]) => sid === id))
+        .map(b => Number(b.sourceRevives?.[id]) || 0));
+      if (revive || previousRevive) revives[id] = revive ? versions[id]! : previousRevive;
     }
-    if (!changed) return;
-    this.storage.set(KEYS.lineTools, all);
+    return { ...state, sourceVersions: versions, sourceRevives: revives };
+  }
+
+  private dropUnsavedRemovals(_all: LineToolStore, serialized: SerializedLineTools): SerializedLineTools {
+    const sources = (serialized.sources ?? []).filter(([id, value]) => {
+      if (value == null) return false;
+      const symbol = preferSymbol(typeof value === "object" ? drawingSymbolKey((value as {symbol?:string}).symbol) : "", drawingSymbolKey(serialized.symbol));
+      return !this.forgotten.has(this.scope(symbol,id));
+    });
+    return { ...serialized, sources: serialized.sources ? sources : null, groups: serialized.groups.filter(([,v]) => v != null) };
+  }
+
+  /** Explicit undo/new drawing can supersede an earlier tombstone only with its actual state. */
+  reviveLineTool(id: string, symbol?: string): void {
+    if (!id) return;
+    const all = this.lineToolStore();
+    const want = this.mutationSymbol(all,id,symbol);
+    if (!want) return;
+    const scope = this.scope(want,id);
+    this.forgotten.delete(scope);
+    if (portableBuckets(all,want).some(b=>(b.sources ?? []).some(([sid,value])=>sid===id && value==null))) {
+      this.revivedLineTools.add(scope);
+    }
+    this.editedLineTools.add(scope);
   }
 
   async loadLineToolsAndGroups(
@@ -787,9 +921,7 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     } else if (want) {
       // The layout snapshot is the older copy. The symbol copy has the latest
       // colors, levels and line styles, so it has to be applied last.
-      const savedWithLayout = all[`layoutsave::${chartId}`] ?? (layoutId ? all[`layoutsave::${layoutId}`] : undefined);
-      if (savedWithLayout) chunks.push(savedWithLayout);
-      chunks.push(...bucketsForSymbol(all, want));
+      chunks.push(...portableBuckets(all, want));
     } else if (requestType === "allLineTools") {
       const ranked = Object.entries(all).sort(([a], [b]) => {
         const rank = (key: string) => (key.startsWith("symbol::") ? 2 : key.startsWith("layoutsave::") ? 0 : 1);
@@ -819,6 +951,16 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
     const groups = (merged.groups ?? []).filter((entry) => entry[1] != null);
     if (!sources.length && !groups.length) return null;
     return deserializeLineTools({ ...merged, sources, groups });
+  }
+
+  /** For the Forge repaint path: apply proven remote tombstones as well as additions. */
+  loadPortableDrawingState(symbol: string): LineToolsAndGroupsState | null {
+    const want = drawingSymbolKey(symbol);
+    if (!exchangeOf(want)) return null;
+    const chunks = portableBuckets(this.lineToolStore(), want);
+    if (!chunks.length) return null;
+    const merged = chunks.reduce<SerializedLineTools>((acc, bucket) => mergeLineToolBuckets(acc, bucket), { sources: [], groups: [], symbol: want });
+    return deserializeLineTools({ ...merged, symbol: want }) as LineToolsAndGroupsState;
   }
 
   /* ── internals ─────────────────────────────────────────────────────── */
@@ -872,14 +1014,25 @@ export class LocalSaveLoadAdapter implements IExternalSaveLoadAdapter {
   /** Keep the drawings that belonged to this named layout, as well as the symbol copy. */
   private rememberLayoutDrawings(chartId: string | number, symbol: string): void {
     const all = this.lineToolStore();
-    const chunks = bucketsForSymbol(all, symbol);
+    const chunks = portableBuckets(all, drawingSymbolKey(symbol));
     if (!chunks.length) return;
     const merged = chunks.reduce<SerializedLineTools>(
       (acc, bucket) => mergeLineToolBuckets(acc, bucket),
       { sources: [], groups: [], symbol },
     );
-    const key = `layoutsave::${chartId}`;
+    const key = `layoutsave::${chartId}::${drawingSymbolKey(symbol)}`;
     all[key] = mergeLineToolBuckets(all[key], merged);
+    const legacy = `layoutsave::${chartId}`;
+    const current = all[legacy];
+    const owned = new Map(current?.sources ?? []);
+    const safeSources = (merged.sources ?? []).filter(([id,value]) => {
+      if (!owned.has(id)) return value != null; // unscoped tombstones are ambiguous
+      const old = owned.get(id);
+      return old != null && typeof old === "object" && drawingSymbolKey((old as {symbol?:string}).symbol) === drawingSymbolKey(symbol);
+    });
+    const groupIds = new Set((current?.groups ?? []).map(([id])=>id));
+    const safeGroups = (merged.groups ?? []).filter(([id])=>!groupIds.has(id));
+    all[legacy] = mergeLineToolBuckets(current,{...merged,sources:safeSources,groups:safeGroups});
     this.storage.set(KEYS.lineTools, all);
   }
 
