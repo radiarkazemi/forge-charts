@@ -294,7 +294,8 @@ export function mountDrawingTemplateToolbar(options: {
   let watched: Document | null = null;
   let menu: HTMLElement | null = null;
   let dialog: HTMLElement | null = null;
-  const lineStrokeSeen = new WeakMap<HTMLElement, string>();
+  const lineStrokeSeen = new WeakMap<HTMLElement, { selection: string; color: string }>();
+  let colorGestureUntil = 0;
 
   const closePopups = () => {
     menu?.remove();
@@ -614,9 +615,16 @@ export function mountDrawingTemplateToolbar(options: {
     if (swatch && options.onLineStroke) {
       const parsed = parseColor(swatch.style.backgroundColor);
       if (parsed) {
+        const selection = [...(options.chart()?.selection?.()?.allSources?.() ?? [])].map(String).sort().join("|");
+        const color = parsed.opacity != null && parsed.opacity !== 100 ? swatch.style.backgroundColor : parsed.hex;
         const previous = lineStrokeSeen.get(swatch);
-        lineStrokeSeen.set(swatch, parsed.hex);
-        if (previous && previous !== parsed.hex) options.onLineStroke(parsed.hex);
+        lineStrokeSeen.set(swatch, { selection, color });
+        // The same toolbar is reused for different selections. A selection
+        // change isn't a new color edit, and an opacity-only edit is.
+        if (selection && Date.now() <= colorGestureUntil && previous?.selection === selection && previous.color !== color) {
+          colorGestureUntil = 0;
+          options.onLineStroke(color);
+        }
       }
     }
     if (!bar.querySelector("[data-name='drawing-alert']")) {
@@ -644,8 +652,11 @@ export function mountDrawingTemplateToolbar(options: {
         "pointerdown",
         (ev) => {
           const target = ev.target;
-          if (!(target instanceof Node)) return;
-          if (menu?.contains(target) || dialog?.contains(target)) return;
+          // The event originates in the chart iframe, so use its own DOM realm.
+          const node = target as Element | null;
+          if (node?.closest?.("[data-name='line-tool-color']")) colorGestureUntil = Date.now() + 15_000;
+          if (!target || !(target as Node).nodeType) return;
+          if (menu?.contains(target as Node) || dialog?.contains(target as Node)) return;
           if (
             target instanceof Element &&
             target.closest("[data-name='drawing-templates'], [data-name='middle-line'], [data-name='drawing-alert']")
