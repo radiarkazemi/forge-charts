@@ -29,7 +29,7 @@ const STYLE_SPECS = [
     visible: true,
     transparency: 0,
     linewidth: 1,
-    legendHidden: false,
+    legendHidden: true,
   },
 ] as const;
 
@@ -54,58 +54,10 @@ export function createZigzagIndicator(PineJS: {
       plots,
       defaults: {
         styles: stylesDefaults,
-        inputs: { ...ZIGZAG_STUDY_DEFAULTS },
+        inputs: {},
       },
       styles: stylesMeta,
-      inputs: [
-        {
-          id: "deviation",
-          name: "Price deviation for reversals (%)",
-          defval: ZIGZAG_STUDY_DEFAULTS.deviation,
-          type: "float",
-          min: 0.00001,
-          max: 100,
-          step: 0.5,
-        },
-        {
-          id: "depth",
-          name: "Pivot legs",
-          defval: ZIGZAG_STUDY_DEFAULTS.depth,
-          type: "integer",
-          min: 2,
-          max: 100,
-        },
-        {
-          id: "project",
-          name: "Calculate projected pivots",
-          defval: ZIGZAG_STUDY_DEFAULTS.project,
-          type: "bool",
-        },
-        {
-          id: "showPrice",
-          name: "Display reversal price",
-          defval: ZIGZAG_STUDY_DEFAULTS.showPrice,
-          type: "bool",
-        },
-        {
-          id: "showVolume",
-          name: "Display cumulative volume",
-          defval: ZIGZAG_STUDY_DEFAULTS.showVolume,
-          type: "bool",
-        },
-        {
-          id: "showChange",
-          name: "Display reversal price change",
-          defval: ZIGZAG_STUDY_DEFAULTS.showChange,
-          type: "bool",
-        },
-        {
-          id: "priceDiff",
-          name: "Price change (Absolute or Percent)",
-          defval: ZIGZAG_STUDY_DEFAULTS.priceDiff,
-          type: "text",
-        },
-      ],
+      inputs: [],
     } as never,
     constructor: function (this: {
       main?: (ctx: unknown, input: (i: number) => unknown) => unknown;

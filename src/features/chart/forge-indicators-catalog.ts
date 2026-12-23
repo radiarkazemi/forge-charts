@@ -640,7 +640,7 @@ export const FORGE_INDICATORS: readonly ForgeIndicatorEntry[] = [
     name: ORCA_STRUCTURE_STUDY_NAME,
     studyId: ORCA_STRUCTURE_STUDY_ID,
     author: "Forge",
-    shortDescription: "Confirmed BOS/MSS · protected swing · 50% · live only (hidden in replay)",
+    shortDescription: "Original BOS/MSS · Dealing Range · IRL/ERL · OTE · HTF · live only",
     tags: ["orca", "ict", "structure", "bos", "mss"],
     favorite: true,
     usesLabel: "Forge",

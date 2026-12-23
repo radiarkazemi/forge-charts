@@ -349,13 +349,14 @@ function dedupeLevels(
 export function detectIrlErl(
   bars: readonly OrcaBar[],
   inputs: IrlErlInputs,
+  exactRanges?: readonly ConfirmedDealingRange[],
 ): IrlErlLevel[] {
   if (bars.length < 20) return [];
   const lastTime = bars[bars.length - 1]!.time;
   const lastClose = bars[bars.length - 1]!.close;
 
   // Pull extra candidates then nest-filter + pick the active main range(s).
-  const raw = computeIctConfirmedRanges(bars, {
+  const raw = exactRanges ?? computeIctConfirmedRanges(bars, {
     pivotLeft: inputs.leftBars,
     pivotRight: inputs.rightBars,
     breakOnWick: false,
@@ -375,7 +376,7 @@ export function detectIrlErl(
     inputs.hideNested !== false,
     lastTime,
   );
-  const ranges = pickActiveRanges(
+  const ranges = exactRanges ? [...exactRanges] : pickActiveRanges(
     nestFiltered,
     lastClose,
     Math.max(1, Math.min(4, inputs.maxRanges)),

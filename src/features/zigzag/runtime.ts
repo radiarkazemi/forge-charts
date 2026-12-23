@@ -16,10 +16,12 @@ export interface ZigzagBar {
   readonly high: number;
   readonly low: number;
   readonly volume?: number;
+  readonly close?: number;
 }
 
 export interface ZigzagInputs {
   readonly deviationPct: number;
+  readonly adaptive?: boolean;
   readonly depth: number;
   readonly project: boolean;
   readonly showPrice: boolean;
@@ -41,6 +43,27 @@ export const ZIGZAG_DEFAULTS: ZigzagInputs = {
   lineColor: "#2962FF",
   lineWidth: 2,
 };
+
+/** Trailing, robust relative range measured only before the candidate pivot.
+ * Appending new candles cannot reclassify earlier accepted reversals.
+ */
+function adaptiveDeviationAt(bars: readonly ZigzagBar[], index: number): number {
+  const start = Math.max(0, index - 120);
+  const ranges = bars.slice(start, index).map((bar, i) => {
+    const reference = Math.abs((bar.high + bar.low) / 2);
+    const prev = bars[start + i - 1];
+    const previousClose = prev?.close ?? (prev ? (prev.high + prev.low) / 2 : (bar.high + bar.low) / 2);
+    return reference > 0 ? Math.max(bar.high - bar.low, Math.abs(bar.high - previousClose), Math.abs(bar.low - previousClose)) / reference * 100 : 0;
+  }).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  const typical = ranges[Math.floor(ranges.length / 2)] ?? 0.1;
+  return Math.max(0.003, Math.min(4, typical * 1.35));
+}
+
+/** No manual setup. Scale reversal and pivot depth to candle volatility/timeframe. */
+export function automaticZigzagInputs(bars: readonly ZigzagBar[]): ZigzagInputs {
+  return { ...ZIGZAG_DEFAULTS, adaptive: true, depth: barStepSeconds(bars) >= 14_400 ? 6 : 4,
+    deviationPct: adaptiveDeviationAt(bars, Math.max(0, bars.length - 1)), showVolume: false, showPrice: false, showChange: false, project: true };
+}
 
 export interface ZigzagPoint {
   readonly index: number;
@@ -153,7 +176,7 @@ function projectedPivot(bars: readonly ZigzagBar[], last: ZigzagPoint, leg: numb
 
 export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInputs): ZigzagPoint[] {
   const leg = pivotLeg(inputs.depth);
-  const deviation = Math.max(0, Math.min(100, inputs.deviationPct));
+  const deviationAt = (index: number) => inputs.adaptive ? adaptiveDeviationAt(bars, index) : Math.max(0, Math.min(100, inputs.deviationPct));
   const points: ZigzagPoint[] = [];
   // TradingView adds volume[leg] on the confirmation bar, then stores that sum on the pivot.
   let sumVol = 0;
@@ -172,7 +195,7 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
       sumVol = 0;
       return;
     }
-    if (!reversalReached(last.price, pivot.price, deviation)) return;
+    if (!reversalReached(last.price, pivot.price, deviationAt(pivot.index))) return;
     points.push({ ...pivot, volume: sumVol, projected });
     sumVol = 0;
   };
@@ -182,26 +205,88 @@ export function buildZigzagPoints(bars: readonly ZigzagBar[], inputs: ZigzagInpu
     if (i < leg * 2) continue;
     const index = i - leg;
     const bar = bars[index]!;
-    if (isPivot(bars, index, leg, true, true)) {
-      accept({ index, time: bar.time, price: bar.high, isHigh: true }, false);
-    }
-    if (isPivot(bars, index, leg, false, true)) {
-      accept({ index, time: bar.time, price: bar.low, isHigh: false }, false);
+    const high = isPivot(bars, index, leg, true, true);
+    const low = isPivot(bars, index, leg, false, true);
+    if (inputs.adaptive && high && low) {
+      // A wide outside bar can be both extrema. OHLC does not reveal the order
+      // inside it, so never draw a vertical, invented intrabar swing.
+      const last = points[points.length - 1];
+      const priorMid = (bars[index - 1]!.high + bars[index - 1]!.low) / 2;
+      const wantHigh = last
+        ? (reversalReached(last.price, oppositePrice(bar, last.isHigh), deviationAt(index)) ? !last.isHigh : last.isHigh)
+        : (bar.high - priorMid >= priorMid - bar.low);
+      accept({ index, time: bar.time, price: wantHigh ? bar.high : bar.low, isHigh: wantHigh }, false);
+    } else {
+      if (high) accept({ index, time: bar.time, price: bar.high, isHigh: true }, false);
+      if (low) accept({ index, time: bar.time, price: bar.low, isHigh: false }, false);
     }
   }
 
-  if (inputs.project) {
-    while (points.length > 0 && pointInvalidated(bars, points[points.length - 1]!, deviation)) {
+  if (inputs.project && !inputs.adaptive) {
+    // Preserve the legacy configurable algorithm for non-native callers.
+    while (points.length > 0 && pointInvalidated(bars, points[points.length - 1]!, deviationAt(points[points.length - 1]!.index))) {
       points.pop();
     }
     const last = points[points.length - 1];
     if (last) {
-      const projected = projectedPivot(bars, last, leg, deviation);
+      const projected = projectedPivot(bars, last, leg, deviationAt(last.index));
       if (projected && !points.some((point) => point.index === projected.index)) accept(projected, true);
+    }
+  } else if (inputs.project) {
+    // A one-way move has no confirmed pivot yet. Draw only a provisional leg,
+    // never manufacture a confirmed swing, while the history is warming.
+    if (inputs.adaptive && points.length === 0 && bars.length >= leg * 2 + 1) {
+      const first = bars[0]!, last = bars[bars.length - 1]!;
+      const rising = last.high + last.low >= first.high + first.low;
+      const from = rising ? first.low : first.high;
+      let extreme = { index: 0, time: first.time, price: from, isHigh: rising };
+      for (let i = 1; i < bars.length; i++) {
+        const bar = bars[i]!, price = rising ? bar.high : bar.low;
+        if (rising ? price >= extreme.price : price <= extreme.price)
+          extreme = { index: i, time: bar.time, price, isHigh: rising };
+      }
+      if (extreme.index > 0 && extreme.price !== from) {
+        points.push({ index: 0, time: first.time, price: from, isHigh: !rising, volume: 0, projected: true });
+        points.push({ ...extreme, volume: sumVol, projected: true });
+        return points;
+      }
+    }
+    // Preserve historical confirmed legs and extend the current direction until a
+    // real reversal is present. The last leg is deliberately dashed and may move.
+    const last = points[points.length - 1];
+    if (last && last.index < bars.length - 1) {
+      let continuation: RawPivot | null = null;
+      if (pointInvalidated(bars, last, deviationAt(last.index))) {
+        for (let i = last.index + 1; i < bars.length; i++) {
+          const price = sameDirectionExtreme(bars[i]!, last.isHigh);
+          const reference = continuation?.price ?? last.price;
+          if (last.isHigh ? price > reference : price < reference) {
+            continuation = { index: i, time: bars[i]!.time, price, isHigh: last.isHigh };
+          }
+        }
+      }
+      if (continuation && points.length > 1) {
+        points[points.length - 1] = { ...continuation, volume: last.volume + sumVol, projected: true };
+      } else {
+        // A live leg is useful before the reversal threshold/right-side window
+        // is met. Its extreme is a projection, never a confirmed pivot.
+        let projected = projectedPivot(bars, last, leg, deviationAt(last.index));
+        if (!projected) {
+          for (let i = last.index + 1; i < bars.length; i++) {
+            const price = oppositePrice(bars[i]!, last.isHigh);
+            if (!projected || (last.isHigh ? price <= projected.price : price >= projected.price)) {
+              projected = { index: i, time: bars[i]!.time, price, isHigh: !last.isHigh };
+            }
+          }
+        }
+        if (projected && !points.some((point) => point.index === projected!.index)) {
+          points.push({ ...projected, volume: sumVol, projected: true });
+        }
+      }
     }
   }
 
-  const cap = 500;
+  const cap = inputs.adaptive ? 121 : 500;
   return points.length > cap ? points.slice(-cap) : points;
 }
 
@@ -288,6 +373,7 @@ export async function paintZigzag(
   options?: { readonly ownerStudyId?: EntityId },
 ): Promise<EntityId[]> {
   const ids: EntityId[] = [];
+  let paintedLegs = 0;
   const common = {
     lock: true,
     disableSelection: true,
@@ -316,7 +402,7 @@ export async function paintZigzag(
             },
           },
         );
-        if (id) ids.push(id);
+        if (id) { ids.push(id); paintedLegs += 1; }
       } else {
         const id = await chart.createShape(
           { time: cmd.t1 as never, price: cmd.p1 },
@@ -348,6 +434,15 @@ export async function paintZigzag(
         window.setTimeout(r, 0);
       });
     }
+  }
+  // A transient unavailable drawing API previously recorded the fingerprint even
+  // though no leg was visible. Roll back labels and throw so the shared loop
+  // retains the old drawing set and retries instead of locking a blank chart.
+  if (cmds.some((cmd) => cmd.kind === "line") && paintedLegs === 0) {
+    for (const id of ids) {
+      try { chart.removeEntity(id, { disableUndo: true }); } catch { /* already removed */ }
+    }
+    throw new Error("Zigzag: no leg could be painted");
   }
   return ids;
 }

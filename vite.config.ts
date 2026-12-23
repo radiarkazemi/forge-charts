@@ -28,7 +28,7 @@ function forgeStableEntryPlugin(): Plugin {
       // hash in the exact entry name; publishing a candidate must never
       // overwrite the already deployed v142 or a cached release.
       const stableName = exact
-        ? `forge-main-v151-indicator-orca-${hashed.slice("index-".length, -".js".length)}.js`
+        ? `forge-main-v152-orca-zigzag-${hashed.slice("index-".length, -".js".length)}.js`
         : "forge-main-v141.js";
       copyFileSync(join(assetsDir, hashed), join(assetsDir, stableName));
       let html = readFileSync(indexHtmlPath, "utf8");
