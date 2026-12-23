@@ -54,9 +54,9 @@ describe("exact broker dev candle integrity",()=>{
       .mockResolvedValueOnce({ok:true,json:async()=>({symbol:"FOREXCOM:XAUUSD",resolution:"1",bars:rows})});
     vi.stubGlobal("fetch",fn);
     const received=vi.fn();const stop=subscribeExactBroker(gold,"1",received);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
     expect(received.mock.calls.at(-1)?.[0]).toMatchObject({time:t+60,high:3710});
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(2900);
     expect(received.mock.calls.at(-1)?.[0]).toMatchObject({time:t+60,high:3709});
     const count=received.mock.calls.length;
     await vi.advanceTimersByTimeAsync(3000);
@@ -89,4 +89,81 @@ it("chart callback does not invent an open, merge a stale close or retain a corr
   emit({time:t+60,open:3708,high:3709,low:3705,close:3709,volume:0});
   expect(cb.mock.calls.at(-1)?.[0]).toMatchObject({time:(t+60)*1000,high:3709,low:3705});
   df.unsubscribeBars("test-exact");
+});
+
+function snapshot5(bars: number[][]) {
+  return {symbol:"XAUUSD",source:"tv-fxpro",interval:"5m",bars};
+}
+function installSnapshots(...payloads: ReturnType<typeof snapshot5>[]) {
+  const fn=vi.fn();
+  payloads.forEach(payload=>fn.mockResolvedValueOnce({ok:true,json:async()=>payload}));
+  fn.mockResolvedValue({ok:true,json:async()=>payloads[payloads.length-1]});
+  vi.stubGlobal("fetch",fn);
+  return fn;
+}
+const old5=1798027200;
+const next5=old5+300;
+
+it("seals the exact previous M5 close before advancing the TradingView right edge",async()=>{
+  vi.stubEnv("VITE_FORGE_EXACT_BROKER_CANDLES","1");
+  vi.useFakeTimers();vi.setSystemTime(new Date((next5+1)*1000));
+  const incomplete=[old5,3603.23,3604.115,3602.41,3603.71,0];
+  const final=[old5,3603.23,3604.115,3602.41,3603.725,0];
+  const newBar=[next5,3603.725,3603.735,3603.675,3603.725,0];
+  const latest=[next5,3603.725,3603.735,3603.415,3603.515,0];
+  // The new candle appears before the previous source close gets its last correction.
+  installSnapshots(snapshot5([incomplete]),snapshot5([incomplete,newBar]),
+    snapshot5([final,latest]),snapshot5([final,latest]));
+  const md={subscribe:(symbol:SymbolInfo,interval:string,onBar:(b:Bar)=>void)=>
+    subscribeExactBroker(symbol,interval,onBar)} as unknown as MarketDataService;
+  const df=new TradingViewDatafeed(md,new StaticSymbolRepository());
+  const s={name:"XAUUSD",ticker:"FXPRO:XAUUSD",exchange:"FXPRO",type:"forex",
+    session:"1800-1700",timezone:"America/New_York"} as LibrarySymbolInfo;
+  const delivered=vi.fn();
+  const reset=vi.fn();
+  df.subscribeBars(s,"5" as never,delivered,"rollover",reset);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(delivered.mock.calls).toHaveLength(1);
+  expect(delivered.mock.calls[0]?.[0]).toMatchObject({time:old5*1000,close:3603.71});
+  await vi.advanceTimersByTimeAsync(3000);
+  // No new timestamp yet: a broker correction to the old bar can still be accepted.
+  expect(delivered.mock.calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(delivered.mock.calls).toHaveLength(2);
+  expect(delivered.mock.calls.at(-1)?.[0]).toMatchObject({time:old5*1000,close:3603.725});
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(delivered.mock.calls).toHaveLength(3);
+  expect(delivered.mock.calls.at(-1)?.[0]).toMatchObject({time:next5*1000,open:3603.725,low:3603.415,close:3603.515});
+  expect(reset).not.toHaveBeenCalled();
+  df.unsubscribeBars("rollover");
+});
+
+it("bounds rollover hold while preserving real opening gap and callback ordering",async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date((next5+1)*1000));
+  const prior=(close:number)=>[old5,3603.23,3604.115,3602.41,close,0];
+  const next=[next5,3606,3606.25,3605.75,3606,0];
+  installSnapshots(snapshot5([prior(3603.71)]),snapshot5([prior(3603.72),next]),
+    snapshot5([prior(3603.73),next]),snapshot5([prior(3603.74),next]),snapshot5([prior(3603.75),next]));
+  const arrived: Array<{ time: number; bar: Bar }>=[];
+  const stop=subscribeExactBroker(gold,"5",bar=>arrived.push({time:Date.now(),bar}));
+  await vi.advanceTimersByTimeAsync(11_999);
+  expect(arrived.every(x=>x.bar.time===old5)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(arrived.at(-1)?.bar).toMatchObject({time:old5,close:3603.75});
+  await vi.advanceTimersByTimeAsync(50);
+  expect(arrived.at(-1)?.bar).toMatchObject({time:next5,open:3606,low:3605.75,close:3606});
+  expect(arrived.at(-1)!.time-arrived.at(-2)!.time).toBeGreaterThanOrEqual(50);
+  stop();
+});
+
+it("cancels a reserved callback on unsubscribe",async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date((next5+1)*1000));
+  installSnapshots(snapshot5([[old5,3603,3604,3602,3603,0],[next5,3605,3606,3604,3605,0]]));
+  const received=vi.fn();
+  const stop=subscribeExactBroker(gold,"5",received);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toHaveBeenCalledTimes(1);
+  stop();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(received).toHaveBeenCalledTimes(1);
 });

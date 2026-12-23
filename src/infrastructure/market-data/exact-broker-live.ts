@@ -101,19 +101,83 @@ export async function fetchExactBrokerHistory(symbol:SymbolInfo,interval:Interva
   return readPage(symbol,interval,Math.max(1,range.countBack),before);
 }
 
+const EXACT_POLL_MS = 3_000;
+// Allow one further source snapshot to seal the previous bar. A changing
+// close may need another poll, but the live stream must not stall indefinitely.
+const MAX_ROLLOVER_HOLD_MS = 9_000;
+const CALLBACK_GAP_MS = 50;
+const snapshotKey = (bar: Bar): string =>
+  JSON.stringify([bar.open, bar.high, bar.low, bar.close, bar.volume]);
+
 export function subscribeExactBroker(symbol:SymbolInfo,interval:Interval,onBar:(bar:Bar)=>void):Unsubscribe{
   let active=true;
   const sent=new Map<number,string>();
+  let releasedTime=0;
+  let pending: { time: number; since: number; previous: string | null; stable: number } | null = null;
+  let callbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let wakeCallback: (() => void) | null = null;
+  const separateCallbacks = (): Promise<void> => new Promise(resolve => {
+    wakeCallback = resolve;
+    callbackTimer = setTimeout(() => {
+      callbackTimer = null;
+      wakeCallback = null;
+      resolve();
+    }, CALLBACK_GAP_MS);
+  });
   const stop=startPolling(async()=>{
     const rows=await readPage(symbol,interval,8);
-    if(!active)return;
-    for(const b of rows.slice(-3)){
-      const key=JSON.stringify([b.open,b.high,b.low,b.close,b.volume]);
+    if(!active||!rows.length)return;
+    const newest=rows[rows.length-1]!;
+    const previous=rows.find(bar=>bar.time===releasedTime);
+    let releaseThrough=newest.time;
+    if(releasedTime>0 && newest.time>releasedTime){
+      const now=Date.now();
+      const previousKey=previous ? snapshotKey(previous) : null;
+      if(!pending || pending.time!==newest.time){
+        pending={time:newest.time,since:pending?.since??now,previous:previousKey,stable:0};
+      }else if(pending.previous!==previousKey){
+        pending.previous=previousKey;
+        pending.stable=0;
+      }else{
+        pending.stable++;
+      }
+      if(pending.stable<1 && now-pending.since<MAX_ROLLOVER_HOLD_MS){
+        // Only publish corrections to the last chart candle. Do NOT expose
+        // the next timestamp until the broker has had a chance to confirm
+        // the old close. TradingView cannot update an older bar after it
+        // accepts a newer time.
+        releaseThrough=releasedTime;
+      }else{
+        pending=null;
+      }
+    }else if(newest.time===releasedTime){
+      pending=null;
+    }
+    const recent=rows.slice(-3);
+    if(previous && previous.time<recent[0]!.time)recent.unshift(previous);
+    let emittedThisPoll:number|null=null;
+    for(const b of recent){
+      if(b.time>releaseThrough)continue;
+      const key=snapshotKey(b);
       if(sent.get(b.time)===key)continue;
+      // Give the library a separate task to consume the old bar update
+      // before advancing its right edge. No synthetic close, bridge,
+      // remapped time, or routine widget/cache reset is needed.
+      if(emittedThisPoll!==null && b.time>emittedThisPoll)await separateCallbacks();
+      if(!active)return;
+      onBar(b);
       sent.set(b.time,key);
-      onBar(b); // full authoritative OHLC snapshot, never union with a tick
+      releasedTime=Math.max(releasedTime,b.time);
+      emittedThisPoll=b.time;
     }
     while(sent.size>16)sent.delete(sent.keys().next().value!);
-  },3000);
-  return ()=>{active=false;stop();};
+  },EXACT_POLL_MS);
+  return ()=>{
+    active=false;
+    stop();
+    if(callbackTimer!==null)clearTimeout(callbackTimer);
+    callbackTimer=null;
+    wakeCallback?.();
+    wakeCallback=null;
+  };
 }
